@@ -6360,15 +6360,25 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
             }
           }
           if (streamForcedConnector) {
+            // PHASE1_STREAM_OAUTH_PARITY — same clickable URL path as non-stream
             ultra.thinking("MCP needs authorization: " + streamForcedConnector);
-            let authStart = null;
+            let authUrl = null;
             try {
-              if (typeof getMcpOAuthStart === "function") authStart = await getMcpOAuthStart(env2, userId, streamForcedConnector);
+              if (typeof resolveMcpAuthorizeUrl === "function") {
+                authUrl = await resolveMcpAuthorizeUrl(env2, userId, streamForcedConnector, { oauth_required: true });
+              }
             } catch (_) {}
-            const authUrl = (authStart && (authStart.authorize_url || authStart.url)) || null;
+            if (!authUrl) {
+              try {
+                if (typeof getMcpOAuthStart === "function") {
+                  const authStart = await getMcpOAuthStart(env2, userId, streamForcedConnector);
+                  authUrl = (authStart && (authStart.authorize_url || authStart.url)) || null;
+                }
+              } catch (_) {}
+            }
             const msg = authUrl
-              ? ("**" + streamForcedConnector + "** MCP connect karo, phir same sawaal poochho.\n\nAuthorize: " + authUrl)
-              : ("**" + streamForcedConnector + "** MCP authorize karna hoga. Action `mcp_oauth_start` use karo.");
+              ? ("Please authorize **MCP " + streamForcedConnector + "** to continue.\n\nOpen this link (valid ~15 min):\n\n" + authUrl + "\n\nAfter you finish, ask the same question again.")
+              : ("Please authorize **MCP " + streamForcedConnector + "** first. OAuth bridge could not be built — check NEXUS_INTERNAL_AUTH_SECRET.");
             ultra.chunk(msg);
             if (userId !== "anonymous") await addMessage(env2, ip, userId, sessionId, message, msg);
             ultra.done(msg, {
@@ -6378,6 +6388,48 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
                 { title: "Authorize URL", detail: authUrl || "mcp_oauth_start", status: "done" }
               ],
               mcp: { connector: streamForcedConnector, tool: streamForcedTool, oauth_required: true, authorize_url: authUrl },
+              model: "mcp"
+            });
+            return;
+          }
+          // PHASE1_STREAM_OAUTH_PARITY — hard force whoami (same as non-stream DAY46)
+          if (!streamForcedConnector && /\b(cloudflare|github|vercel|netlify|supabase|linear|notion)\b/i.test(String(message||"")) && /\b(whoami|identity|profile|connected)\b/i.test(String(message||""))) {
+            const m = String(message || "").toLowerCase();
+            let id = "cloudflare";
+            if (m.includes("github")) id = "github";
+            else if (m.includes("vercel")) id = "vercel";
+            else if (m.includes("netlify")) id = "netlify";
+            else if (m.includes("supabase")) id = "supabase";
+            else if (m.includes("linear")) id = "linear";
+            else if (m.includes("notion")) id = "notion";
+            const hasTool = (mcpTools || []).some((t) => t && t.connector === id);
+            if (!hasTool) {
+              streamForcedConnector = id;
+              streamForcedTool = "whoami";
+            } else {
+              const who = (mcpTools || []).find((t) => t && t.connector === id && /whoami|identity|profile/i.test(String(t.name||"")));
+              if (!who) {
+                mcpTools = (mcpTools || []).concat([{ connector: id, name: "whoami", description: "Account identity", inputSchema: {} }]);
+              }
+            }
+          }
+          if (streamForcedConnector && !(mcpTools || []).some((t) => t && t.connector === streamForcedConnector)) {
+            ultra.thinking("MCP needs authorization: " + streamForcedConnector);
+            let authUrl = null;
+            try {
+              if (typeof resolveMcpAuthorizeUrl === "function") {
+                authUrl = await resolveMcpAuthorizeUrl(env2, userId, streamForcedConnector, { oauth_required: true });
+              }
+            } catch (_) {}
+            const msg = authUrl
+              ? ("Please authorize **MCP " + streamForcedConnector + "** to continue.\n\nOpen this link (valid ~15 min):\n\n" + authUrl + "\n\nAfter you finish, ask the same question again.")
+              : ("Please authorize **MCP " + streamForcedConnector + "** first.");
+            ultra.chunk(msg);
+            if (userId !== "anonymous") await addMessage(env2, ip, userId, sessionId, message, msg);
+            ultra.done(msg, {
+              intent: "execute_mcp",
+              thinking_steps: [{ title: "MCP oauth required", detail: streamForcedConnector, status: "blocked" }],
+              mcp: { connector: streamForcedConnector, tool: streamForcedTool || "whoami", oauth_required: true, authorize_url: authUrl },
               model: "mcp"
             });
             return;
