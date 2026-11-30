@@ -5571,6 +5571,42 @@ async function quantumResponse(env2, query, context, userInfo, options) {
   }
   }
   }
+  // PHASE2_AGENT_LOOP_V1 — structured steps + soft fail + second pass for complex research
+  const agentSteps = [];
+  agentSteps.push({
+    title: "Plan",
+    detail: (reasoning.plan && (reasoning.plan.plan || reasoning.plan.approach)) || "direct",
+    status: "done",
+    complexity: (reasoning.plan && reasoning.plan.complexity) || "medium"
+  });
+  if (reasoning.plan && reasoning.plan.needsSearch) {
+    if (didRunWebSearch) {
+      agentSteps.push({ title: "Web search", detail: "Live sources attached (" + (webSources.length || 0) + ")", status: "done" });
+    } else {
+      agentSteps.push({ title: "Web search", detail: "Skipped or empty — answering from model knowledge with caution", status: "blocked" });
+      enrichedContext = "\n\n(Note: live web search did not return usable results. Be explicit about uncertainty; do not invent live numbers.)\n" + enrichedContext;
+    }
+  }
+  try {
+    if (reasoning.plan && reasoning.plan.needsSearch && reasoning.plan.complexity === "complex" && didRunWebSearch) {
+      const thin = !webSources.length || (webSources.length < 2);
+      if (thin) {
+        const q2 = String(query || "").trim() + " key facts statistics sources " + getCurrentDate().full;
+        const search2 = await performWebSearch(q2);
+        if (search2 && search2.content && search2.content.length > 80) {
+          enrichedContext = "\n\n**LIVE SEARCH (pass 2):**\n" + search2.content + "\n" + enrichedContext;
+          if (search2.sources && search2.sources.length) {
+            webSources = normalizeWebSources((webSources || []).concat(search2.sources));
+          }
+          agentSteps.push({ title: "Deepen search", detail: "Second pass for complex query", status: "done" });
+        }
+      }
+    }
+  } catch (e2) {
+    console.error("PHASE2 second search", e2 && e2.message);
+    agentSteps.push({ title: "Deepen search", detail: "failed soft", status: "blocked" });
+  }
+
   let finalPrompt;
   if (isAgentChat && agentPrompt) {
     finalPrompt = agentPrompt + "\n\n**Context:** " + enrichedContext + "\n\n**Query:** " + query + "\n\n**Respond in " + (INDIAN_LANGUAGES[responseLanguage]?.name || responseLanguage) + ".** No NEXUS intro.";
@@ -5669,6 +5705,13 @@ ${response}` }], false);
   }
   const normalizedSources = normalizeWebSources(webSources);
   const presentation = buildPresentationHint(response, normalizedSources, artifact, relatedQuestions);
+  try {
+    agentSteps.push({
+      title: "Synthesize",
+      detail: "Model " + ((aiResult && aiResult.model) || "unknown") + (didRunWebSearch ? " + sources" : ""),
+      status: (aiResult && aiResult.success !== false) ? "done" : "blocked"
+    });
+  } catch (_) {}
   return {
     response,
     presentation,
@@ -5681,6 +5724,7 @@ ${response}` }], false);
     searchPerformed: didRunWebSearch,
     sources: normalizedSources,
     thinking,
+    thinking_steps: agentSteps,
     artifact,
     relatedQuestions,
     language: responseLanguage
@@ -9392,6 +9436,8 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     confidence: response.confidence ?? null,
     language: response.language || targetLanguage,
     thinking: response.thinking,
+    // PHASE2_AGENT_LOOP_V1 — prefer agent steps from quantumResponse
+    thinking_steps: (response.thinking_steps && response.thinking_steps.length) ? response.thinking_steps : (thinking.thinking_steps || []),
     intent: thinking.action,
     model: response.model,
     latency: Date.now() - startTime,
