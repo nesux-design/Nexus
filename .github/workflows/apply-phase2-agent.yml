@@ -1,0 +1,35 @@
+name: Apply Phase 2 agent loop
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'scripts/apply_phase2_agent_loop.py'
+      - '.github/workflows/apply-phase2-agent.yml'
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Apply
+        run: |
+          set -e
+          python3 scripts/apply_phase2_agent_loop.py
+          grep -q PHASE2_AGENT_LOOP_V1 worker.ts
+          npx --yes esbuild worker.ts --bundle --platform=neutral --external:cloudflare:workers --outfile=/tmp/w.js
+      - name: Commit
+        run: |
+          git config user.name nexus-bot
+          git config user.email nexus@users.noreply.github.com
+          git add worker.ts
+          if git diff --staged --quiet; then echo no changes; else
+            git commit -m "feat(phase2): agent thinking_steps + soft multi-search (no base break)"
+            git pull --rebase origin main || true
+            git push origin HEAD:main
+          fi
