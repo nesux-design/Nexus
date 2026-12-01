@@ -9096,8 +9096,10 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     }
   }
   // PHASE_B_DAY36 — ensure MCP tools for named connectors even if catalog was empty
+  // PHASE4_MEMORY_SKIP_MCP — define once for all MCP force gates
+  const isMemoryUtterance = /\b(remember|yaad\s*rakh|memory_save|forget that)\b/i.test(String(message||""));
   // PHASE_B_DAY46 — also when planner wrongly chose web_search (e.g. "cloudflare whoami")
-  if ((thinking.action === "general_chat" || thinking.action === "web_search") && typeof ensureMcpToolsForMessage === "function") {
+  if (!isMemoryUtterance && (thinking.action === "general_chat" || thinking.action === "web_search") && typeof ensureMcpToolsForMessage === "function") {
     try {
       thinking.mcp_tools = await ensureMcpToolsForMessage(env2, auth.userId, message, thinking.mcp_tools || []);
     } catch (e) {
@@ -9107,7 +9109,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   // PHASE_B_DAY39 — named MCP connector => force execute_mcp so user gets reauth URL, not CLI tutorial
   // PHASE_B_DAY41 — probe even if OTHER connectors already filled mcp_tools (was skipping cloudflare oauth)
   // PHASE_B_DAY46 — override web_search when user named an MCP connector
-  if ((thinking.action === "general_chat" || thinking.action === "web_search") && typeof listMcpTools === "function") {
+  if (!isMemoryUtterance && (thinking.action === "general_chat" || thinking.action === "web_search") && typeof listMcpTools === "function") {
     try {
       const m = String(message || "").toLowerCase();
       const named = [];
@@ -9151,7 +9153,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     }
   }
   // PHASE_B_DAY46 — hard force: "cloudflare whoami" style must never stay on web_search
-  if ((thinking.action === "general_chat" || thinking.action === "web_search") && /\b(cloudflare|github|vercel|netlify|supabase|linear|notion)\b/i.test(String(message||"")) && /\b(whoami|identity|profile|connected)\b/i.test(String(message||""))) {
+  if (!isMemoryUtterance && (thinking.action === "general_chat" || thinking.action === "web_search") && /\b(cloudflare|github|vercel|netlify|supabase|linear|notion)\b/i.test(String(message||"")) && /\b(whoami|identity|profile|connected)\b/i.test(String(message||""))) {
     const m = String(message || "").toLowerCase();
     let id = "cloudflare";
     if (m.includes("github")) id = "github";
