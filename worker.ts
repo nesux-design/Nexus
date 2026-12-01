@@ -5673,11 +5673,58 @@ async function quantumResponse(env2, query, context, userInfo, options) {
     agentSteps.push({ title: "Deepen search", detail: "failed soft", status: "blocked" });
   }
 
+  // PHASE3_DEEP_RESEARCH — multi-angle search + report-style synthesis
+  let deepResearchMode = false;
+  try {
+    const qstr = String(query || "");
+    const explicitDeep = /\b(deep research|in-?depth research|comprehensive (?:report|analysis)|research report|with (?:full )?citations)\b/i.test(qstr);
+    const autoDeep = !!(reasoning.plan && reasoning.plan.needsSearch && reasoning.plan.complexity === "complex" && qstr.length > 50);
+    deepResearchMode = explicitDeep || autoDeep;
+    if (deepResearchMode) {
+      agentSteps.push({ title: "Deep research", detail: explicitDeep ? "explicit" : "auto-complex", status: "done" });
+      const angles = [
+        qstr.trim() + " overview key facts " + getCurrentDate().year,
+        qstr.trim() + " statistics data trends India global " + getCurrentDate().year,
+        qstr.trim() + " challenges risks criticism limitations"
+      ];
+      let angleIdx = 0;
+      for (const aq of angles) {
+        angleIdx++;
+        try {
+          if (angleIdx === 1 && webSources.length >= 3) continue;
+          const sr = await performWebSearch(aq);
+          if (sr && sr.content && sr.content.length > 60) {
+            enrichedContext = "\n\n**DEEP RESEARCH angle " + angleIdx + ":**\n" + sr.content.substring(0, 3500) + "\n" + enrichedContext;
+            if (sr.sources && sr.sources.length) {
+              webSources = normalizeWebSources((webSources || []).concat(sr.sources));
+            }
+            didRunWebSearch = true;
+            agentSteps.push({ title: "Research angle " + angleIdx, detail: "sources +" + ((sr.sources && sr.sources.length) || 0), status: "done" });
+          }
+        } catch (ae) {
+          agentSteps.push({ title: "Research angle " + angleIdx, detail: "soft fail", status: "blocked" });
+        }
+      }
+    }
+  } catch (de) {
+    console.error("PHASE3 deep research", de && de.message);
+  }
+
   let finalPrompt;
   if (isAgentChat && agentPrompt) {
     finalPrompt = agentPrompt + "\n\n**Context:** " + enrichedContext + "\n\n**Query:** " + query + "\n\n**Respond in " + (INDIAN_LANGUAGES[responseLanguage]?.name || responseLanguage) + ".** No NEXUS intro.";
   } else {
     finalPrompt = getMasterPrompt() + "\n\n**Language: " + (INDIAN_LANGUAGES[responseLanguage]?.name || responseLanguage) + "**\n**Today: " + TODAY + "**\n**Complexity: " + (reasoning.plan?.complexity || "medium") + "**\n**Approach: " + (reasoning.plan?.approach || "direct") + "**\n\n" + enrichedContext + "\n\n**Query:** " + query;
+    // PHASE3_DEEP_RESEARCH report format
+    if (typeof deepResearchMode !== "undefined" && deepResearchMode) {
+      finalPrompt += "\n\n**DEEP RESEARCH OUTPUT FORMAT (required):**\n" +
+        "1. Start with a 3–6 sentence executive summary.\n" +
+        "2. Then ## sections with clear headings and bullet findings.\n" +
+        "3. Cite sources inline as [1], [2] matching the source list when you use them.\n" +
+        "4. End with ## Sources listing the numbered titles/URLs you relied on.\n" +
+        "5. Be specific; prefer numbers and dates from LIVE SEARCH blocks. Do not invent statistics.\n" +
+        "6. If evidence is thin, say so explicitly.";
+    }
     if (!isPremium && /(premium|upgrade|plan|price|subscription)/i.test(query)) {
       finalPrompt += "\n\n**Premium Plans:** Monthly: \u20B9299 | Yearly: \u20B91,499 | Pro: \u20B92,999/year. UPI: " + CONFIG.UPI_ID;
     }
