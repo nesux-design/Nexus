@@ -1,0 +1,35 @@
+name: Apply Phase 3 deep research
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'scripts/apply_phase3_deep_research.py'
+      - '.github/workflows/apply-phase3-deep.yml'
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Apply
+        run: |
+          set -e
+          python3 scripts/apply_phase3_deep_research.py
+          grep -q PHASE3_DEEP_RESEARCH worker.ts
+          npx --yes esbuild worker.ts --bundle --platform=neutral --external:cloudflare:workers --outfile=/tmp/w.js
+      - name: Commit
+        run: |
+          git config user.name nexus-bot
+          git config user.email nexus@users.noreply.github.com
+          git add worker.ts
+          if git diff --staged --quiet; then echo no changes; else
+            git commit -m "feat(phase3): deep research multi-angle + cited report format"
+            git pull --rebase origin main || true
+            git push origin HEAD:main
+          fi
