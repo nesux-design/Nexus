@@ -5598,6 +5598,24 @@ async function quantumResponse(env2, query, context, userInfo, options) {
   } catch (e) {
     console.error("Custom instructions fetch error:", e.message);
   }
+  // PHASE4_MEMORY_SHIP — inject explicit facts into model context (quantum path)
+  let memoryFactsUsed = 0;
+  try {
+    if (userId && userId !== "anonymous" && typeof MemorySystem === "function") {
+      const memQ = new MemorySystem(env2, userId, null);
+      const factsQ = await memQ.listExplicitMemories();
+      if (Array.isArray(factsQ) && factsQ.length) {
+        let uRow = { plan: "free" };
+        try { uRow = await getUser(env2, userId); } catch (_) {}
+        const cap = Math.min(getExplicitMemoryLimit(userId, uRow) === Infinity ? 40 : getExplicitMemoryLimit(userId, uRow), 40);
+        const lines = factsQ.slice(0, cap).map((m) => "- " + String(m && m.fact != null ? m.fact : m).substring(0, 280));
+        memoryFactsUsed = lines.length;
+        enrichedContext = "\n\n**USER MEMORY (explicit facts — treat as true preferences/profile; use when relevant):**\n" + lines.join("\n") + "\n\n" + enrichedContext;
+      }
+    }
+  } catch (eMemQ) {
+    console.error("PHASE4 quantum memory inject", eMemQ && eMemQ.message);
+  }
   // PHASE2_SLICE2_LIVEFACTS — planner cannot skip live weather/time/news facts
   try {
     if (/\b(weather|temperature|temp|baarish|mausam|humidity|current time|kitna baja|news|latest|today|aaj|breaking|score|match|price|stock)\b/i.test(String(query || ""))) {
@@ -5645,6 +5663,10 @@ async function quantumResponse(env2, query, context, userInfo, options) {
     status: "done",
     complexity: (reasoning.plan && reasoning.plan.complexity) || "medium"
   });
+  // PHASE4_MEMORY_SHIP
+  if (typeof memoryFactsUsed !== "undefined" && memoryFactsUsed > 0) {
+    agentSteps.push({ title: "Memory", detail: memoryFactsUsed + " explicit fact(s) loaded", status: "done" });
+  }
   if (reasoning.plan && reasoning.plan.needsSearch) {
     if (didRunWebSearch) {
       agentSteps.push({ title: "Web search", detail: "Live sources attached (" + (webSources.length || 0) + ")", status: "done" });
@@ -8932,9 +8954,20 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
       created: new Date().toISOString(), userId: auth.userId
     }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   }
-  if (message && /\b(remember|yaad\s*rakh)/i.test(message)) {
-    const memSystemAuto = new MemorySystem(env2, auth.userId, auth.supabase);
-    memSystemAuto.saveExplicitMemory(message.trim()).catch((e) => console.error("auto memory save failed:", e.message));
+  // PHASE4_MEMORY_SHIP — extract fact text, not whole utterance
+  if (message && /\b(remember|yaad\s*rakh|yaad rakhna)/i.test(message) && auth.userId && auth.userId !== "anonymous") {
+    try {
+      let fact = String(message).trim();
+      const mFact = fact.match(/\b(?:remember(?:\s+that)?|yaad\s*rakh(?:na|o)?)\s*[:,\-]?\s*(.+)$/i);
+      if (mFact && mFact[1]) fact = mFact[1].trim();
+      fact = fact.replace(/[.!?]+$/, "").trim();
+      if (fact.length >= 3) {
+        const memSystemAuto = new MemorySystem(env2, auth.userId, auth.supabase);
+        memSystemAuto.saveExplicitMemory(fact).catch((e) => console.error("auto memory save failed:", e.message));
+      }
+    } catch (eMemSave) {
+      console.error("PHASE4 memory save", eMemSave && eMemSave.message);
+    }
   }
   if (body.reminderMessage && body.reminderMinutes) {
     const result = await setQuantumReminder(env2, auth.userId, body.reminderMessage, body.reminderMinutes);
@@ -9023,7 +9056,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   } catch (threadLoadErr) {
     console.error("thread load error", threadLoadErr && threadLoadErr.message);
   }
-  // MEMORY_INJECT_V1 — durable facts across conversations (plan-capped)
+  // PHASE4_MEMORY_SHIP + MEMORY_INJECT_V1 — durable facts across conversations (plan-capped)
   try {
     if (auth.userId && auth.userId !== "anonymous") {
       const memInject = new MemorySystem(env2, auth.userId, auth.supabase);
@@ -9034,7 +9067,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
         const memCap = getExplicitMemoryLimit(auth.userId, userRowMem);
         const cap = memCap === Infinity ? 50 : Math.min(memCap, 50);
         const lines = facts.slice(0, cap).map((m) => "- " + String(m && m.fact != null ? m.fact : m).substring(0, 300));
-        sessionContext = sessionContext + "\n\n**User memory (explicit facts):**\n" + lines.join("\n");
+        sessionContext = sessionContext + "\n\n**User memory (explicit facts — use when relevant; do not invent extra profile):**\n" + lines.join("\n");
       }
     }
   } catch (memInjErr) {
