@@ -1283,21 +1283,31 @@ function rateLimitHeaders(rateLimit) {
   };
 }
 function apiError(code, message, status = 400, extra = {}, extraHeaders = {}) {
+  // PHASE7_DX
+  const rid = newRequestId();
   return new Response(JSON.stringify({
     success: false,
     error: message,
     code,
     schemaVersion: 2,
-    requestId: newRequestId(),
+    requestId: rid,
     created: (/* @__PURE__ */ new Date()).toISOString(),
     ...extra
-  }), { status, headers: { ...CORS_HEADERS, "Content-Type": "application/json", ...extraHeaders } });
+  }), { status, headers: { ...CORS_HEADERS, "Content-Type": "application/json", "X-Request-Id": rid, "X-Schema-Version": "2", ...extraHeaders } });
 }
 
-function jsonResponse(data, status = 200) {
+function jsonResponse(data, status = 200, extraHeaders = {}) {
+  // PHASE7_DX
+  const rid = (data && data.requestId) || (typeof newRequestId === "function" ? newRequestId() : null);
   return new Response(JSON.stringify(data), {
     status,
-    headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
+    headers: {
+      ...CORS_HEADERS,
+      "Content-Type": "application/json",
+      ...(rid ? { "X-Request-Id": rid } : {}),
+      "X-Schema-Version": "2",
+      ...extraHeaders
+    }
   });
 }
 __name(jsonResponse, "jsonResponse");
@@ -8577,7 +8587,7 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
     }
     case "health":
-      return await handleHealthAction();
+      return await handleHealthAction(env2);
     case "memory_save": {
       if (!auth.userId || auth.userId === "anonymous") {
         return new Response(JSON.stringify({ error: "Valid X-User-ID required", code: "USER_REQUIRED" }), { status: 401, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
@@ -8908,6 +8918,12 @@ case "integration_status": {
           "premium_request",
           "premium_verify",
           "premium_plans",
+          "billing_plans",
+          "billing_create",
+          "billing_confirm",
+          "message_edit",
+          "regenerate_response",
+          "message_feedback",
           "conversations_list",
           "conversations_save",
           "conversations_delete",
@@ -10351,8 +10367,63 @@ async function handleImageGalleryAction(env2, auth) {
 __name(handleImageGalleryAction, "handleImageGalleryAction");
 __name2(handleImageGalleryAction, "handleImageGalleryAction");
 __name22(handleImageGalleryAction, "handleImageGalleryAction");
-async function handleHealthAction() {
-  return new Response(JSON.stringify({ status: "active", name: CONFIG.APP_NAME, creator: CONFIG.CREATOR, version: "8.0", date: TODAY, year: CURRENT_YEAR, uptime: "99.99%", features: { auth: true, webSearch: 5, models: 6, imageGen: 3, voice: 4, pixabay: true, unsplash: true, streaming: 4, premium: 4, languages: 21 }, languages: Object.keys(INDIAN_LANGUAGES) }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+async function handleHealthAction(env2) {
+  // PHASE7_DX — richer health for clients & ops
+  const phases = {
+    phase1_stream_oauth: true,
+    phase2_agent_loop: true,
+    phase2_live_weather: true,
+    phase3_deep_research: true,
+    phase4_memory: true,
+    phase5_artifacts: true,
+    phase6_billing: true,
+    phase7_dx: true
+  };
+  let billing = null;
+  try {
+    billing = typeof getBillingMethods === "function" ? getBillingMethods(env2) : null;
+  } catch (_) {}
+  const body = {
+    status: "active",
+    name: CONFIG.APP_NAME,
+    creator: CONFIG.CREATOR,
+    version: "8.1",
+    date: TODAY,
+    year: CURRENT_YEAR,
+    schemaVersion: 2,
+    requestId: typeof newRequestId === "function" ? newRequestId() : null,
+    phases,
+    features: {
+      auth: true,
+      webSearch: true,
+      models: 6,
+      imageGen: true,
+      voice: true,
+      streaming: true,
+      premium: true,
+      mcp: true,
+      plugins: true,
+      memory: true,
+      artifacts: true,
+      deepResearch: true,
+      billing: true,
+      languages: Object.keys(INDIAN_LANGUAGES).length
+    },
+    billingMethods: billing ? {
+      manual_upi: !!(billing.manual_upi && billing.manual_upi.enabled),
+      razorpay: !!(billing.razorpay && billing.razorpay.enabled),
+      play_billing: !!(billing.play_billing && billing.play_billing.enabled)
+    } : null,
+    languages: Object.keys(INDIAN_LANGUAGES)
+  };
+  return new Response(JSON.stringify(body), {
+    headers: {
+      ...CORS_HEADERS,
+      "Content-Type": "application/json",
+      "X-Nexus-Version": "8.1",
+      "X-Schema-Version": "2"
+    }
+  });
 }
 __name(handleHealthAction, "handleHealthAction");
 __name2(handleHealthAction, "handleHealthAction");
