@@ -2959,9 +2959,18 @@ __name22(webSearchGeminiFlash, "webSearchGeminiFlash");
 async function webSearchRSS(query) {
   try {
     const rssUrl = "https://news.google.com/rss/search?q=" + encodeURIComponent(query) + "&hl=en-IN&gl=IN&ceid=IN:en";
-    const response = await fetch(rssUrl);
+    const response = await fetch(rssUrl, {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (compatible; NexusAI/8.1; +https://nexus-a1.apikeyakhilka.workers.dev)",
+        "Accept": "application/rss+xml, application/xml, text/xml, */*"
+      }
+    });
+    if (!response.ok) {
+      console.error("RSS status", response.status);
+      return null;
+    }
     const text = await response.text();
-    const items = text.match(/<title>(.*?)<\/title>/g);
+    const items = text.match(/<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?<\/title>/g);
     const links = text.match(/<link>(.*?)<\/link>/g);
     if (items && items.length > 1) {
       let content = "\u{1F4F0} Latest News Headlines:\n\n";
@@ -2995,7 +3004,9 @@ __name22(webSearchRSS, "webSearchRSS");
 async function webSearchWikipedia(query) {
   try {
     const searchUrl = "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=" + encodeURIComponent(query) + "&format=json&origin=*";
-    const searchResponse = await fetch(searchUrl);
+    const searchResponse = await fetch(searchUrl, {
+      headers: { "User-Agent": "NexusAI/8.1 (research; contact nexus)", "Accept": "application/json" }
+    });
     const searchData = await searchResponse.json();
     if (searchData.query && searchData.query.search && searchData.query.search[0]) {
       const title = searchData.query.search[0].title;
@@ -3026,7 +3037,7 @@ __name22(webSearchWikipedia, "webSearchWikipedia");
 async function webSearchDuckDuckGo(query) {
   try {
     const url = "https://api.duckduckgo.com/?q=" + encodeURIComponent(query) + "&format=json&no_html=1&skip_disambig=1";
-    const response = await fetch(url);
+    const response = await fetch(url, { headers: { "User-Agent": "NexusAI/8.1", "Accept": "application/json" } });
     const data = await response.json();
     if (data.AbstractText && data.AbstractText.length > 50) {
       return {
@@ -3099,66 +3110,123 @@ async function fetchLiveWeather(query) {
 __name(fetchLiveWeather, "fetchLiveWeather");
 
 async function performWebSearchUncached(query) {
-
+  // SEARCH_HARDEN_V1 — parallel free sources + UA; Gemini/Groq still first if keys work
   const today = (/* @__PURE__ */ new Date()).toISOString().split("T")[0];
-  // Monster search: force freshness + location hints for India-centric queries
-  let datedQuery = query + " " + today + " latest";
-  if (/\b(weather|temperature|temp|baarish|mausam|aaj ka)\b/i.test(query)) {
-    datedQuery = query + " current conditions right now " + today + " latest observation";
-  } else if (/\b(news|breaking|headline|score|match|election|price|stock)\b/i.test(query)) {
-    datedQuery = query + " " + today + " latest breaking";
+  const q = String(query || "").trim();
+  let newsQuery = q + " " + today;
+  if (/\b(weather|temperature|temp|baarish|mausam|aaj ka)\b/i.test(q)) {
+    newsQuery = q + " current conditions " + today;
+  } else if (/\b(news|breaking|headline|score|match|election|price|stock)\b/i.test(q)) {
+    newsQuery = q + " " + today + " latest";
   }
-  // 1) Gemini first (Google grounding — highest quality)
+  const UA = { "User-Agent": "NexusAI/8.1 (+https://nexus-a1.apikeyakhilka.workers.dev; research-bot)", "Accept": "application/json, text/xml, */*" };
+
   try {
-    const geminiResult = await webSearchGeminiFlash(datedQuery);
+    const geminiResult = await webSearchGeminiFlash(newsQuery);
     if (geminiResult && geminiResult.content && geminiResult.content.length > 50) {
-      console.log("\u2705 Web Search: Gemini Flash found results");
+      console.log("✅ Web Search: Gemini Flash");
       return geminiResult;
     }
-  } catch (e) {
-    console.error("Gemini Flash failed:", e.message);
-  }
-  // 2) Groq Compound second
+  } catch (e) { console.error("Gemini Flash failed:", e.message); }
   try {
-    const groqResult = await callGroqCompound(
-      [{ role: "user", content: datedQuery }],
-      true
-    );
+    const groqResult = await callGroqCompound([{ role: "user", content: newsQuery }], true);
     if (groqResult && groqResult.content && groqResult.content.length > 50) {
-      console.log("\u2705 Web Search: Groq Compound found results");
+      console.log("✅ Web Search: Groq Compound");
       return groqResult;
     }
-  } catch (e) {
-    console.error("Groq Compound failed:", e.message);
-  }
+  } catch (e) { console.error("Groq Compound failed:", e.message); }
+
+  const freeTasks = [
+    (async () => {
+      try {
+        const r = await webSearchRSS(newsQuery);
+        if (r && r.content && r.content.length > 40) return r;
+      } catch (_) {}
+      return null;
+    })(),
+    (async () => {
+      try {
+        const r = await webSearchWikipedia(q.replace(/\b(latest|today|breaking|right now)\b/ig, " ").trim() || q);
+        if (r && r.content && r.content.length > 40) return r;
+      } catch (_) {}
+      return null;
+    })(),
+    (async () => {
+      try {
+        const r = await webSearchDuckDuckGo(q);
+        if (r && r.content && r.content.length > 40) return r;
+      } catch (_) {}
+      return null;
+    })(),
+    (async () => {
+      try {
+        const url = "https://www.bing.com/news/search?q=" + encodeURIComponent(newsQuery) + "&format=RSS";
+        const response = await fetch(url, { headers: UA });
+        if (!response.ok) return null;
+        const text = await response.text();
+        const items = text.match(/<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?<\/title>/g) || [];
+        const links = text.match(/<link>(.*?)<\/link>/g) || [];
+        let content = "📰 News headlines:\n\n";
+        let sources = [];
+        let count = 0;
+        for (let i = 1; i < Math.min(items.length, 12); i++) {
+          const headline = items[i].replace(/<\/?title>/g, "").replace(/<!\[CDATA\[|\]\]>/g, "").trim();
+          const link = links[i] ? links[i].replace(/<\/?link>/g, "").trim() : null;
+          if (headline && headline.length > 8 && !/bing news/i.test(headline)) {
+            content += "• " + headline + "\n";
+            count++;
+            if (link && /^https?:/i.test(link)) sources.push({ title: headline, url: link });
+          }
+        }
+        if (count > 0) return { source: "Bing News (RSS)", content, sources };
+      } catch (_) {}
+      return null;
+    })(),
+    (async () => {
+      try {
+        const term = encodeURIComponent((q.split(/\s+/).slice(0, 6).join(" ") || q).substring(0, 80));
+        const response = await fetch("https://en.wikipedia.org/api/rest_v1/page/summary/" + term, {
+          headers: { ...UA, "Accept": "application/json" }
+        });
+        if (!response.ok) return null;
+        const data = await response.json();
+        const extract = data.extract || data.description;
+        if (extract && extract.length > 40) {
+          return {
+            source: "Wikipedia REST",
+            content: String(extract).substring(0, 3000),
+            sources: [{ title: data.title || q, url: (data.content_urls && data.content_urls.desktop && data.content_urls.desktop.page) || ("https://en.wikipedia.org/wiki/" + term) }]
+          };
+        }
+      } catch (_) {}
+      return null;
+    })()
+  ];
+
   try {
-    const rssResult = await webSearchRSS(datedQuery);
-    if (rssResult && rssResult.content && rssResult.content.length > 50) {
-      console.log("\u2705 Web Search: Google News RSS found results");
-      return rssResult;
+    const winner = await Promise.race([
+      Promise.any(freeTasks.map((p) => p.then((r) => {
+        if (r && r.content) return r;
+        return Promise.reject(new Error("empty"));
+      }))),
+      new Promise((resolve) => setTimeout(() => resolve(null), 8000))
+    ]);
+    if (winner && winner.content) {
+      console.log("✅ Web Search free:", winner.source);
+      return winner;
     }
-  } catch (e) {
-    console.error("RSS failed:", e.message);
-  }
+  } catch (_) {}
+
   try {
-    const wikiResult = await webSearchWikipedia(datedQuery);
-    if (wikiResult && wikiResult.content && wikiResult.content.length > 50) {
-      console.log("\u2705 Web Search: Wikipedia found results");
-      return wikiResult;
+    const all = await Promise.all(freeTasks);
+    const hit = all.find((r) => r && r.content && r.content.length > 40);
+    if (hit) {
+      console.log("✅ Web Search free (collect):", hit.source);
+      return hit;
     }
-  } catch (e) {
-    console.error("Wikipedia failed:", e.message);
-  }
-  try {
-    const ddgResult = await webSearchDuckDuckGo(datedQuery);
-    if (ddgResult && ddgResult.content && ddgResult.content.length > 50) {
-      console.log("\u2705 Web Search: DuckDuckGo found results");
-      return ddgResult;
-    }
-  } catch (e) {
-    console.error("DuckDuckGo failed:", e.message);
-  }
-  console.log("\u26A0\uFE0F All 5 search sources failed");
+  } catch (_) {}
+
+  console.log("⚠️ All search sources failed");
   return null;
 }
 __name(performWebSearchUncached, "performWebSearchUncached");
@@ -10550,7 +10618,8 @@ async function handleHealthAction(env2) {
     phase4_memory: true,
     phase5_artifacts: true,
     phase6_billing: true,
-    phase7_dx: true
+    phase7_dx: true,
+    phase8_agents: true
   };
   let billing = null;
   try {
