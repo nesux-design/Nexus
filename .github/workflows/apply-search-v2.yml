@@ -1,0 +1,27 @@
+name: Apply search sequential V2
+on:
+  workflow_dispatch:
+  push:
+    paths: ['scripts/apply_search_sequential_v2.py', '.github/workflows/apply-search-v2.yml']
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: main, fetch-depth: 0 }
+      - run: |
+          set -e
+          python3 scripts/apply_search_sequential_v2.py
+          grep -q SEARCH_HARDEN_V2 worker.ts
+          npx --yes esbuild worker.ts --bundle --platform=neutral --external:cloudflare:workers --outfile=/tmp/w.js
+      - run: |
+          git config user.name nexus-bot
+          git config user.email nexus@users.noreply.github.com
+          git add worker.ts
+          if git diff --staged --quiet; then echo no changes; else
+            git commit -m "fix(search): sequential V2 — no parallel, API-limit safe"
+            git pull --rebase origin main || true
+            git push origin HEAD:main
+          fi
