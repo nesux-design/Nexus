@@ -6169,13 +6169,27 @@ async function quantumStreaming(gen, stream, mode, metadata, onComplete) {
     if (typeof onComplete === "function") {
       try { completionMetadata = await onComplete(fullResponse) || {}; } catch (_) {}
     }
+    // PHASE9_STREAM_PARITY — artifact + search flags on stream done (match non-stream)
     const sourceList = normalizeWebSources(metadata && metadata.sources);
+    let streamArtifact = null;
+    try {
+      if (typeof extractArtifact === "function") streamArtifact = extractArtifact(fullResponse);
+    } catch (_) {}
+    const thinkingSteps = (metadata && metadata.thinking_steps) || (completionMetadata && completionMetadata.thinking_steps) || [];
+    const searchPerformed = !!(metadata && (metadata.searchPerformed || (metadata.sources && metadata.sources.length)));
     stream.done(fullResponse, {
       mode: config.name,
       totalChunks: chunks.length,
+      schemaVersion: 2,
       ...(metadata || {}),
       ...completionMetadata,
-      presentation: buildPresentationHint(fullResponse, sourceList, null, completionMetadata.relatedQuestions || [])
+      artifact: streamArtifact || (completionMetadata && completionMetadata.artifact) || null,
+      thinking_steps: thinkingSteps,
+      searchPerformed,
+      sources: sourceList,
+      presentation: typeof buildPresentationHint === "function"
+        ? buildPresentationHint(fullResponse, sourceList, streamArtifact, completionMetadata.relatedQuestions || [])
+        : { version: 1, kind: "prose" }
     });
     return fullResponse;
   } catch (e) {
@@ -6777,23 +6791,55 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
       }
       let enrichedContext = context || "";
       let streamSources = [];
-      if (decision.intent === "web_search") {
-        const searchResult = await performWebSearch(decision.args?.search_query || message);
+      let streamThinkingSteps = [{ title: "Plan", detail: String((decision && decision.intent) || "chat"), status: "done" }];
+      // PHASE9_STREAM_PARITY — memory inject (match non-stream)
+      try {
+        if (userId && userId !== "anonymous" && typeof MemorySystem === "function") {
+          const memS = new MemorySystem(env2, userId, null);
+          const factsTxt = await memS.getExplicitMemoriesText();
+          if (factsTxt && factsTxt.length > 5) {
+            enrichedContext = "\n\n**User memory (explicit facts):**\n" + factsTxt + "\n\n" + enrichedContext;
+            streamThinkingSteps.push({ title: "Memory", detail: "explicit facts loaded", status: "done" });
+          }
+        }
+      } catch (eMem) { console.error("PHASE9 stream memory", eMem && eMem.message); }
+      // PHASE9_STREAM_PARITY — live weather bypass
+      try {
+        if (typeof fetchLiveWeather === "function" && /\b(weather|temperature|temp|baarish|mausam|forecast|humidity)\b/i.test(String(message || ""))) {
+          const liveW = await fetchLiveWeather(message);
+          if (liveW && liveW.content) {
+            ultra.searchResult(liveW.source || "open-meteo", liveW.content);
+            streamSources = normalizeWebSources(liveW.sources || []);
+            enrichedContext = "\n\n**LIVE WEATHER:**\n" + liveW.content + "\n\n" + enrichedContext;
+            streamThinkingSteps.push({ title: "Live weather", detail: liveW.source || "open-meteo", status: "done" });
+          }
+        }
+      } catch (eW) { console.error("PHASE9 stream weather", eW && eW.message); }
+      // Force search for news/live queries even if planner said general
+      let streamNeedSearch = (decision && decision.intent === "web_search");
+      if (!streamNeedSearch && /\b(news|latest|today|breaking|headline|score|price|current|who won|election)\b/i.test(String(message || ""))) {
+        streamNeedSearch = true;
+      }
+      if (streamNeedSearch && streamSources.length === 0) {
+        const searchResult = await performWebSearch((decision && decision.args && decision.args.search_query) || message);
         if (searchResult) {
           ultra.searchResult(searchResult.source, searchResult.content);
           streamSources = normalizeWebSources(searchResult.sources || []);
-          enrichedContext = "\n\n**\u{1F310} SEARCH: " + searchResult.source + "**\n" + searchResult.content + "\n\n" + enrichedContext;
+          enrichedContext = "\n\n**🌐 SEARCH: " + searchResult.source + "**\n" + searchResult.content + "\n\n" + enrichedContext;
+          streamThinkingSteps.push({ title: "Web search", detail: "Live sources (" + streamSources.length + ")", status: "done" });
           if (streamSources.length) {
             const citationList = streamSources.map((source, index) => "[" + (index + 1) + "] " + source.title).join("\n");
             enrichedContext += "\n\n**CITE SOURCES:** Add numbered citations like [1] immediately after claims supported by the matching source. Use only these sources:\n" + citationList;
           }
+        } else {
+          streamThinkingSteps.push({ title: "Web search", detail: "soft fail — answer carefully", status: "blocked" });
         }
       }
       const detectedLanguage = detectLanguage(message);
       const finalPrompt = getMasterPrompt() + "\n\n**Language: " + (INDIAN_LANGUAGES[detectedLanguage]?.name || "English") + "**\n**Today: " + TODAY + "**\n\n" + enrichedContext;
       const messages = [{ role: "user", content: finalPrompt }];
       const gen = quantumStreamGenerator(messages, finalPrompt);
-      fullResponse = await quantumStreaming(gen, ultra, mode, { intent: decision.intent, sources: streamSources }, async (answerText) => {
+      fullResponse = await quantumStreaming(gen, ultra, mode, { intent: decision.intent, sources: streamSources, searchPerformed: streamSources.length > 0, thinking_steps: typeof streamThinkingSteps !== "undefined" ? streamThinkingSteps : [] }, async (answerText) => {
         const trimmedMessage = String(message || "").trim();
         const isSmallTalk = /^(?:hi|hello|hey|thanks|thank you|ok|okay|bye)[.!?\s]*$/i.test(trimmedMessage);
         const relatedQuestions = trimmedMessage.length > 30 && !isSmallTalk
@@ -10600,7 +10646,8 @@ async function handleHealthAction(env2) {
     phase5_artifacts: true,
     phase6_billing: true,
     phase7_dx: true,
-    phase8_agents: true
+    phase8_agents: true,
+    phase9_stream_parity: true
   };
   let billing = null;
   try {
