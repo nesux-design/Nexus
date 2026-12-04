@@ -8550,6 +8550,37 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
   const featureBlock = await rejectIfFeatureDisabled(env2, auth.userId, action);
   if (featureBlock) return featureBlock;
   if (action === "voice") {
+    // PHASE10_MEDIA — pure TTS from JSON { text|message, language } (no body re-read)
+    const ttsText = body && (body.text || body.message || body.prompt);
+    if (ttsText && typeof ttsText === "string" && ttsText.trim().length > 0) {
+      const language = (body.language || body.lang || "en");
+      const voiceLimit = await checkUsageLimit2026(env2, auth.userId, "voice");
+      if (!voiceLimit.allowed) {
+        return new Response(JSON.stringify({ error: voiceLimit.upgradeMessage || "Daily voice limit reached", code: "VOICE_LIMIT" }), {
+          status: 403, headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
+        });
+      }
+      const voice = await divineTextToVoice(String(ttsText).substring(0, 2500), language);
+      if (voice && voice.success && voice.audio) {
+        try { await updateDailyStat(env2, "voice"); } catch (_) {}
+        return new Response(voice.audio, {
+          headers: {
+            ...CORS_HEADERS,
+            "Content-Type": voice.type || "audio/mpeg",
+            "X-Provider": voice.provider || "unknown",
+            "X-Voice": voice.voice || "default",
+            "X-Quality": voice.quality || "good",
+            "Access-Control-Expose-Headers": "X-Provider, X-Voice, X-Quality"
+          }
+        });
+      }
+      return new Response(JSON.stringify({
+        success: false,
+        error: (voice && voice.error) || "TTS failed",
+        code: "TTS_FAILED",
+        schemaVersion: 2
+      }), { status: 502, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+    }
     return await handleVoiceChatSupreme(request, env2, auth.userId, params.sessionId || generateId());
   }
   switch (action) {
@@ -9767,19 +9798,46 @@ __name(handleChatAction, "handleChatAction");
 __name2(handleChatAction, "handleChatAction");
 __name22(handleChatAction, "handleChatAction");
 async function handleImageGenerateAction(env2, auth, body) {
+  // PHASE10_MEDIA
   const prompt = body.prompt || body.message;
   if (!prompt)
     return new Response(JSON.stringify({ error: "Prompt required" }), { status: 400, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   const imageCheck = await checkUsageLimit2026(env2, auth.userId, "images");
   if (!imageCheck.allowed)
     return new Response(JSON.stringify({ error: imageCheck.upgradeMessage }), { status: 403, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
-  const result = await pureAIImageGenerator(env2, prompt);
+  const result = await pureAIImageGenerator(env2, prompt, {
+    engine: body.engine || body.style || undefined,
+    width: body.width,
+    height: body.height
+  });
   if (result.success) {
     await saveImageMetadata(env2, result.imageId, auth.userId, prompt, result.provider);
     await updateDailyStat(env2, "images");
+    const wantJson = body.format === "json" || body.responseFormat === "json" || body.json === true;
+    if (wantJson) {
+      let b64 = null;
+      try {
+        const buf = result.blob instanceof ArrayBuffer ? result.blob : await result.blob.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let binary = "";
+        const chunk = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunk) {
+          binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+        }
+        b64 = btoa(binary);
+      } catch (_) {}
+      return new Response(JSON.stringify({
+        success: true,
+        imageId: result.imageId,
+        provider: result.provider,
+        mimeType: "image/png",
+        base64: b64,
+        schemaVersion: 2
+      }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json", "X-Provider": result.provider || "", "X-Image-Id": result.imageId || "" } });
+    }
     return new Response(result.blob, { headers: { "Content-Type": "image/png", "X-Provider": result.provider, "X-Image-Id": result.imageId, ...CORS_HEADERS } });
   }
-  return new Response(JSON.stringify({ error: "Image generation failed" }), { status: 500, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+  return new Response(JSON.stringify({ success: false, error: result.error || "Image generation failed", code: "IMAGE_FAILED" }), { status: 500, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
 }
 __name(handleImageGenerateAction, "handleImageGenerateAction");
 __name2(handleImageGenerateAction, "handleImageGenerateAction");
@@ -10647,7 +10705,8 @@ async function handleHealthAction(env2) {
     phase6_billing: true,
     phase7_dx: true,
     phase8_agents: true,
-    phase9_stream_parity: true
+    phase9_stream_parity: true,
+    phase10_media: true
   };
   let billing = null;
   try {
