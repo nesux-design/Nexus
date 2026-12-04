@@ -8791,6 +8791,8 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
     }
     case "health":
       return await handleHealthAction(env2);
+    case "self_test":
+      return await handleSelfTestAction(env2, auth);
     case "memory_save": {
       if (!auth.userId || auth.userId === "anonymous") {
         return new Response(JSON.stringify({ error: "Valid X-User-ID required", code: "USER_REQUIRED" }), { status: 401, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
@@ -10778,7 +10780,8 @@ async function handleHealthAction(env2) {
     phase8_agents: true,
     phase9_stream_parity: true,
     phase10_media: true,
-    phase11_realphoto: true
+    phase11_realphoto: true,
+    phase12_selftest: true
   };
   let billing = null;
   try {
@@ -10788,7 +10791,7 @@ async function handleHealthAction(env2) {
     status: "active",
     name: CONFIG.APP_NAME,
     creator: CONFIG.CREATOR,
-    version: "8.1",
+    version: "8.2",
     date: TODAY,
     year: CURRENT_YEAR,
     schemaVersion: 2,
@@ -10821,7 +10824,7 @@ async function handleHealthAction(env2) {
     headers: {
       ...CORS_HEADERS,
       "Content-Type": "application/json",
-      "X-Nexus-Version": "8.1",
+      "X-Nexus-Version": "8.2",
       "X-Schema-Version": "2"
     }
   });
@@ -10829,7 +10832,87 @@ async function handleHealthAction(env2) {
 __name(handleHealthAction, "handleHealthAction");
 __name2(handleHealthAction, "handleHealthAction");
 __name22(handleHealthAction, "handleHealthAction");
+async function handleSelfTestAction(env2, auth) {
+  // PHASE12_SELFTEST — lightweight sequential capability probes
+  const started = Date.now();
+  const tests = [];
+  const push = (name, ok, detail) => {
+    tests.push({ name, ok: !!ok, detail: detail == null ? null : String(detail).substring(0, 240) });
+  };
+
+  push("health_config", !!(typeof CONFIG !== "undefined" && CONFIG.APP_NAME), CONFIG && CONFIG.APP_NAME);
+  push("extract_artifact", typeof extractArtifact === "function", "fn");
+  push("perform_web_search", typeof performWebSearch === "function" || typeof performWebSearchUncached === "function", "fn");
+  push("fetch_live_weather", typeof fetchLiveWeather === "function", "fn");
+  push("billing_methods", typeof getBillingMethods === "function", "fn");
+  push("agents", typeof AI_AGENTS === "object" && Object.keys(AI_AGENTS || {}).length > 0, String(Object.keys(AI_AGENTS || {}).length));
+  push("memory_system", typeof MemorySystem === "function", "fn");
+  push("tts", typeof divineTextToVoice === "function", "fn");
+  push("image_gen", typeof pureAIImageGenerator === "function", "fn");
+  push("real_photo", typeof unifiedRealPhotoSearch === "function", "fn");
+
+  try {
+    if (typeof fetchLiveWeather === "function") {
+      const wres = await fetchLiveWeather("Lucknow temperature right now");
+      push("live_weather_probe", !!(wres && wres.content), wres && (wres.source || "ok"));
+    } else {
+      push("live_weather_probe", false, "missing fn");
+    }
+  } catch (e) {
+    push("live_weather_probe", false, e && e.message);
+  }
+
+  try {
+    if (typeof webSearchWikipedia === "function") {
+      const wiki = await webSearchWikipedia("India");
+      push("wiki_search_probe", !!(wiki && wiki.content && wiki.content.length > 40), wiki && wiki.source);
+    } else {
+      push("wiki_search_probe", false, "missing fn");
+    }
+  } catch (e2) {
+    push("wiki_search_probe", false, e2 && e2.message);
+  }
+
+  try {
+    if (typeof unifiedRealPhotoSearch === "function") {
+      const photos = await unifiedRealPhotoSearch("Taj Mahal", { per_page: 2 });
+      push("real_photo_probe", !!(photos && photos.success && photos.photos && photos.photos.length), photos && photos.source);
+    } else {
+      push("real_photo_probe", false, "missing fn");
+    }
+  } catch (e3) {
+    push("real_photo_probe", false, e3 && e3.message);
+  }
+
+  let billing = null;
+  try {
+    billing = typeof getBillingMethods === "function" ? getBillingMethods(env2) : null;
+    push("billing_upi", !!(billing && billing.manual_upi && billing.manual_upi.enabled), billing && billing.manual_upi && billing.manual_upi.upiId);
+  } catch (e4) {
+    push("billing_upi", false, e4 && e4.message);
+  }
+
+  const passed = tests.filter((t) => t.ok).length;
+  const failed = tests.filter((t) => !t.ok).length;
+  const body = {
+    success: failed === 0,
+    action: "self_test",
+    summary: { passed, failed, total: tests.length, latencyMs: Date.now() - started },
+    tests,
+    schemaVersion: 2,
+    requestId: typeof newRequestId === "function" ? newRequestId() : null,
+    userId: auth && auth.userId ? auth.userId : null,
+    version: "8.2"
+  };
+  return new Response(JSON.stringify(body), {
+    status: failed === 0 ? 200 : 207,
+    headers: { ...CORS_HEADERS, "Content-Type": "application/json", "X-Nexus-Version": "8.2" }
+  });
+}
+__name(handleSelfTestAction, "handleSelfTestAction");
+
 async function handleClearSessionAction(env2, auth, params) {
+
   const ip = params.ip || "unknown";
   const sessionId = params.sessionId || "default";
   const targetUserId = params.userId || auth.userId;
