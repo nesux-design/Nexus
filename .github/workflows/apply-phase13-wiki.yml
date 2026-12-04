@@ -1,0 +1,26 @@
+name: Apply Phase 13 wiki
+on:
+  workflow_dispatch:
+  push:
+    paths: ['scripts/apply_phase13_wiki.py', '.github/workflows/apply-phase13-wiki.yml']
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: main, fetch-depth: 0 }
+      - run: |
+          set -e
+          python3 scripts/apply_phase13_wiki.py
+          grep -q PHASE13_WIKI worker.ts
+          npx --yes esbuild worker.ts --bundle --platform=neutral --external:cloudflare:workers --outfile=/tmp/w.js
+      - run: |
+          git config user.name nexus-bot
+          git config user.email nexus@users.noreply.github.com
+          git add worker.ts
+          if git diff --staged --quiet; then echo no changes; else
+            git commit -m "fix(phase13): Wikipedia UA + REST fallback"
+            git pull --rebase origin main || true
+            git push origin HEAD:main
+          fi
