@@ -7536,24 +7536,41 @@ __name(quantumShopping, "quantumShopping");
 __name2(quantumShopping, "quantumShopping");
 __name22(quantumShopping, "quantumShopping");
 async function quantumYoutubeSummary(videoUrl) {
+  // PHASE14_YT_FILE — oEmbed metadata + LLM summary (no noisy RSS on video id)
   try {
-    const videoId = videoUrl.match(/(?:v=|\/)([0-9A-Za-z_-]{11})/)?.[1];
+    const videoId = String(videoUrl || "").match(/(?:v=|youtu\.be\/|\/embed\/|\/shorts\/)([0-9A-Za-z_-]{11})/)?.[1];
     if (!videoId) {
-      return "## \xF0\u0178\u017D\xAC YouTube Video\n\nWatch: " + videoUrl;
+      return { text: "## 🎬 YouTube\n\nWatch: " + videoUrl, videoId: null, title: null, author: null, thumbnail: null };
     }
-    const oembedResponse = await fetch("https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=" + videoId + "&format=json");
-    let title = "Video";
-    if (oembedResponse.ok) {
-      const oembedData = await oembedResponse.json();
-      title = oembedData.title || "Video";
+    let title = "YouTube Video";
+    let author = null;
+    let thumbnail = "https://i.ytimg.com/vi/" + videoId + "/hqdefault.jpg";
+    try {
+      const oembedResponse = await fetch("https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=" + videoId + "&format=json", {
+        headers: { "User-Agent": "NexusAI/8.2", "Accept": "application/json" }
+      });
+      if (oembedResponse.ok) {
+        const oembedData = await oembedResponse.json();
+        title = oembedData.title || title;
+        author = oembedData.author_name || null;
+        if (oembedData.thumbnail_url) thumbnail = oembedData.thumbnail_url;
+      }
+    } catch (_) {}
+    let summaryText = null;
+    try {
+      const prompt = "Summarize this YouTube video for a busy reader in under 180 words.\nTitle: " + title + "\nChannel: " + (author || "unknown") + "\nURL: https://www.youtube.com/watch?v=" + videoId + "\n\nGive: 1) one-line premise 2) 3-5 key points 3) who it's for. If you only know the title, say what the title implies without inventing fake quotes.";
+      if (typeof quantumAIOrchestrator === "function") {
+        const ai = await quantumAIOrchestrator(prompt, [{ role: "user", content: prompt }], { webSearch: false, priority: "speed", taskType: "general" });
+        if (ai && ai.response && String(ai.response).length > 40) summaryText = String(ai.response).trim();
+      }
+    } catch (_) {}
+    if (!summaryText) {
+      summaryText = "Title suggests: **" + title + "**" + (author ? " by " + author : "") + ". Open the link for the full video.";
     }
-    const searchResult = await performWebSearch("youtube video " + videoId + " summary key points");
-    if (searchResult && searchResult.content) {
-      return "## \xF0\u0178\u017D\xAC " + title + "\n\n\xF0\u0178\u201C\x9D **Summary:**\n" + searchResult.content + "\n\n\xF0\u0178\u201C\xBA **Watch:** " + videoUrl;
-    }
-    return "## \xF0\u0178\u017D\xAC " + title + "\n\n\xF0\u0178\u201C\xBA Watch: " + videoUrl;
+    const text = "## 🎬 " + title + "\n\n" + (author ? "**Channel:** " + author + "\n\n" : "") + summaryText + "\n\n🔗 **Watch:** https://www.youtube.com/watch?v=" + videoId;
+    return { text, videoId, title, author, thumbnail };
   } catch (e) {
-    return "## \xF0\u0178\u017D\xAC YouTube Video\n\nWatch: " + videoUrl;
+    return { text: "## 🎬 YouTube Video\n\nWatch: " + videoUrl, videoId: null, title: null, author: null, thumbnail: null };
   }
 }
 __name(quantumYoutubeSummary, "quantumYoutubeSummary");
@@ -9251,7 +9268,8 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     return new Response(JSON.stringify(result), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   }
   if (body.videoUrl) {
-    const summary = await quantumYoutubeSummary(body.videoUrl);
+    const summaryRaw = await quantumYoutubeSummary(body.videoUrl);
+    const summary = summaryRaw && typeof summaryRaw === "object" ? summaryRaw.text : summaryRaw;
     await addMessage(env2, ip, auth.userId, sessionId, "YouTube: " + body.videoUrl, summary);
     await updateDailyStat(env2, "messages");
     return new Response(JSON.stringify({ response: summary }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
@@ -10007,11 +10025,20 @@ __name(handleShoppingAction, "handleShoppingAction");
 __name2(handleShoppingAction, "handleShoppingAction");
 __name22(handleShoppingAction, "handleShoppingAction");
 async function handleYoutubeAction(body) {
+  // PHASE14_YT_FILE
   const videoUrl = body.videoUrl || body.url;
   if (!videoUrl)
     return new Response(JSON.stringify({ error: "YouTube URL required" }), { status: 400, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   const summary = await quantumYoutubeSummary(videoUrl);
-  return new Response(JSON.stringify({ response: summary }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+  const text = summary && typeof summary === "object" ? summary.text : summary;
+  return new Response(JSON.stringify({
+    response: text,
+    videoId: summary && summary.videoId || null,
+    title: summary && summary.title || null,
+    author: summary && summary.author || null,
+    thumbnail: summary && summary.thumbnail || null,
+    schemaVersion: 2
+  }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
 }
 __name(handleYoutubeAction, "handleYoutubeAction");
 __name2(handleYoutubeAction, "handleYoutubeAction");
@@ -10810,7 +10837,8 @@ async function handleHealthAction(env2) {
     phase10_media: true,
     phase11_realphoto: true,
     phase12_selftest: true,
-    phase13_wiki: true
+    phase13_wiki: true,
+    phase14_yt_file: true
   };
   let billing = null;
   try {
