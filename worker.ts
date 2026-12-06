@@ -9973,42 +9973,106 @@ __name(handleRealPhotoAction, "handleRealPhotoAction");
 __name2(handleRealPhotoAction, "handleRealPhotoAction");
 __name22(handleRealPhotoAction, "handleRealPhotoAction");
 async function handleImageEditAction(env2, auth, body) {
-  const imageData = body.image;
-  const instruction = body.instruction || body.prompt;
-  if (!imageData || !instruction)
-    return new Response(JSON.stringify({ error: "Image and instruction required" }), { status: 400, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+  // PHASE17_IMAGE_DX — image | imageId | base64; optional format json
+  const instruction = body.instruction || body.prompt || body.edit;
+  let imageData = body.image || body.imageBase64 || body.base64 || null;
+  const imageIdIn = body.imageId || body.image_id || null;
+  if (!imageData && imageIdIn && typeof getImageFromKV === "function") {
+    try {
+      const stored = await getImageFromKV(env2, imageIdIn);
+      if (stored) {
+        const buf = stored instanceof ArrayBuffer ? stored : await stored.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let binary = "";
+        const chunk = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunk) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+        imageData = "data:image/png;base64," + btoa(binary);
+      }
+    } catch (_) {}
+  }
+  if (!imageData || !instruction) {
+    return apiError("IMAGE_EDIT_REQUIRED", "image (or imageId) and instruction required", 400);
+  }
+  const imageCheck = await checkUsageLimit2026(env2, auth.userId, "images");
+  if (!imageCheck.allowed) {
+    return apiError("USAGE_LIMIT", imageCheck.upgradeMessage || "Image limit reached", 403, { limitType: "images" });
+  }
   const result = await quantumImageTransform(env2, imageData, instruction);
-  if (result.success)
-    return new Response(result.blob, { headers: { "Content-Type": "image/png", "X-Provider": result.provider, "X-Image-Id": result.imageId, ...CORS_HEADERS } });
-  return new Response(JSON.stringify({ error: "Image editing failed" }), { status: 500, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+  if (result.success) {
+    try { await saveImageMetadata(env2, result.imageId, auth.userId, instruction, result.provider); } catch (_) {}
+    try { await updateDailyStat(env2, "images"); } catch (_) {}
+    const wantJson = body.format === "json" || body.json === true;
+    if (wantJson) {
+      return jsonResponse({
+        success: true,
+        imageId: result.imageId,
+        provider: result.provider,
+        url: result.url || null,
+        schemaVersion: 2
+      });
+    }
+    return new Response(result.blob, { headers: { "Content-Type": "image/png", "X-Provider": result.provider || "", "X-Image-Id": result.imageId || "", ...CORS_HEADERS } });
+  }
+  return apiError("IMAGE_EDIT_FAILED", "Image editing failed", 500);
 }
 __name(handleImageEditAction, "handleImageEditAction");
 __name2(handleImageEditAction, "handleImageEditAction");
 __name22(handleImageEditAction, "handleImageEditAction");
 async function handleImageEnhanceAction(env2, auth, body) {
-  const imageData = body.image;
-  if (!imageData)
-    return new Response(JSON.stringify({ error: "Image required" }), { status: 400, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
-  if (!env2?.AI)
-    return new Response(JSON.stringify({ error: "AI binding not available" }), { status: 500, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+  // PHASE17_IMAGE_DX
+  let imageData = body.image || body.imageBase64 || body.base64 || null;
+  const imageIdIn = body.imageId || body.image_id || null;
+  if (!imageData && imageIdIn && typeof getImageFromKV === "function") {
+    try {
+      const stored = await getImageFromKV(env2, imageIdIn);
+      if (stored) {
+        const buf = stored instanceof ArrayBuffer ? stored : await stored.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let binary = "";
+        const chunk = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunk) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+        imageData = "data:image/png;base64," + btoa(binary);
+      }
+    } catch (_) {}
+  }
+  if (!imageData) {
+    return apiError("IMAGE_REQUIRED", "image or imageId required", 400);
+  }
+  if (!env2?.AI) {
+    return apiError("AI_UNAVAILABLE", "AI binding not available", 500);
+  }
+  const imageCheck = await checkUsageLimit2026(env2, auth.userId, "images");
+  if (!imageCheck.allowed) {
+    return apiError("USAGE_LIMIT", imageCheck.upgradeMessage || "Image limit reached", 403, { limitType: "images" });
+  }
   try {
     let img = imageData;
-    if (!img.startsWith("data:"))
-      img = "data:image/png;base64," + img;
-    const r = await env2.AI.run("@cf/stabilityai/stable-diffusion-xl-base-1.0", { prompt: "enhance quality, improve details, sharpen, high resolution, professional quality, 4K, HDR", image: img, strength: 0.3, guidance: 4, steps: 15 });
+    if (!String(img).startsWith("data:")) img = "data:image/png;base64," + img;
+    const r = await env2.AI.run("@cf/stabilityai/stable-diffusion-xl-base-1.0", {
+      prompt: body.prompt || "enhance quality, improve details, sharpen, high resolution, professional quality, 4K, HDR",
+      image: img,
+      strength: 0.3,
+      guidance: 4,
+      steps: 15
+    });
     if (r?.image) {
       const bs = atob(r.image);
       const ua = new Uint8Array(bs.length);
-      for (let i = 0; i < bs.length; i++)
-        ua[i] = bs.charCodeAt(i);
+      for (let i = 0; i < bs.length; i++) ua[i] = bs.charCodeAt(i);
       const blob = new Blob([ua], { type: "image/png" });
       const iid = generateId();
       await saveImageToKV(env2, iid, blob);
+      try { await saveImageMetadata(env2, iid, auth.userId, "enhance", "Quality Enhancer"); } catch (_) {}
+      try { await updateDailyStat(env2, "images"); } catch (_) {}
+      if (body.format === "json" || body.json === true) {
+        return jsonResponse({ success: true, imageId: iid, provider: "Quality Enhancer", schemaVersion: 2 });
+      }
       return new Response(blob, { headers: { "Content-Type": "image/png", "X-Provider": "Quality Enhancer", "X-Image-Id": iid, ...CORS_HEADERS } });
     }
   } catch (e) {
+    return apiError("IMAGE_ENHANCE_FAILED", (e && e.message) || "Enhancement failed", 500);
   }
-  return new Response(JSON.stringify({ error: "Enhancement failed" }), { status: 500, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+  return apiError("IMAGE_ENHANCE_FAILED", "Enhancement failed", 500);
 }
 __name(handleImageEnhanceAction, "handleImageEnhanceAction");
 __name2(handleImageEnhanceAction, "handleImageEnhanceAction");
@@ -10927,8 +10991,12 @@ __name(handleAgentsListAction, "handleAgentsListAction");
 __name2(handleAgentsListAction, "handleAgentsListAction");
 __name22(handleAgentsListAction, "handleAgentsListAction");
 async function handleImageGalleryAction(env2, auth) {
+  // PHASE17_IMAGE_DX
+  if (!auth.userId || auth.userId === "anonymous") {
+    return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+  }
   const images = await getUserImageGallery(env2, auth.userId);
-  return new Response(JSON.stringify({ success: true, images, total: images.length }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+  return jsonResponse({ success: true, images, total: (images || []).length, schemaVersion: 2 });
 }
 __name(handleImageGalleryAction, "handleImageGalleryAction");
 __name2(handleImageGalleryAction, "handleImageGalleryAction");
@@ -10952,7 +11020,8 @@ async function handleHealthAction(env2) {
     phase13_wiki: true,
     phase14_yt_file: true,
     phase15_dx: true,
-    phase16_conv_search: true
+    phase16_conv_search: true,
+    phase17_image_dx: true
   };
   let billing = null;
   try {
