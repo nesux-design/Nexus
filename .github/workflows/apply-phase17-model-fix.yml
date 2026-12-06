@@ -1,0 +1,26 @@
+name: Apply Phase 17 model fix
+on:
+  workflow_dispatch:
+  push:
+    paths: ['scripts/apply_phase17_model_fix.py', '.github/workflows/apply-phase17-model-fix.yml']
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: main, fetch-depth: 0 }
+      - run: |
+          set -e
+          python3 scripts/apply_phase17_model_fix.py
+          grep -q PHASE17_MODEL_FIX worker.ts
+          npx --yes esbuild worker.ts --bundle --platform=neutral --external:cloudflare:workers --outfile=/tmp/w.js
+      - run: |
+          git config user.name nexus-bot
+          git config user.email nexus@users.noreply.github.com
+          git add worker.ts
+          if git diff --staged --quiet; then echo no changes; else
+            git commit -m "fix(phase17): replace deprecated SDXL with flux/img2img chain"
+            git pull --rebase origin main || true
+            git push origin HEAD:main
+          fi
