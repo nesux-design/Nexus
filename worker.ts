@@ -10522,6 +10522,10 @@ async function handleConversationsSearchAction(env2, auth, body, params) {
   try {
     results = await memorySystem.searchChats(query);
   } catch (e) {
+    results = [];
+  }
+  // PHASE16 always soft-fallback if empty
+  if (!results || !results.length) {
     try {
       const all = await memorySystem.getChatFromSupabase();
       const list = Array.isArray(all) ? all : [];
@@ -10533,10 +10537,10 @@ async function handleConversationsSearchAction(env2, auth, body, params) {
         return msgs.some((m) => String(m.content || "").toLowerCase().includes(q));
       });
     } catch (e2) {
-      return apiError("SEARCH_FAILED", (e && e.message) || "search failed", 500);
+      if (!results) results = [];
     }
   }
-  if (!Array.isArray(results)) results = [];
+    if (!Array.isArray(results)) results = [];
   const qLower = query.toLowerCase();
   const mapped = results.map((c) => {
     const msgs = Array.isArray(c.messages) ? c.messages : [];
