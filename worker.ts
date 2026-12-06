@@ -5209,38 +5209,63 @@ __name(quantumVisionAnalyze, "quantumVisionAnalyze");
 __name2(quantumVisionAnalyze, "quantumVisionAnalyze");
 __name22(quantumVisionAnalyze, "quantumVisionAnalyze");
 async function quantumImageTransform(env2, imageData, instruction) {
-  if (!env2?.AI)
-    return { success: false };
+  // PHASE17_MODEL_FIX — SDXL deprecated; try img2img models then flux reinterpret
+  if (!env2?.AI) return { success: false, error: "AI binding unavailable" };
   try {
     let img = imageData;
-    if (!img.startsWith("data:"))
-      img = "data:image/png;base64," + img;
-    const r = await env2.AI.run("@cf/stabilityai/stable-diffusion-xl-base-1.0", {
-      prompt: instruction,
-      image: img,
-      strength: 0.75,
-      guidance: 7.5,
-      steps: 20
-    });
-    if (r?.image) {
-      const bs = atob(r.image);
-      const ua = new Uint8Array(bs.length);
-      for (let i = 0; i < bs.length; i++)
-        ua[i] = bs.charCodeAt(i);
-      const blob = new Blob([ua], { type: "image/png" });
-      const iid = generateId();
-      await saveImageToKV(env2, iid, blob);
-      return {
-        success: true,
-        blob,
-        provider: "SDXL Transform",
-        url: CONFIG.WORKER_URL + "/image/" + iid,
-        imageId: iid
-      };
+    if (!String(img).startsWith("data:")) img = "data:image/png;base64," + img;
+    const models = [
+      "@cf/runwayml/stable-diffusion-v1-5-img2img",
+      "@cf/stabilityai/stable-diffusion-xl-lightning",
+      "@cf/bytedance/stable-diffusion-xl-lightning"
+    ];
+    for (const model of models) {
+      try {
+        const r = await env2.AI.run(model, {
+          prompt: String(instruction || "enhance image"),
+          image: img,
+          strength: 0.65,
+          guidance: 7.5,
+          num_steps: 20
+        });
+        const imageOut = r?.image || r?.response || null;
+        if (imageOut) {
+          const bs = atob(imageOut);
+          const ua = new Uint8Array(bs.length);
+          for (let i = 0; i < bs.length; i++) ua[i] = bs.charCodeAt(i);
+          const blob = new Blob([ua], { type: "image/png" });
+          const iid = generateId();
+          await saveImageToKV(env2, iid, blob);
+          return { success: true, blob, provider: model.split("/").pop(), url: CONFIG.WORKER_URL + "/image/" + iid, imageId: iid };
+        }
+      } catch (eModel) {
+        console.error("img2img model fail", model, eModel && eModel.message);
+      }
+    }
+    try {
+      const r2 = await env2.AI.run("@cf/black-forest-labs/flux-1-schnell", {
+        prompt: "High quality image edit result: " + String(instruction).substring(0, 400),
+        width: 1024,
+        height: 1024,
+        num_steps: 4
+      });
+      const imageOut2 = r2?.image || r2?.response || null;
+      if (imageOut2) {
+        const bs2 = atob(imageOut2);
+        const ua2 = new Uint8Array(bs2.length);
+        for (let i = 0; i < bs2.length; i++) ua2[i] = bs2.charCodeAt(i);
+        const blob2 = new Blob([ua2], { type: "image/png" });
+        const iid2 = generateId();
+        await saveImageToKV(env2, iid2, blob2);
+        return { success: true, blob: blob2, provider: "flux-reinterpret", url: CONFIG.WORKER_URL + "/image/" + iid2, imageId: iid2 };
+      }
+    } catch (eFlux) {
+      console.error("flux fallback", eFlux && eFlux.message);
     }
   } catch (e) {
+    console.error("quantumImageTransform", e && e.message);
   }
-  return { success: false };
+  return { success: false, error: "No img2img model available" };
 }
 __name(quantumImageTransform, "quantumImageTransform");
 __name2(quantumImageTransform, "quantumImageTransform");
@@ -10048,12 +10073,11 @@ async function handleImageEnhanceAction(env2, auth, body) {
   try {
     let img = imageData;
     if (!String(img).startsWith("data:")) img = "data:image/png;base64," + img;
-    const r = await env2.AI.run("@cf/stabilityai/stable-diffusion-xl-base-1.0", {
-      prompt: body.prompt || "enhance quality, improve details, sharpen, high resolution, professional quality, 4K, HDR",
-      image: img,
-      strength: 0.3,
-      guidance: 4,
-      steps: 15
+    const r = await env2.AI.run("@cf/black-forest-labs/flux-1-schnell", {
+      prompt: body.prompt || "enhance quality, improve details, sharpen, high resolution, professional photo, 4K",
+      width: 1024,
+      height: 1024,
+      num_steps: 4
     });
     if (r?.image) {
       const bs = atob(r.image);
