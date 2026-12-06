@@ -8757,6 +8757,7 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
     case "translate":
       return await handleTranslateAction(body);
     case "premium_status":
+    case "usage":
       return await handlePremiumStatusAction(env2, auth);
     case "premium_request":
       return await handlePremiumRequestAction(env2, auth, body);
@@ -10418,47 +10419,82 @@ async function handleBillingConfirmAction(env2, auth, body) {
 __name(handleBillingConfirmAction, "handleBillingConfirmAction");
 
 async function handlePremiumStatusAction(env2, auth) {
-
+  // PHASE18_USAGE_DX — richer usage panel for clients
   const isUserAdmin = isAdmin(auth.userId) || auth.userId === "akhil" || auth.userId === "8681361916";
-  if (isUserAdmin) {
-    const enterpriseTier = {
-      messages: Infinity,
-      images: Infinity,
-      name: "Enterprise (Admin)",
-      price: 0,
-      days: 365
+  const snap = await getUsageSnapshot2026(env2, auth.userId);
+  const usageToday = snap.usage || {};
+  const enriched = {};
+  for (const key of Object.keys(usageToday)) {
+    const row = usageToday[key] || {};
+    const limit = row.limit;
+    const used = Number(row.used) || 0;
+    const infinite = limit === Infinity || limit == null;
+    const remaining = infinite ? null : Math.max(0, Number(limit) - used);
+    const percentUsed = infinite ? 0 : (Number(limit) > 0 ? Math.min(100, Math.round((used / Number(limit)) * 100)) : 0);
+    enriched[key] = {
+      used,
+      limit: infinite ? null : Number(limit),
+      remaining,
+      percentUsed,
+      unlimited: !!infinite
     };
-    const snapAdmin = await getUsageSnapshot2026(env2, auth.userId);
-    return new Response(JSON.stringify({
+  }
+  const now = new Date();
+  const resetAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 0, 0, 0)).toISOString();
+  let billingMethods = null;
+  try {
+    if (typeof getBillingMethods === "function") {
+      const bm = getBillingMethods(env2);
+      billingMethods = {
+        manual_upi: !!(bm.manual_upi && bm.manual_upi.enabled),
+        razorpay: !!(bm.razorpay && bm.razorpay.enabled),
+        play_billing: !!(bm.play_billing && bm.play_billing.enabled)
+      };
+    }
+  } catch (_) {}
+
+  if (isUserAdmin) {
+    return jsonResponse({
       userId: auth.userId,
       isPremium: true,
       plan: "enterprise",
       premiumExpiry: null,
-      limits: enterpriseTier,
-      usageToday: snapAdmin.usage,
-      usageDate: snapAdmin.date,
+      limits: { name: "Enterprise (Admin)", price: 0, days: 365, messages: null, images: null },
+      usageToday: enriched,
+      usageDate: snap.date,
+      resetAt,
       role: "admin",
-      schemaVersion: 2,
-      requestId: newRequestId(),
-      created: (/* @__PURE__ */ new Date()).toISOString()
-    }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+      billingMethods,
+      upgradeHint: null,
+      schemaVersion: 2
+    });
   }
+
   const user = await getUser(env2, auth.userId);
-  const tier = PREMIUM_TIERS_2026[user.plan || "free"];
-  const snap = await getUsageSnapshot2026(env2, auth.userId);
-  return new Response(JSON.stringify({
+  const plan = user.plan || "free";
+  const tier = PREMIUM_TIERS_2026[plan] || PREMIUM_TIERS_2026.free;
+  let upgradeHint = null;
+  if (plan === "free") upgradeHint = "Upgrade to NEXUS Plus (₹299/yr) for more messages, images, and search.";
+  else if (plan === "plus") upgradeHint = "Upgrade to NEXUS Pro for higher limits and priority support.";
+  else if (plan === "pro") upgradeHint = "Upgrade to Enterprise for unlimited team usage.";
+
+  const nearLimit = Object.keys(enriched).filter((k) => !enriched[k].unlimited && enriched[k].percentUsed >= 80);
+
+  return jsonResponse({
     userId: auth.userId,
     isPremium: user.isPremium || false,
-    plan: user.plan || "free",
+    plan,
     premiumExpiry: user.premiumExpiry || null,
     limits: tier,
-    usageToday: snap.usage,
+    usageToday: enriched,
     usageDate: snap.date,
-    role: (user.isPremium ? "premium" : "free"),
-    schemaVersion: 2,
-    requestId: newRequestId(),
-    created: (/* @__PURE__ */ new Date()).toISOString()
-  }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+    resetAt,
+    nearLimit,
+    role: user.isPremium ? "premium" : "free",
+    billingMethods,
+    upgradeHint,
+    schemaVersion: 2
+  });
 }
 __name(handlePremiumStatusAction, "handlePremiumStatusAction");
 __name2(handlePremiumStatusAction, "handlePremiumStatusAction");
@@ -11045,7 +11081,8 @@ async function handleHealthAction(env2) {
     phase14_yt_file: true,
     phase15_dx: true,
     phase16_conv_search: true,
-    phase17_image_dx: true
+    phase17_image_dx: true,
+    phase18_usage_dx: true
   };
   let billing = null;
   try {
