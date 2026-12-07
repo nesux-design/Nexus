@@ -8755,7 +8755,8 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
     case "canvas":
       return await handleCanvasAction(env2, body);
     case "translate":
-      return await handleTranslateAction(body);
+    case "languages":
+      return await handleTranslateAction(body.action === "languages" ? { ...body, list: true } : body);
     case "premium_status":
     case "usage":
       return await handlePremiumStatusAction(env2, auth);
@@ -10229,13 +10230,44 @@ __name(handleCanvasAction, "handleCanvasAction");
 __name2(handleCanvasAction, "handleCanvasAction");
 __name22(handleCanvasAction, "handleCanvasAction");
 async function handleTranslateAction(body) {
-  const text = body.text || body.message;
-  const targetLang = body.targetLanguage || body.target || "en";
-  const sourceLang = body.sourceLanguage || body.source;
-  if (!text)
-    return new Response(JSON.stringify({ error: "Text required" }), { status: 400, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
-  const translated = await autoTranslate(text, targetLang, sourceLang);
-  return new Response(JSON.stringify({ translation: translated, targetLanguage: targetLang, sourceLanguage: sourceLang || detectLanguage(text) }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+  // PHASE21_TRANSLATE_DX
+  if (body && (body.list === true || body.action === "languages" || body.listLanguages)) {
+    const languages = Object.keys(INDIAN_LANGUAGES || {}).map((code) => ({
+      code,
+      name: INDIAN_LANGUAGES[code].name,
+      native: INDIAN_LANGUAGES[code].native,
+      script: INDIAN_LANGUAGES[code].script
+    }));
+    return jsonResponse({ success: true, languages, total: languages.length, schemaVersion: 2 });
+  }
+  const text = body.text || body.message || body.content;
+  const targetLang = body.targetLanguage || body.target || body.to || "en";
+  const sourceLang = body.sourceLanguage || body.source || body.from || null;
+  const formal = !!(body.formal || body.formality === "formal");
+  if (!text) {
+    return apiError("TEXT_REQUIRED", "Text required", 400);
+  }
+  let translated = await autoTranslate(text, targetLang, sourceLang);
+  if (formal && translated && typeof autoTranslate === "function") {
+    try {
+      const tgt = (INDIAN_LANGUAGES[targetLang] && INDIAN_LANGUAGES[targetLang].name) || targetLang;
+      const formalPrompt = "Rewrite this " + tgt + " text in a polite formal register. Return ONLY the rewritten text:\n\n" + translated;
+      if (typeof quantumAIOrchestrator === "function") {
+        const r = await quantumAIOrchestrator(formalPrompt, [{ role: "user", content: formalPrompt }], { webSearch: false, priority: "speed" });
+        if (r && r.response && String(r.response).length > 2) translated = String(r.response).trim();
+      }
+    } catch (_) {}
+  }
+  const detected = sourceLang || (typeof detectLanguage === "function" ? detectLanguage(text) : "en");
+  return jsonResponse({
+    success: true,
+    translation: translated,
+    text: translated,
+    targetLanguage: targetLang,
+    sourceLanguage: detected,
+    formal,
+    schemaVersion: 2
+  });
 }
 __name(handleTranslateAction, "handleTranslateAction");
 __name2(handleTranslateAction, "handleTranslateAction");
@@ -11126,7 +11158,8 @@ async function handleHealthAction(env2) {
     phase17_image_dx: true,
     phase18_usage_dx: true,
     phase19_integrations_dx: true,
-    phase20_agents_dx: true
+    phase20_agents_dx: true,
+    phase21_translate_dx: true
   };
   let billing = null;
   try {
