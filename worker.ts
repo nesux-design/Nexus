@@ -9052,8 +9052,20 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       return new Response(JSON.stringify(res), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
     }
 case "integration_status": {
-      console.log(`\u{1F535} integration_status: User ${auth.userId}`);
-      const integrations = await listIntegrations(env2, auth.userId);
+      // PHASE19_INTEGRATIONS_DX
+      if (!auth.userId || auth.userId === "anonymous") {
+        return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+      }
+      const integrationsRaw = await listIntegrations(env2, auth.userId);
+      const integrations = (integrationsRaw || []).map((row) => {
+        const connectedAt = row.connected_at || row.connectedAt || null;
+        return {
+          app: row.app_name || row.app || row.provider,
+          status: row.status || "UNKNOWN",
+          connected_at: connectedAt,
+          connected_at_iso: connectedAt ? new Date(Number(connectedAt) || connectedAt).toISOString() : null
+        };
+      });
       let mcp_tools = [];
       try {
         if (typeof getPluginToolsForUser === "function") {
@@ -9063,34 +9075,43 @@ case "integration_status": {
         console.error("integration_status tools", e && e.message);
       }
       const connected_apps = {};
-      for (const tool of mcp_tools) {
-        if (!connected_apps[tool.app]) connected_apps[tool.app] = [];
-        connected_apps[tool.app].push({
-          tool: tool.tool,
+      for (const tool of mcp_tools || []) {
+        const appName = tool.app || tool.connector || "unknown";
+        if (!connected_apps[appName]) connected_apps[appName] = [];
+        connected_apps[appName].push({
+          tool: tool.tool || tool.name,
           action: tool.action,
           description: tool.description,
           scopes_ok: tool.scopes_ok,
           required_scopes: tool.required_scopes
         });
       }
-      return new Response(JSON.stringify({
+      let mcp_connectors = [];
+      try {
+        if (typeof listMcpConnectorsCatalog === "function") {
+          mcp_connectors = await listMcpConnectorsCatalog(env2, auth.userId);
+        }
+      } catch (_) {}
+      const availableApps = Object.keys(connected_apps).length
+        ? Object.keys(connected_apps)
+        : ["figma", "telegram", "discord", "canva", "wolfram", "zapier", ...(typeof GENERIC_OAUTH_PROVIDERS !== "undefined" ? GENERIC_OAUTH_PROVIDERS : [])];
+      return jsonResponse({
         success: true,
         integrations,
+        connectedCount: integrations.filter((i) => String(i.status).toUpperCase() === "CONNECTED").length,
         mcp_tools,
+        mcp_tools_count: (mcp_tools || []).length,
         connected_apps,
-        availableApps: Object.keys(connected_apps).length ? Object.keys(connected_apps) : ["figma", "telegram", "discord", "canva", "wolfram", "zapier", ...GENERIC_OAUTH_PROVIDERS]
-      }), {
-        headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
+        availableApps,
+        mcp_connectors,
+        schemaVersion: 2
       });
     }
     case "integration_connect":
       console.log(`\u{1F535} integration_connect: User ${auth.userId}, app ${body.app}`);
       const { app, token } = body;
       if (!app) {
-        return new Response(JSON.stringify({ error: "app required" }), {
-          status: 400,
-          headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
-        });
+        return apiError("APP_REQUIRED", "app required", 400);
       }
       if (token) {
         const tokenStored = await storeIntegration(env2, auth.userId, app, { access_token: token });
@@ -11082,7 +11103,8 @@ async function handleHealthAction(env2) {
     phase15_dx: true,
     phase16_conv_search: true,
     phase17_image_dx: true,
-    phase18_usage_dx: true
+    phase18_usage_dx: true,
+    phase19_integrations_dx: true
   };
   let billing = null;
   try {
