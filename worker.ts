@@ -10986,16 +10986,24 @@ async function checkAgentJobs(env2) {
 __name(checkAgentJobs, "checkAgentJobs");
 
 async function handleAgentRunAction(env2, auth, body) {
+  // PHASE20_AGENTS_DX
   if (!auth.userId || auth.userId === "anonymous") {
     return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
   }
   const agentId = body.agent || body.agentId || body.id;
   const task = body.task || body.message || body.prompt;
+  if (!agentId) return apiError("AGENT_REQUIRED", "agent id required", 400, { agents: Object.keys(AI_AGENTS || {}) });
+  if (!task) return apiError("TASK_REQUIRED", "task required", 400);
+  const def = typeof resolveAgentDefinition === "function" ? resolveAgentDefinition(agentId) : (AI_AGENTS && AI_AGENTS[agentId]);
   const out = await runAgentOnce(env2, auth, agentId, task, { language: body.language });
-  return new Response(JSON.stringify({ ...out, schemaVersion: 2, requestId: newRequestId(), userId: auth.userId }), {
-    status: out.success ? 200 : 400,
-    headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
-  });
+  const status = out && out.success ? 200 : 400;
+  return jsonResponse({
+    ...out,
+    agent: agentId,
+    agentName: def && def.name || agentId,
+    schemaVersion: 2,
+    userId: auth.userId
+  }, status);
 }
 __name(handleAgentRunAction, "handleAgentRunAction");
 
@@ -11045,7 +11053,7 @@ async function handleAgentJobsListAction(env2, auth) {
 __name(handleAgentJobsListAction, "handleAgentJobsListAction");
 
 async function handleAgentsListAction(env2, auth) {
-
+  // PHASE20_AGENTS_DX — client-friendly catalog
   const userAgents = [];
   try {
     if (env2.DB) {
@@ -11061,12 +11069,25 @@ async function handleAgentsListAction(env2, auth) {
     }
   } catch (e) {
   }
-  return new Response(JSON.stringify({
+  const catalog = Object.keys(AI_AGENTS || {}).map((id) => {
+    const a = AI_AGENTS[id] || {};
+    return {
+      id,
+      name: a.name || id,
+      icon: a.icon || "🤖",
+      creator: a.creator || "NEXUS Team",
+      blurb: String(a.prompt || "").substring(0, 120)
+    };
+  });
+  return jsonResponse({
+    success: true,
+    catalog,
     systemAgents: AI_AGENTS,
     userAgents,
+    total: catalog.length + (userAgents || []).length,
     actions: { run: "agent_run", schedule: "agent_schedule", jobs: "agent_jobs_list" },
     schemaVersion: 2
-  }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+  });
 }
 __name(handleAgentsListAction, "handleAgentsListAction");
 __name2(handleAgentsListAction, "handleAgentsListAction");
@@ -11104,7 +11125,8 @@ async function handleHealthAction(env2) {
     phase16_conv_search: true,
     phase17_image_dx: true,
     phase18_usage_dx: true,
-    phase19_integrations_dx: true
+    phase19_integrations_dx: true,
+    phase20_agents_dx: true
   };
   let billing = null;
   try {
