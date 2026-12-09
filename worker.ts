@@ -5662,27 +5662,35 @@ function buildPresentationHint(answer, sources, artifact, relatedQuestions) {
   };
 }
 async function generateRelatedQuestions(env2, query, responseText) {
+  // PHASE25_RESEARCH_DX — robust parse + heuristic fallback
   try {
-    const prompt = `Based on this Q&A, suggest exactly 3 short, natural follow-up questions the user might ask next.
-Question: "${query}"
-Answer summary: "${String(responseText).substring(0, 500)}"
-
-Respond ONLY with a JSON array of 3 strings, nothing else. Example: ["Follow up 1?", "Follow up 2?", "Follow up 3?"]`;
+    const cleanQ = String(query || "").replace(/^\s*(deep research|research report)\s*[:\-]\s*/i, "").trim();
+    const prompt = "Based on this Q&A, suggest exactly 4 short natural follow-up questions.\nQuestion: \"" + cleanQ + "\"\nAnswer summary: \"" + String(responseText).substring(0, 500) + "\"\n\nRespond ONLY with a JSON array of 4 strings.";
     const result = await quantumAIOrchestrator(prompt, [{ role: "user", content: prompt }], {
       webSearch: false,
       priority: "speed",
       taskType: "general",
       env2
     });
-    const parsed = tryParseJSON(result.response);
-    if (Array.isArray(parsed)) {
-      return parsed.slice(0, 3).map((q) => String(q)).filter(Boolean);
+    let parsed = tryParseJSON(result && result.response);
+    if (!Array.isArray(parsed) && result && result.response) {
+      const m = String(result.response).match(/\[[\s\S]*?\]/);
+      if (m) parsed = tryParseJSON(m[0]);
     }
-    return [];
+    if (Array.isArray(parsed) && parsed.length) {
+      return parsed.slice(0, 4).map((q) => String(q).replace(/^[\d\.\)\-\s]+/, "").trim()).filter((q) => q.length > 5);
+    }
   } catch (e) {
-    console.error("generateRelatedQuestions error:", e.message);
-    return [];
+    console.error("generateRelatedQuestions error:", e && e.message);
   }
+  const base = String(query || "").replace(/^\s*(deep research|research report)\s*[:\-]\s*/i, "").trim();
+  if (!base) return [];
+  return [
+    "What are the latest statistics on " + base.substring(0, 60) + "?",
+    "What are the main challenges related to this?",
+    "How does this compare globally vs India?",
+    "What practical next steps should someone take?"
+  ];
 }
 __name(generateRelatedQuestions, "generateRelatedQuestions");
 function tryParseJSON(text) {
@@ -5965,7 +5973,9 @@ ${response}` }], false);
   let relatedQuestions = [];
   const trimmedQuery = String(query || "").trim();
   const isSmallTalk = typeof isTrivialChatMessage === "function" ? isTrivialChatMessage(trimmedQuery) : /^(hi|hello|hey|thanks|thank you|ok|okay|bye|ping|test)[.!?\s]*$/i.test(trimmedQuery);
-  if (config.includeRelatedQuestions === true || (config.includeRelatedQuestions !== false && trimmedQuery.length > 30 && !isSmallTalk)) {
+  // PHASE25_RESEARCH_DX
+  const forceRelated = /(deep research|research report|comprehensive analysis)/i.test(trimmedQuery);
+  if (config.includeRelatedQuestions === true || forceRelated || (config.includeRelatedQuestions !== false && trimmedQuery.length > 30 && !isSmallTalk)) {
     try { relatedQuestions = await generateRelatedQuestions(env2, query, response); } catch (e) { console.error("Related question generation failed:", e?.message || e); }
   }
   if (aiResult && Array.isArray(aiResult.sources) && aiResult.sources.length) {
@@ -8725,6 +8735,12 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
     return await handleVoiceChatSupreme(request, env2, auth.userId, params.sessionId || generateId());
   }
   switch (action) {
+    case "deep_research": {
+      if (body && body.message && !/deep research/i.test(String(body.message))) {
+        body = { ...body, message: "deep research: " + body.message };
+      }
+      // fallthrough to chat
+    }
     case "chat":
       return await handleChatAction(env2, request, auth, body, params, ctx);
     case "image_generate":
@@ -11263,7 +11279,8 @@ async function handleHealthAction(env2) {
     phase21_translate_dx: true,
     phase22_qr_shop: true,
     phase23_reminder_dx: true,
-    phase24_profile_dx: true
+    phase24_profile_dx: true,
+    phase25_research_dx: true
   };
   let billing = null;
   try {
