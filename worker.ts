@@ -8827,6 +8827,7 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
     case "message_feedback":
       return await handleMessageFeedbackAction(env2, auth, body);
     case "user_profile":
+    case "profile":
       return await handleUserProfileAction(env2, auth);
     case "agents_list":
       return await handleAgentsListAction(env2, auth);
@@ -10959,9 +10960,58 @@ __name(handleMessageFeedbackAction, "handleMessageFeedbackAction");
 __name2(handleMessageFeedbackAction, "handleMessageFeedbackAction");
 __name22(handleMessageFeedbackAction, "handleMessageFeedbackAction");
 async function handleUserProfileAction(env2, auth) {
-  const userData = await auth.supabase.getUser(auth.userId, auth.token);
-  const premiumStatus = await auth.supabase.getPremiumStatus(auth.userId, auth.token);
-  return new Response(JSON.stringify({ success: true, profile: { id: auth.userId, email: auth.email || (userData ? userData.email : null), fullName: userData ? userData.full_name : null, avatarUrl: userData ? userData.avatar_url : null, isPremium: premiumStatus.isPremium, plan: premiumStatus.plan, premiumExpiry: premiumStatus.premiumExpiry, createdAt: userData ? userData.created_at : null, lastLogin: userData ? userData.last_login : null } }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+  // PHASE24_PROFILE_DX
+  if (!auth.userId || auth.userId === "anonymous") {
+    return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+  }
+  let userData = null;
+  let premiumStatus = { isPremium: false, plan: "free", premiumExpiry: null };
+  try {
+    if (auth.supabase && typeof auth.supabase.getUser === "function") {
+      userData = await auth.supabase.getUser(auth.userId, auth.token);
+    }
+  } catch (_) {}
+  try {
+    if (auth.supabase && typeof auth.supabase.getPremiumStatus === "function") {
+      premiumStatus = await auth.supabase.getPremiumStatus(auth.userId, auth.token) || premiumStatus;
+    }
+  } catch (_) {}
+  let d1User = null;
+  try {
+    d1User = await getUser(env2, auth.userId);
+  } catch (_) {}
+  let usage = null;
+  try {
+    const snap = await getUsageSnapshot2026(env2, auth.userId);
+    usage = snap && snap.usage ? snap.usage : null;
+  } catch (_) {}
+  let integrationsCount = null;
+  try {
+    const ints = await listIntegrations(env2, auth.userId);
+    integrationsCount = Array.isArray(ints) ? ints.filter((i) => String(i.status || "").toUpperCase() === "CONNECTED").length : 0;
+  } catch (_) {
+    integrationsCount = null;
+  }
+  const plan = (d1User && d1User.plan) || premiumStatus.plan || "free";
+  const isPremium = !!(d1User && d1User.isPremium) || !!(premiumStatus && premiumStatus.isPremium);
+  return jsonResponse({
+    success: true,
+    profile: {
+      id: auth.userId,
+      email: auth.email || (userData && userData.email) || null,
+      fullName: (userData && (userData.full_name || userData.fullName)) || null,
+      avatarUrl: (userData && (userData.avatar_url || userData.avatarUrl)) || null,
+      isPremium,
+      plan,
+      premiumExpiry: (d1User && d1User.premiumExpiry) || premiumStatus.premiumExpiry || null,
+      createdAt: (userData && userData.created_at) || null,
+      lastLogin: (userData && userData.last_login) || null,
+      role: isAdmin(auth.userId) ? "admin" : (isPremium ? "premium" : "free")
+    },
+    usageToday: usage,
+    integrationsConnected: integrationsCount,
+    schemaVersion: 2
+  });
 }
 __name(handleUserProfileAction, "handleUserProfileAction");
 __name2(handleUserProfileAction, "handleUserProfileAction");
@@ -11212,7 +11262,8 @@ async function handleHealthAction(env2) {
     phase20_agents_dx: true,
     phase21_translate_dx: true,
     phase22_qr_shop: true,
-    phase23_reminder_dx: true
+    phase23_reminder_dx: true,
+    phase24_profile_dx: true
   };
   let billing = null;
   try {
