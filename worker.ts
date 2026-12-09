@@ -8745,14 +8745,39 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       return await handleFileAnalysisAction(env2, auth, body);
     case "qr_generate":
       return await handleQRAction(body);
-    case "reminder":
-      const { message, timeText } = body;
-      if (!message || !timeText) {
-        return new Response(JSON.stringify({ error: "message and timeText required" }), { status: 400 });
+    case "reminder": {
+      // PHASE23_REMINDER_DX — minutes OR timeText; list support
+      if (!auth.userId || auth.userId === "anonymous") {
+        return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
       }
-      const reminderResult = await setChatGPTReminder(env2, auth.userId, message, timeText);
-      return new Response(JSON.stringify(reminderResult), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
-    case "canvas":
+      if (body.list === true || body.action === "reminders_list") {
+        try {
+          const list = await env2.KV.list({ prefix: "reminder:" });
+          const items = [];
+          for (const key of (list.keys || []).slice(0, 50)) {
+            const raw = await env2.KV.get(key.name, { type: "json" });
+            if (raw && raw.userId === auth.userId) items.push(raw);
+          }
+          items.sort((a, b) => (a.time || 0) - (b.time || 0));
+          return jsonResponse({ success: true, reminders: items, total: items.length, schemaVersion: 2 });
+        } catch (e) {
+          return apiError("REMINDER_LIST_FAILED", e && e.message ? e.message : "list failed", 500);
+        }
+      }
+      const message = body.message || body.text || body.reminder;
+      const timeText = body.timeText || body.when || null;
+      let minutes = body.minutes != null ? Number(body.minutes) : (body.time != null && !timeText ? Number(body.time) : null);
+      if (!message) return apiError("MESSAGE_REQUIRED", "Reminder message required", 400);
+      if (timeText && typeof setChatGPTReminder === "function") {
+        const reminderResult = await setChatGPTReminder(env2, auth.userId, message, timeText);
+        return jsonResponse({ ...reminderResult, schemaVersion: 2 });
+      }
+      if (minutes == null || isNaN(minutes)) minutes = 60;
+      minutes = Math.max(1, Math.min(minutes, 60 * 24 * 30));
+      const result = await setQuantumReminder(env2, auth.userId, message, minutes);
+      return jsonResponse({ ...result, schemaVersion: 2 });
+    }
+        case "canvas":
       return await handleCanvasAction(env2, body);
     case "translate":
     case "languages":
@@ -10232,12 +10257,13 @@ __name(handleQRAction, "handleQRAction");
 __name2(handleQRAction, "handleQRAction");
 __name22(handleQRAction, "handleQRAction");
 async function handleReminderAction(env2, auth, body) {
-  const message = body.message;
-  const minutes = body.minutes || body.time || 60;
-  if (!message)
-    return new Response(JSON.stringify({ error: "Reminder message required" }), { status: 400, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+  // PHASE23_REMINDER_DX
+  const message = body.message || body.text || body.reminder;
+  let minutes = body.minutes != null ? Number(body.minutes) : (body.time != null ? Number(body.time) : 60);
+  if (!message) return apiError("MESSAGE_REQUIRED", "Reminder message required", 400);
+  if (isNaN(minutes) || minutes < 1) minutes = 60;
   const result = await setQuantumReminder(env2, auth.userId, message, minutes);
-  return new Response(JSON.stringify(result), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+  return jsonResponse({ ...result, schemaVersion: 2 });
 }
 __name(handleReminderAction, "handleReminderAction");
 __name2(handleReminderAction, "handleReminderAction");
@@ -11185,7 +11211,8 @@ async function handleHealthAction(env2) {
     phase19_integrations_dx: true,
     phase20_agents_dx: true,
     phase21_translate_dx: true,
-    phase22_qr_shop: true
+    phase22_qr_shop: true,
+    phase23_reminder_dx: true
   };
   let billing = null;
   try {
