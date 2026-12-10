@@ -10852,29 +10852,51 @@ async function autoGenerateTitle(firstMessage) {
 __name(autoGenerateTitle, "autoGenerateTitle");
 __name2(autoGenerateTitle, "autoGenerateTitle");
 async function handleMessageEditAction(env2, auth, body) {
-  // PHASE16_CONV_SEARCH
+  // PHASE25_MESSAGE_EDIT
+  if (!auth.userId || auth.userId === "anonymous") {
+    return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+  }
   const conversationId = body.conversationId || body.conversation_id;
   const messageIndex = body.messageIndex !== undefined ? body.messageIndex : body.message_index;
   const newContent = body.newContent || body.content || body.message;
+  const doRegen = body.regenerate !== false && body.regen !== false;
   if (!conversationId || messageIndex === void 0 || messageIndex === null || !newContent) {
     return apiError("EDIT_REQUIRED", "conversationId, messageIndex, and newContent are required", 400);
   }
   const memorySystem = new MemorySystem(env2, auth.userId, auth.supabase);
   const convo = await memorySystem.getChatFromSupabase(conversationId);
   if (!convo) {
-    return new Response(JSON.stringify({ error: "Conversation not found" }), { status: 404, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+    return apiError("CONVERSATION_NOT_FOUND", "Conversation not found", 404, { conversationId });
   }
   const messages = Array.isArray(convo.messages) ? convo.messages : [];
-  if (messageIndex < 0 || messageIndex >= messages.length || messages[messageIndex]?.role !== "user") {
-    return new Response(JSON.stringify({ error: "messageIndex must point to a user message" }), { status: 400, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+  const idx = Number(messageIndex);
+  if (idx < 0 || idx >= messages.length || messages[idx]?.role !== "user") {
+    return apiError("INVALID_MESSAGE_INDEX", "messageIndex must point to a user message", 400, { messageCount: messages.length });
   }
-  const truncated = messages.slice(0, messageIndex);
-  const editedMessage = { ...messages[messageIndex], content: newContent, edited: true, editedAt: Date.now() };
-  const context = contextFromConversationMessages(truncated, 10);
-  const aiResponse = await quantumResponse(env2, newContent, context, {}, { isPremium: auth.isPremium, userId: auth.userId });
-  const finalMessages = [...truncated, editedMessage, { role: "assistant", content: aiResponse.response, regenerated: true }];
+  const truncated = messages.slice(0, idx);
+  const editedMessage = { ...messages[idx], content: newContent, edited: true, editedAt: Date.now() };
+  let aiResponse = null;
+  let finalMessages;
+  if (doRegen) {
+    const context = contextFromConversationMessages(truncated, 10);
+    aiResponse = await quantumResponse(env2, newContent, context, {}, { isPremium: auth.isPremium, userId: auth.userId });
+    finalMessages = [...truncated, editedMessage, { role: "assistant", content: aiResponse.response, regenerated: true, fromEdit: true }];
+  } else {
+    finalMessages = [...truncated, editedMessage, ...messages.slice(idx + 1)];
+  }
   const savedId = await memorySystem.saveChatToSupabase(conversationId, finalMessages, convo.title);
-  return new Response(JSON.stringify({ success: true, conversationId: savedId, response: aiResponse.response, thinking: aiResponse.thinking, model: aiResponse.model, messages: finalMessages }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+  return jsonResponse({
+    success: true,
+    conversationId: savedId || conversationId,
+    response: aiResponse ? aiResponse.response : null,
+    thinking: aiResponse ? aiResponse.thinking : null,
+    model: aiResponse ? aiResponse.model : null,
+    edited: true,
+    regenerated: !!doRegen,
+    messageIndex: idx,
+    messages: finalMessages,
+    schemaVersion: 2
+  });
 }
 __name(handleMessageEditAction, "handleMessageEditAction");
 __name2(handleMessageEditAction, "handleMessageEditAction");
@@ -11280,6 +11302,7 @@ async function handleHealthAction(env2) {
     phase22_qr_shop: true,
     phase23_reminder_dx: true,
     phase24_profile_dx: true,
+    phase25_message_edit: true,
     phase25_research_dx: true
   };
   let billing = null;
