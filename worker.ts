@@ -12348,6 +12348,60 @@ async function handleSandboxExecute(env2, auth, body) {
   if (!code.trim()) return apiError("CODE_REQUIRED", "code is required", 400);
   if (code.length > 40000) return apiError("CODE_TOO_LARGE", "code max 40000 characters", 400);
   const wantsVideo = /moviepy|ffmpeg|imageio|\.mp4|cv2/i.test(code);
+  const runnerUrl = String(env2.SANDBOX_RUNNER_URL || env2.FFMPEG_RUNNER_URL || "");
+  if (runnerUrl) {
+    if (!publicHttps(runnerUrl)) return apiError("RUNNER_URL_BLOCKED", "SANDBOX_RUNNER_URL must be public https", 400);
+    try {
+      const headers = { "Content-Type": "application/json" };
+      if (env2.SANDBOX_RUNNER_TOKEN) headers.Authorization = "Bearer " + env2.SANDBOX_RUNNER_TOKEN;
+      const res = await fetch(runnerUrl, {
+        method: "POST",
+        redirect: "manual",
+        headers,
+        body: JSON.stringify({
+          language,
+          code,
+          stdin: String(body.stdin || "").slice(0, 8000),
+          filename: body.filename || null,
+          timeoutMs: 20000
+        }),
+        signal: AbortSignal.timeout(25000)
+      });
+      if (res.status >= 300 && res.status < 400) return apiError("RUNNER_REDIRECT_BLOCKED", "Runner redirects are not followed", 502);
+      const runnerPayload = await res.json();
+      const artifact = runnerPayload.artifact_base64 || runnerPayload.mp4_base64 || null;
+      const exitCode = runnerPayload.exitCode != null ? runnerPayload.exitCode : runnerPayload.code;
+      return jsonResponse({
+        success: res.ok && runnerPayload.success !== false,
+        sandbox: "container-runner",
+        language,
+        stdout: String(runnerPayload.stdout || "").slice(0, 80000),
+        stderr: String(runnerPayload.stderr || "").slice(0, 20000),
+        exitCode: exitCode == null ? null : exitCode,
+        artifact: artifact ? { mime: runnerPayload.artifact_mime || "video/mp4", base64: artifact } : null,
+        schemaVersion: 2,
+        thinking_steps: devSteps([
+          ["Use the container", "SANDBOX_RUNNER_URL"],
+          ["Read the result", "exit " + (exitCode == null ? res.status : exitCode), res.ok ? "done" : "blocked"]
+        ])
+      }, res.ok ? 200 : 502);
+    } catch (e) {
+      return apiError("RUNNER_FAILED", e && e.message ? e.message : "runner failed", 502);
+    }
+  }
+  if (wantsVideo) {
+    return jsonResponse({
+      success: false,
+      code: "MP4_RUNNER_REQUIRED",
+      error: "This job needs a container with ffmpeg. Set worker secret SANDBOX_RUNNER_URL to an https endpoint that accepts {language, code} and returns {stdout, stderr, exitCode, artifact_base64, artifact_mime}.",
+      sandbox: "none",
+      schemaVersion: 2,
+      thinking_steps: devSteps([
+        ["See a video job", "code asks for mp4 or ffmpeg"],
+        ["No container is set", "SANDBOX_RUNNER_URL is empty", "blocked"]
+      ])
+    }, 422);
+  }
   let runtime;
   try { runtime = matchRuntime(await pistonRuntimes(), language); }
   catch (e) { return apiError("SANDBOX_UNAVAILABLE", e && e.message ? e.message : "sandbox down", 502); }
