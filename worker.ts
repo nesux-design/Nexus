@@ -9042,6 +9042,42 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
         headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
       });
     }
+    case "transcribe":
+      return await handleTranscribeAction(env2, auth, body);
+    case "sandbox_languages":
+      return await handleSandboxLanguages();
+    case "sandbox_execute":
+      return await handleSandboxExecute(env2, auth, body);
+    case "sandbox_from_prompt":
+      return await handleSandboxFromPrompt(env2, auth, body);
+    case "skill_save":
+      return await handleSkillSave(env2, auth, body);
+    case "skill_list":
+      return await handleSkillList(env2, auth);
+    case "skill_get":
+      return await handleSkillGet(env2, auth, body);
+    case "skill_delete":
+      return await handleSkillDelete(env2, auth, body);
+    case "skill_from_prompt":
+      return await handleSkillFromPrompt(env2, auth, body);
+    case "skill_run":
+      return await handleSkillRun(env2, auth, body);
+    case "plugin_save":
+      return await handleUserPluginSave(env2, auth, body);
+    case "plugin_list":
+      return await handleUserPluginList(env2, auth);
+    case "plugin_delete":
+      return await handleUserPluginDelete(env2, auth, body);
+    case "plugin_call":
+      return await handleUserPluginCall(env2, auth, body);
+    case "file_upload":
+      return await handleFileUpload(env2, auth, body);
+    case "file_list":
+      return await handleFileList(env2, auth);
+    case "file_get":
+      return await handleFileGet(env2, auth, body);
+    case "file_delete":
+      return await handleFileDelete(env2, auth, body);
         case "mcp_connectors": {
       let remote = [];
       try { remote = await listMcpConnectors(env2, auth.userId); } catch (_) {}
@@ -9328,6 +9364,12 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   }
   if (!message || !String(message).trim()) {
     return apiError("EMPTY_MESSAGE", "message is required", 400);
+  }
+  if (auth.userId && auth.userId !== "anonymous") {
+    try {
+      const skilled = await applyUserSkills(env2, auth.userId, message, body.skillId || body.skill || null);
+      if (skilled) message = skilled;
+    } catch (_) {}
   }
   // Pure current-time — never search
   const pureTimeRe = /^(what('?s| is)? (the )?(current )?time( now)?|current time|abhi (kitna|kya) (baja|time)|time (kya|kitna) (hai|hua)|what time is it( now)?|kitna baja hai|abhi ka time)[?.!\s]*$/i;
@@ -12179,6 +12221,409 @@ var worker_default = {
     console.log("\xF0\u0178\u201C\u0160 NEXUS Monster Daily Report sent at " + (/* @__PURE__ */ new Date()).toISOString());
   }
 };
+
+// NEXUS_DEVKIT — sandbox, skills, user plugins, files, transcribe
+const DEV_FILE_ACCEPT = {
+  "text/plain": [".txt", ".md", ".py", ".js", ".ts", ".json", ".csv", ".go", ".rs", ".java"],
+  "text/markdown": [".md"],
+  "text/csv": [".csv"],
+  "application/json": [".json"],
+  "text/x-python": [".py"],
+  "application/javascript": [".js"],
+  "text/javascript": [".js"],
+  "application/typescript": [".ts"],
+  "application/pdf": [".pdf"]
+};
+let __pistonRuntimes = null;
+
+function devUserOk(auth) {
+  return !!(auth && auth.userId && auth.userId !== "anonymous");
+}
+function devSteps(pairs) {
+  return pairs.map(function(p) {
+    return { title: p[0], detail: p[1], status: p[2] || "done" };
+  });
+}
+function devSlug(name) {
+  return String(name || "item").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "item";
+}
+function stripCodeFence(text) {
+  let s = String(text || "").trim();
+  s = s.replace(/^```[a-zA-Z0-9]*\n/, "").replace(/\n```$/, "");
+  return s.trim();
+}
+async function pistonRuntimes() {
+  if (__pistonRuntimes) return __pistonRuntimes;
+  const res = await fetch("https://emkc.org/api/v2/piston/runtimes", { signal: AbortSignal.timeout(8000) });
+  if (!res.ok) throw new Error("sandbox catalog " + res.status);
+  __pistonRuntimes = await res.json();
+  return __pistonRuntimes;
+}
+function matchRuntime(runtimes, language) {
+  const want = String(language || "").toLowerCase();
+  return (runtimes || []).find(function(r) {
+    return r.language === want || (r.aliases || []).indexOf(want) >= 0;
+  }) || null;
+}
+function publicHttps(raw) {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "https:") return false;
+    const h = u.hostname.toLowerCase();
+    if (h === "localhost" || h.endsWith(".local") || h.endsWith(".internal")) return false;
+    if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(h)) return false;
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+async function handleTranscribeAction(env2, auth, body) {
+  if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const b64 = body.audio_base64 || body.audioBase64;
+  if (!b64 || typeof b64 !== "string") return apiError("AUDIO_REQUIRED", "audio_base64 is required", 400);
+  if (b64.length > 8000000) return apiError("AUDIO_TOO_LARGE", "audio exceeds limit", 413);
+  const mime = body.mime || body.contentType || "audio/wav";
+  let bytes;
+  try { bytes = Uint8Array.from(atob(b64), function(c) { return c.charCodeAt(0); }); }
+  catch (_) { return apiError("AUDIO_INVALID", "audio_base64 is not valid base64", 400); }
+  const blob = new Blob([bytes], { type: mime });
+  const language = body.language || body.lang || "en";
+  try {
+    const voiceLimit = await checkUsageLimit2026(env2, auth.userId, "voice");
+    if (!voiceLimit.allowed) return apiError("VOICE_LIMIT", voiceLimit.upgradeMessage || "Daily voice limit reached", 403);
+  } catch (_) {}
+  const out = await divineVoiceToText(blob, language);
+  if (!out || !out.success) {
+    return jsonResponse({
+      success: false,
+      error: (out && out.error) || "Transcription failed",
+      code: "TRANSCRIBE_FAILED",
+      model: "whisper-large-v3-turbo",
+      schemaVersion: 2,
+      thinking_steps: devSteps([
+        ["Take the audio", mime + ", " + bytes.length + " bytes"],
+        ["Transcribe on Nexus", "whisper-large-v3-turbo. Device speech was not used.", "blocked"]
+      ])
+    }, 502);
+  }
+  try { await updateDailyStat(env2, "voice"); } catch (_) {}
+  return jsonResponse({
+    success: true,
+    response: out.text || "",
+    text: out.text || "",
+    language: out.language || language,
+    intent: "transcribe",
+    model: "whisper-large-v3-turbo",
+    schemaVersion: 2,
+    thinking_steps: devSteps([
+      ["Take the audio", mime + ", " + bytes.length + " bytes"],
+      ["Transcribe on Nexus", "whisper-large-v3-turbo, not Google speech"],
+      ["Return the words", String(out.text || "").slice(0, 140)]
+    ])
+  });
+}
+async function handleSandboxLanguages() {
+  try {
+    const runtimes = await pistonRuntimes();
+    const languages = (runtimes || []).map(function(r) {
+      return { language: r.language, version: r.version, aliases: r.aliases || [] };
+    });
+    return jsonResponse({
+      success: true,
+      sandbox: "piston-isolate",
+      count: languages.length,
+      languages,
+      limits: { maxChars: 40000, runTimeoutMs: 8000, stdoutChars: 80000 },
+      cannot: ["mp4", "ffmpeg", "moviepy", "network from user code", "photoreal video"],
+      thinking_steps: devSteps([["Load the catalog", languages.length + " languages"], ["State the limit", "CPU isolate only. No video renderer."]])
+    });
+  } catch (e) {
+    return apiError("SANDBOX_CATALOG_FAILED", e && e.message ? e.message : "catalog failed", 502);
+  }
+}
+async function handleSandboxExecute(env2, auth, body) {
+  if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const language = String(body.language || "python").toLowerCase();
+  const code = String(body.code || body.source || "");
+  if (!code.trim()) return apiError("CODE_REQUIRED", "code is required", 400);
+  if (code.length > 40000) return apiError("CODE_TOO_LARGE", "code max 40000 characters", 400);
+  const wantsVideo = /moviepy|ffmpeg|imageio|\.mp4|cv2/i.test(code);
+  let runtime;
+  try { runtime = matchRuntime(await pistonRuntimes(), language); }
+  catch (e) { return apiError("SANDBOX_UNAVAILABLE", e && e.message ? e.message : "sandbox down", 502); }
+  if (!runtime) return apiError("LANGUAGE_UNSUPPORTED", "Language is not in the sandbox catalog", 400, { language });
+  let payload;
+  try {
+    const res = await fetch("https://emkc.org/api/v2/piston/execute", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        language: runtime.language,
+        version: runtime.version,
+        files: [{ name: body.filename || ("main." + (runtime.language === "python" ? "py" : "txt")), content: code }],
+        stdin: String(body.stdin || "").slice(0, 8000),
+        args: Array.isArray(body.args) ? body.args.slice(0, 8).map(String) : [],
+        run_timeout: 8000,
+        compile_timeout: 10000
+      }),
+      signal: AbortSignal.timeout(15000)
+    });
+    payload = await res.json();
+    if (!res.ok) return apiError("SANDBOX_FAILED", payload && payload.message ? payload.message : "execute failed", 502);
+  } catch (e) {
+    return apiError("SANDBOX_FAILED", e && e.message ? e.message : "execute failed", 502);
+  }
+  const run = payload.run || {};
+  const compile = payload.compile || {};
+  const stdout = String(run.stdout || "").slice(0, 80000);
+  const stderr = String((compile.stderr || "") + (run.stderr || "")).slice(0, 20000);
+  const exitCode = run.code;
+  return jsonResponse({
+    success: exitCode === 0 && !wantsVideo,
+    language: runtime.language,
+    version: runtime.version,
+    stdout,
+    stderr,
+    exitCode,
+    sandbox: "piston-isolate",
+    artifact: null,
+    schemaVersion: 2,
+    note: wantsVideo
+      ? "This sandbox cannot render MP4. ffmpeg and moviepy are not installed. A text model can write the script; a video file needs a video model or a container with ffmpeg."
+      : "Ran inside an isolate. No network from the program, no filesystem kept after the run.",
+    thinking_steps: devSteps([
+      ["Choose the language", runtime.language + " " + runtime.version],
+      ["Check the job", code.length + " chars, 8s cap" + (wantsVideo ? ", video import detected" : "")],
+      ["Run it", "exit " + exitCode, exitCode === 0 ? "done" : "blocked"],
+      ["Keep the result honest", wantsVideo ? "No MP4 was produced." : "Stdout is the result. Nothing was invented."]
+    ])
+  }, wantsVideo ? 422 : 200);
+}
+async function handleSandboxFromPrompt(env2, auth, body) {
+  if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const prompt = String(body.prompt || body.message || "").trim();
+  const language = String(body.language || "python");
+  if (!prompt) return apiError("PROMPT_REQUIRED", "prompt is required", 400);
+  const written = await callGroq([
+    { role: "system", content: "Write one complete " + language + " program for the task. Reply with source code only. No markdown fences. No explanation. If the task needs an MP4, ffmpeg, or a real camera video, reply with exactly this Python line and nothing else: print('MP4_UNSUPPORTED')" },
+    { role: "user", content: prompt.slice(0, 4000) }
+  ], false);
+  const code = stripCodeFence(written && written.content ? written.content : "");
+  if (!code) return apiError("CODE_WRITE_FAILED", "Model did not return code", 502);
+  const executed = await handleSandboxExecute(env2, auth, { language: /MP4_UNSUPPORTED/.test(code) ? "python" : language, code });
+  return executed;
+}
+async function skillIndex(env2, userId) {
+  return (await env2.KV.get("skills:" + userId, { type: "json" })) || [];
+}
+async function handleSkillSave(env2, auth, body) {
+  if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const name = String(body.name || "").trim();
+  const instructions = String(body.instructions || body.prompt || body.content || "").trim();
+  if (!name || !instructions) return apiError("SKILL_REQUIRED", "name and instructions are required", 400);
+  if (instructions.length > 12000) return apiError("SKILL_TOO_LARGE", "instructions max 12000 characters", 400);
+  const id = devSlug(body.id || name);
+  const skill = {
+    id,
+    name: name.slice(0, 80),
+    description: String(body.description || "").slice(0, 400),
+    instructions,
+    triggers: Array.isArray(body.triggers) ? body.triggers.slice(0, 12).map(function(t) { return String(t).slice(0, 40); }) : [],
+    updatedAt: new Date().toISOString()
+  };
+  await env2.KV.put("skill:" + auth.userId + ":" + id, JSON.stringify(skill));
+  const index = await skillIndex(env2, auth.userId);
+  const next = [{ id, name: skill.name, description: skill.description }].concat(index.filter(function(s) { return s.id !== id; })).slice(0, 40);
+  await env2.KV.put("skills:" + auth.userId, JSON.stringify(next));
+  return jsonResponse({
+    success: true,
+    skill,
+    schemaVersion: 2,
+    thinking_steps: devSteps([["Store the skill on the worker", id], ["It will apply in chat", "Matched by id or trigger, not by the frontend guessing."]])
+  });
+}
+async function handleSkillList(env2, auth) {
+  if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const skills = await skillIndex(env2, auth.userId);
+  return jsonResponse({ success: true, skills, total: skills.length, schemaVersion: 2 });
+}
+async function handleSkillGet(env2, auth, body) {
+  if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const id = devSlug(body.id || body.name || body.skillId);
+  const skill = await env2.KV.get("skill:" + auth.userId + ":" + id, { type: "json" });
+  if (!skill) return apiError("SKILL_NOT_FOUND", "No skill with that id", 404);
+  return jsonResponse({ success: true, skill, schemaVersion: 2 });
+}
+async function handleSkillDelete(env2, auth, body) {
+  if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const id = devSlug(body.id || body.name);
+  await env2.KV.delete("skill:" + auth.userId + ":" + id);
+  const index = (await skillIndex(env2, auth.userId)).filter(function(s) { return s.id !== id; });
+  await env2.KV.put("skills:" + auth.userId, JSON.stringify(index));
+  return jsonResponse({ success: true, deleted: id, schemaVersion: 2 });
+}
+async function handleSkillFromPrompt(env2, auth, body) {
+  if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const prompt = String(body.prompt || body.message || "").trim();
+  if (!prompt) return apiError("PROMPT_REQUIRED", "prompt is required", 400);
+  const written = await callGroq([
+    { role: "system", content: "Design one reusable skill. Reply with JSON only: {\"name\",\"description\",\"instructions\",\"triggers\":[]}. instructions are the exact rules the model must follow. No markdown." },
+    { role: "user", content: prompt.slice(0, 3000) }
+  ], false);
+  let parsed;
+  try { parsed = JSON.parse(stripCodeFence(written && written.content ? written.content : "")); }
+  catch (_) { return apiError("SKILL_WRITE_FAILED", "Model did not return skill JSON", 502); }
+  return handleSkillSave(env2, auth, parsed);
+}
+async function handleSkillRun(env2, auth, body) {
+  if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const id = devSlug(body.id || body.skillId || body.name);
+  const skill = await env2.KV.get("skill:" + auth.userId + ":" + id, { type: "json" });
+  if (!skill) return apiError("SKILL_NOT_FOUND", "No skill with that id", 404);
+  const input = String(body.input || body.message || "").trim();
+  if (!input) return apiError("INPUT_REQUIRED", "input is required", 400);
+  const result = await callGroq([
+    { role: "system", content: "Follow this skill exactly. Do not mention that a skill was loaded unless the user asks.\n\n" + skill.instructions },
+    { role: "user", content: input.slice(0, 6000) }
+  ], false);
+  const response = result && result.content ? result.content : "";
+  if (!response) return apiError("SKILL_RUN_FAILED", "Model returned nothing", 502);
+  return jsonResponse({
+    success: true,
+    response,
+    skill: { id: skill.id, name: skill.name },
+    model: "groq",
+    intent: "skill_run",
+    schemaVersion: 2,
+    thinking_steps: devSteps([
+      ["Load the skill", skill.name],
+      ["Apply its rules", "Worker-side, not a frontend hint"],
+      ["Answer", response.slice(0, 140)]
+    ])
+  });
+}
+async function applyUserSkills(env2, userId, message, skillId) {
+  const index = await skillIndex(env2, userId);
+  if (!index.length && !skillId) return null;
+  let chosen = null;
+  if (skillId) {
+    chosen = await env2.KV.get("skill:" + userId + ":" + devSlug(skillId), { type: "json" });
+  } else {
+    const lower = String(message).toLowerCase();
+    for (const item of index) {
+      const full = await env2.KV.get("skill:" + userId + ":" + item.id, { type: "json" });
+      if (!full) continue;
+      const hit = (full.triggers || []).some(function(t) { return t && lower.indexOf(String(t).toLowerCase()) >= 0; });
+      if (hit) { chosen = full; break; }
+    }
+  }
+  if (!chosen) return null;
+  return "[Skill " + chosen.name + "]\nFollow these rules for this turn. Do not announce the skill.\n" + chosen.instructions + "\n\nUser:\n" + message;
+}
+async function handleUserPluginSave(env2, auth, body) {
+  if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const name = String(body.name || "").trim();
+  const url = String(body.url || body.endpoint || "").trim();
+  if (!name || !url) return apiError("PLUGIN_REQUIRED", "name and https url are required", 400);
+  if (!publicHttps(url)) return apiError("PLUGIN_URL_BLOCKED", "Only public https URLs are allowed", 400);
+  const id = devSlug(body.id || name);
+  const plugin = {
+    id,
+    name: name.slice(0, 80),
+    description: String(body.description || "").slice(0, 400),
+    url,
+    method: String(body.method || "POST").toUpperCase() === "GET" ? "GET" : "POST",
+    updatedAt: new Date().toISOString()
+  };
+  await env2.KV.put("uplugin:" + auth.userId + ":" + id, JSON.stringify(plugin));
+  const index = (await env2.KV.get("uplugins:" + auth.userId, { type: "json" })) || [];
+  const next = [{ id, name: plugin.name, description: plugin.description }].concat(index.filter(function(p) { return p.id !== id; })).slice(0, 40);
+  await env2.KV.put("uplugins:" + auth.userId, JSON.stringify(next));
+  return jsonResponse({ success: true, plugin, schemaVersion: 2, thinking_steps: devSteps([["Save the plugin", id], ["Keep it off private networks", url]]) });
+}
+async function handleUserPluginList(env2, auth) {
+  if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const plugins = (await env2.KV.get("uplugins:" + auth.userId, { type: "json" })) || [];
+  return jsonResponse({ success: true, plugins, total: plugins.length, schemaVersion: 2 });
+}
+async function handleUserPluginDelete(env2, auth, body) {
+  if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const id = devSlug(body.id || body.name);
+  await env2.KV.delete("uplugin:" + auth.userId + ":" + id);
+  const index = ((await env2.KV.get("uplugins:" + auth.userId, { type: "json" })) || []).filter(function(p) { return p.id !== id; });
+  await env2.KV.put("uplugins:" + auth.userId, JSON.stringify(index));
+  return jsonResponse({ success: true, deleted: id, schemaVersion: 2 });
+}
+async function handleUserPluginCall(env2, auth, body) {
+  if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const id = devSlug(body.id || body.name);
+  const plugin = await env2.KV.get("uplugin:" + auth.userId + ":" + id, { type: "json" });
+  if (!plugin) return apiError("PLUGIN_NOT_FOUND", "No plugin with that id", 404);
+  if (!publicHttps(plugin.url)) return apiError("PLUGIN_URL_BLOCKED", "Plugin URL is not public https", 400);
+  const method = plugin.method || "POST";
+  const init = { method, redirect: "manual", signal: AbortSignal.timeout(8000), headers: { "Content-Type": "application/json" } };
+  if (method === "POST") init.body = JSON.stringify(body.input || body.payload || {});
+  let res;
+  try { res = await fetch(plugin.url, init); }
+  catch (e) { return apiError("PLUGIN_CALL_FAILED", e && e.message ? e.message : "call failed", 502); }
+  if (res.status >= 300 && res.status < 400) return apiError("PLUGIN_REDIRECT_BLOCKED", "Redirects are not followed", 502);
+  const text = (await res.text()).slice(0, 20000);
+  return jsonResponse({
+    success: res.ok,
+    status: res.status,
+    plugin: { id: plugin.id, name: plugin.name },
+    body: text,
+    schemaVersion: 2,
+    thinking_steps: devSteps([["Call the saved plugin", plugin.name], ["Read the status", String(res.status), res.ok ? "done" : "blocked"]])
+  }, res.ok ? 200 : 502);
+}
+function fileExtOk(name, mime) {
+  const lower = String(name || "").toLowerCase();
+  const ext = lower.indexOf(".") >= 0 ? lower.slice(lower.lastIndexOf(".")) : "";
+  const allowedExt = [".txt", ".md", ".py", ".js", ".ts", ".json", ".csv", ".go", ".rs", ".java", ".pdf"];
+  if (allowedExt.indexOf(ext) < 0) return false;
+  if (!mime) return true;
+  return !!DEV_FILE_ACCEPT[mime] || mime.startsWith("text/");
+}
+async function handleFileUpload(env2, auth, body) {
+  if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const name = String(body.filename || body.name || "").slice(0, 120);
+  const mime = String(body.mime || body.contentType || "text/plain");
+  if (!fileExtOk(name, mime)) return apiError("FILE_TYPE_REJECTED", "Allowed: txt md py js ts json csv go rs java pdf", 400);
+  const text = typeof body.text === "string" ? body.text : null;
+  const b64 = typeof body.base64 === "string" ? body.base64 : null;
+  if (!text && !b64) return apiError("FILE_REQUIRED", "text or base64 is required", 400);
+  if (text && text.length > 200000) return apiError("FILE_TOO_LARGE", "text max 200000 characters", 413);
+  if (b64 && b64.length > 500000) return apiError("FILE_TOO_LARGE", "base64 max 500000 characters", 413);
+  const id = devSlug(body.id || name || "file") + "-" + Date.now().toString(36);
+  const file = { id, name, mime, text: text, base64: text ? null : b64, bytes: text ? text.length : b64.length, createdAt: new Date().toISOString() };
+  await env2.KV.put("file:" + auth.userId + ":" + id, JSON.stringify(file));
+  const index = (await env2.KV.get("files:" + auth.userId, { type: "json" })) || [];
+  const next = [{ id, name, mime, bytes: file.bytes }].concat(index).slice(0, 40);
+  await env2.KV.put("files:" + auth.userId, JSON.stringify(next));
+  return jsonResponse({ success: true, file: { id, name, mime, bytes: file.bytes }, schemaVersion: 2, thinking_steps: devSteps([["Check the type", name], ["Store it for this user", id]]) });
+}
+async function handleFileList(env2, auth) {
+  if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const files = (await env2.KV.get("files:" + auth.userId, { type: "json" })) || [];
+  return jsonResponse({ success: true, files, total: files.length, schemaVersion: 2 });
+}
+async function handleFileGet(env2, auth, body) {
+  if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const id = String(body.id || "");
+  const file = await env2.KV.get("file:" + auth.userId + ":" + id, { type: "json" });
+  if (!file) return apiError("FILE_NOT_FOUND", "No file with that id", 404);
+  return jsonResponse({ success: true, file, schemaVersion: 2 });
+}
+async function handleFileDelete(env2, auth, body) {
+  if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const id = String(body.id || "");
+  await env2.KV.delete("file:" + auth.userId + ":" + id);
+  const index = ((await env2.KV.get("files:" + auth.userId, { type: "json" })) || []).filter(function(f) { return f.id !== id; });
+  await env2.KV.put("files:" + auth.userId, JSON.stringify(index));
+  return jsonResponse({ success: true, deleted: id, schemaVersion: 2 });
+}
+
 export {
   worker_default as default, 
 };
