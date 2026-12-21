@@ -3197,7 +3197,7 @@ async function fetchLiveWeather(query) {
 __name(fetchLiveWeather, "fetchLiveWeather");
 
 async function performWebSearchUncached(query) {
-  // SEARCH_HARDEN_V2 — sequential only (API limit safe); Exa → Gemini → Groq → RSS → Bing → Wiki → WikiREST → DDG
+  // SEARCH_HARDEN_V2 — sequential only (API limit safe); Gemini → Groq → Google News RSS → Exa → Bing → Wiki → WikiREST → DDG
   const today = (/* @__PURE__ */ new Date()).toISOString().split("T")[0];
   const q = String(query || "").trim();
   let newsQuery = q + " " + today;
@@ -3208,14 +3208,6 @@ async function performWebSearchUncached(query) {
   }
   const wikiQuery = q.replace(/\b(latest|today|breaking|right now)\b/ig, " ").replace(/\s+/g, " ").trim() || q;
   const UA = { "User-Agent": "NexusAI/8.1 (+https://nexus-a1.apikeyakhilka.workers.dev; research-bot)", "Accept": "application/json, text/xml, */*" };
-
-  try {
-    const exaResult = await webSearchExa(newsQuery);
-    if (exaResult && exaResult.content && exaResult.content.length > 40) {
-      console.log("✅ Web Search: Exa MCP");
-      return exaResult;
-    }
-  } catch (e) { console.error("Exa MCP failed:", e && e.message); }
 
   try {
     const geminiResult = await webSearchGeminiFlash(newsQuery);
@@ -3240,6 +3232,14 @@ async function performWebSearchUncached(query) {
       return rssResult;
     }
   } catch (e) { console.error("RSS failed:", e && e.message); }
+
+  try {
+    const exaResult = await webSearchExa(newsQuery);
+    if (exaResult && exaResult.content && exaResult.content.length > 40) {
+      console.log("✅ Web Search: Exa MCP");
+      return exaResult;
+    }
+  } catch (e) { console.error("Exa MCP failed:", e && e.message); }
 
   try {
     const url = "https://www.bing.com/news/search?q=" + encodeURIComponent(newsQuery) + "&format=RSS";
