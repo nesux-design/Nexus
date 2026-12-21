@@ -2900,6 +2900,59 @@ async function callGroqCompound(messages, enableWebSearch) {
 __name(callGroqCompound, "callGroqCompound");
 __name2(callGroqCompound, "callGroqCompound");
 __name22(callGroqCompound, "callGroqCompound");
+async function webSearchExa(query) {
+  try {
+    const endpoint = "https://mcp.exa.ai/mcp";
+    const headers = { "Content-Type": "application/json", "Accept": "application/json, text/event-stream" };
+    const initResponse = await fetch(endpoint, {
+      method: "POST", headers,
+      body: JSON.stringify({
+        jsonrpc: "2.0", id: 1, method: "initialize",
+        params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "nexus-a1", version: "1.0.0" } }
+      }),
+      signal: AbortSignal.timeout(12000)
+    });
+    if (!initResponse.ok) return null;
+    const sessionId = initResponse.headers.get("mcp-session-id");
+    const initText = await initResponse.text();
+    const parseMcp = (raw) => {
+      const dataLines = raw.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim());
+      for (const candidate of (dataLines.length ? dataLines : [raw.trim()])) {
+        try { const parsed = JSON.parse(candidate); if (parsed && (parsed.result || parsed.error)) return parsed; } catch (_) {}
+      }
+      return null;
+    };
+    const initialized = parseMcp(initText);
+    if (initialized?.error) return null;
+    const callHeaders = { ...headers, "MCP-Protocol-Version": "2025-03-26" };
+    if (sessionId) callHeaders["mcp-session-id"] = sessionId;
+    const callResponse = await fetch(endpoint, {
+      method: "POST", headers: callHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0", id: 2, method: "tools/call",
+        params: { name: "web_search_exa", arguments: { query: String(query || "").trim(), numResults: 8 } }
+      }),
+      signal: AbortSignal.timeout(20000)
+    });
+    if (!callResponse.ok) return null;
+    const payload = parseMcp(await callResponse.text());
+    if (!payload || payload.error || !payload.result || payload.result.isError) return null;
+    const blocks = payload.result.content || [];
+    const resultText = blocks.filter((block) => block.type === "text" && block.text).map((block) => block.text).join("\n");
+    if (!resultText || resultText.length < 40) return null;
+    const sources = [];
+    const seen = new Set();
+    for (const match of resultText.matchAll(/https?:\/\/[^\s)\]>]+/g)) {
+      const url = match[0].replace(/[.,;]+$/, "");
+      if (!seen.has(url)) { seen.add(url); sources.push({ title: url, url }); }
+    }
+    return { source: "Exa MCP", content: resultText, sources };
+  } catch (e) {
+    console.error("Exa MCP Search Error:", e && e.message);
+    return null;
+  }
+}
+__name(webSearchExa, "webSearchExa");
 async function webSearchGeminiFlash(query) {
   const key = getNextKey("gemini");
   if (!key) {
@@ -3138,7 +3191,7 @@ async function fetchLiveWeather(query) {
 __name(fetchLiveWeather, "fetchLiveWeather");
 
 async function performWebSearchUncached(query) {
-  // SEARCH_HARDEN_V2 — sequential only (API limit safe); Gemini → Groq → RSS → Bing → Wiki → WikiREST → DDG
+  // SEARCH_HARDEN_V2 — sequential only (API limit safe); Exa → Gemini → Groq → RSS → Bing → Wiki → WikiREST → DDG
   const today = (/* @__PURE__ */ new Date()).toISOString().split("T")[0];
   const q = String(query || "").trim();
   let newsQuery = q + " " + today;
@@ -3149,6 +3202,14 @@ async function performWebSearchUncached(query) {
   }
   const wikiQuery = q.replace(/\b(latest|today|breaking|right now)\b/ig, " ").replace(/\s+/g, " ").trim() || q;
   const UA = { "User-Agent": "NexusAI/8.1 (+https://nexus-a1.apikeyakhilka.workers.dev; research-bot)", "Accept": "application/json, text/xml, */*" };
+
+  try {
+    const exaResult = await webSearchExa(newsQuery);
+    if (exaResult && exaResult.content && exaResult.content.length > 40) {
+      console.log("✅ Web Search: Exa MCP");
+      return exaResult;
+    }
+  } catch (e) { console.error("Exa MCP failed:", e && e.message); }
 
   try {
     const geminiResult = await webSearchGeminiFlash(newsQuery);
