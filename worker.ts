@@ -2817,7 +2817,7 @@ __name22(quantumSemanticDecision, "quantumSemanticDecision");
 async function callGroqCompoundAttempt(messages, enableWebSearch, key) {
   try {
     const body = {
-      model: "groq/compound",
+      model: "openai/gpt-oss-120b",
       messages: messages.slice(-15),
       temperature: 0.3,
       max_completion_tokens: 799,
