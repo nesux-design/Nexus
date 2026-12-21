@@ -2926,6 +2926,12 @@ async function webSearchExa(query) {
     if (initialized?.error) return null;
     const callHeaders = { ...headers, "MCP-Protocol-Version": "2025-03-26" };
     if (sessionId) callHeaders["mcp-session-id"] = sessionId;
+    const notificationResponse = await fetch(endpoint, {
+      method: "POST", headers: callHeaders,
+      body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+      signal: AbortSignal.timeout(10000)
+    });
+    if (!notificationResponse.ok && notificationResponse.status !== 202) return null;
     const callResponse = await fetch(endpoint, {
       method: "POST", headers: callHeaders,
       body: JSON.stringify({
