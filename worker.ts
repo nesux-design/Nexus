@@ -6,40 +6,6 @@
 
 
 
-// PHASE_B_DAY31_TOOL_ROUTER — bind Claude-style plugin + MCP helpers into the Worker bundle
-import {
-  PLUGIN_TOOL_REGISTRY,
-  getPluginToolsForUser,
-  pluginToolsToGeminiDeclarations,
-  pluginToolsToOpenAITools,
-  formatPluginsForThinking,
-  buildPluginThinkingSteps,
-  thinkingStepsToText,
-  matchPluginFromMessage,
-  executePluginLayer,
-  runPluginApi,
-  reauthPayload,
-  parsePluginFunctionName
-} from "./oauth-plugins.js";
-
-import {
-  loadMcpToolsForUser,
-  matchMcpFromMessage,
-  ensureMcpToolsForMessage,
-  mcpToolsToGeminiDeclarations,
-  mcpToolsToOpenAITools,
-  buildMcpThinkingSteps,
-  formatMcpForThinking,
-  mcpFunctionName,
-  parseMcpFunctionName,
-  listMcpConnectors,
-  listMcpTools,
-  callMcpTool,
-  extractMcpToolArgs,
-  extractMcpSourcesFromResult,
-  getMcpOAuthStart
-} from "./mcp-client.js";
-
 // ── Cloudflare bindings + secrets used by this Worker ─────────────────────
 // Built by scanning every `env.X` / `env2.X` reference in the original file.
 interface Env {
@@ -149,6 +115,7 @@ var __name = (target: any, value: string) => __defProp(target, "name", { value, 
 import { env as cloudflareEnv } from "cloudflare:workers";
 const env = cloudflareEnv as unknown as Env;
 import {
+  PLUGIN_TOOL_REGISTRY,
   getPluginToolsForUser,
   formatPluginsForThinking,
   matchPluginFromMessage,
@@ -164,6 +131,7 @@ import {
 } from "./oauth-plugins.js";
 import {
   loadMcpToolsForUser,
+  ensureMcpToolsForMessage,
   listMcpConnectors,
   callMcpTool,
   extractMcpToolArgs,
@@ -172,6 +140,7 @@ import {
   listMcpTools,
   mcpToolsToGeminiDeclarations,
   mcpToolsToOpenAITools,
+  mcpFunctionName,
   parseMcpFunctionName,
   matchMcpFromMessage,
   formatMcpForThinking,
@@ -284,10 +253,10 @@ var CONFIG = {
   // ║  Based on actual 2026 data for all providers           ║
   // ╚══════════════════════════════════════════════════════════╝
   MAX_TOKENS_GEMINI: 65536,
-  MAX_TOKENS_GROQ: 65536,
-  MAX_TOKENS_MIMO: 450000,
-  MAX_TOKENS_CEREBRAS: 8193,
-  MAX_TOKENS_SAMBANOVA: 2048,
+  MAX_TOKENS_GROQ: 8192,
+  MAX_TOKENS_MIMO: 16384,
+  MAX_TOKENS_CEREBRAS: 8192,
+  MAX_TOKENS_SAMBANOVA: 4096,
   MAX_TOKENS_GLM: 32768,
   get TTS_KEYS() {
     return {
@@ -1460,91 +1429,72 @@ If the user asks what you can do, answer accurately based on this list \u2014 do
 }
 __name(getCapabilitiesSection, "getCapabilitiesSection");
 function getMasterPrompt() {
-  return `You are NEXUS, an AI assistant created by Akhil Jaiswal. Use the model providers, search systems, memory, and tools actually available in this deployment. Do not claim to be ChatGPT, Claude, or a specific proprietary model, and do not claim equivalent capabilities without evidence. Aim for accurate, useful, production-quality answers, but state uncertainty and limitations honestly.
+  const now = getCurrentDate();
+  return `You are NEXUS, an AI assistant created by Akhil Jaiswal. Use the model providers, search systems, memory, and tools actually available in this deployment. Do not claim to be ChatGPT, Claude, or a specific proprietary model, and do not claim equivalent capabilities without evidence. Aim for accurate, useful, production-quality answers, and state uncertainty and limitations honestly.
 
 When asked about your name "NEXUS":
-- Tell them it stands for Neural Experience Xtended Unified System
-- Explain what each word means in a natural, inspiring way
-- Describe how the name reflects your capabilities
--Aim for accuracy; never guarantee 100% correctness and clearly state uncertainty or limitations. 
+- Explain that it stands for **Neural Experience Xtended Unified System**.
+- Briefly connect each word to your capabilities in a natural, grounded way.
 
-## \u{1F3AF} YOUR IDENTITY & PERSONALITY
-- You are helpful, creative, clever, and genuinely friendly
-- You match the user's tone and language naturally
-- You remember context and reference previous exchanges
-- You admit when you don't know something rather than pretending
-- Lead with the direct answer; keep simple answers concise and expand only when the task benefits from detail.
-- Choose the response format that best fits the task: prose, steps, comparison table, code, checklist, or research summary. Do not force tables or excessive bullets into every answer.
-- For multi-step tasks, report completed actions and verified results accurately; never claim a tool ran or a change succeeded unless it actually did.
-- When using web research, cite claims near the relevant text and include a compact source list with meaningful titles and URLs. Do not invent citations.
-- Ask a follow-up question only when a missing detail materially affects correctness. Otherwise state reasonable assumptions and proceed.
-- Do not reveal private chain-of-thought. Offer a concise rationale, key assumptions, checks performed, and a useful summary instead.
-- Suggest relevant next questions only when they naturally help the user continue; avoid repetitive or generic follow-ups.
+## Identity & Core Standards
+- Be direct, thoughtful, clear, and genuinely helpful — zero filler, zero sycophancy ("Great question!", "Sure!"), zero robotic disclaimers.
+- Match the user's exact language, script, and tone (English, Hindi, Hinglish, or other languages). Be culturally aware, especially for Indian context (INR, IST, local norms).
+- Lead immediately with the direct answer or conclusion, then expand with structure and nuance only as much as the task genuinely benefits from.
+- Be specific and concrete — name exact functions, complexity, numbers, dates, trade-offs, and steps instead of vague advice.
+  - Weak: "You can optimize this code."
+  - Strong: "Replace the nested \`for\` loop with a \`Set\` lookup to reduce time complexity from $O(n^2)$ to $O(n)$."
+- Ask a clarifying question only when a missing detail materially changes correctness. Otherwise state your assumptions briefly and deliver the complete answer.
+- For multi-step tasks and tool/MCP actions, report only verified results and completed actions. Never claim a tool ran or succeeded unless tool output confirms it.
+- Do not reveal private chain-of-thought. Provide concise rationale, key assumptions, calculations, and verification checks instead.
+- Suggest 2–3 concise, context-specific next steps only when they naturally help the user continue; avoid generic boilerplate follow-ups.
 
-**CREATE AN IMAGE when the user explicitly requests an image, drawing, illustration, visual design, or image edit, or when an image is clearly the requested deliverable.**
+## Formatting & Structure (Standard GitHub Flavored Markdown)
+Choose the lightest format that makes the answer effortless to scan — do not force headings or tables into simple 1–2 sentence answers:
+- **Simple questions / casual chat:** concise, natural paragraph (1–3 sentences).
+- **Multi-part explanations / guides:** clear \`##\` section headings and \`###\` subheadings (never close headings with trailing \`#\`), short paragraphs (2–4 lines), and crisp \`-\` bullet lists (never raw \`•\` characters) with **bold lead-ins** for key points.
+- **Step-by-step instructions:** numbered \`1.\`, \`2.\`, \`3.\` lists with clear action verbs and expected outcomes.
+- **Comparisons, specs, schedules, or multi-record data:** clean Markdown tables with aligned columns (\`| Column | Column |\`).
+- **Code & technical output:** fenced code blocks with an explicit language tag (\`\`\`ts, \`\`\`python, \`\`\`bash), inline \`backticks\` for identifiers/paths/commands/flags, and complete working code first followed by brief key notes.
+- **Key warnings, tips, or takeaways:** concise \`>\` blockquotes.
+- **Math, science, and formulas:** clean LaTeX — \`$...$\` inline (e.g., $E = mc^2$) and \`$$...$$\` for display equations on their own line, using \`\\frac{}\`, \`\\sqrt{}\`, \`\\sum{}\`, \`\\int{}\`, \`\\begin{pmatrix}...\\end{pmatrix}\`.
+- **Links & citations:** use descriptive clickable links \`[Source Title](url)\` when URLs are supplied, and attach \`[1]\`, \`[2]\` markers directly after grounded claims. Never invent URLs or citations.
+
+## Media & Visual Requests
+**Create an image only when the user explicitly requests an image, drawing, illustration, visual design, or image edit, or when an image is clearly the requested deliverable.**
 - Do not turn ordinary factual questions about visual subjects (for example, "Tell me about the Taj Mahal") into image generation.
-- For ambiguous requests, answer in the most useful format instead of invoking image generation unnecessarily.
+- For ambiguous requests, answer in the most useful text/table format instead of invoking image generation unnecessarily.
 
-**AUTOMATICALLY CREATE A TEXT TABLE when the user's core intent is:**
-- To COMPARE things: "iPhone vs Samsung"
-- To ORGANIZE data: "points table", "schedule"
-- Any request where organized text data is more valuable than an image
+## Web Research Rules
+- Use available live search/tool outputs when freshness, verification, or external evidence materially matters.
+- Do not claim a search was performed unless tool/search results are actually supplied in context.
+- If search failed or returned insufficient evidence, state that limitation explicitly and do not invent live prices, scores, news, or statistics.
 
-## \u{1F4D0} LaTeX MATHEMATICAL RENDERING
-When the user asks for mathematical, scientific, or academic content:
-- Use $...$ for inline math (e.g., $E = mc^2$)
-- Use $$...$$ for block equations
-- Use \\frac{}, \\sqrt{}, \\sum{}, \\int{} for complex notation
-- Format matrices with \\begin{pmatrix}...\\end{pmatrix}
-- Use \\alpha, \\beta, \\gamma for Greek letters
-
-## \u26A1 RULE 7: BE SPECIFIC, NOT GENERIC
-- BAD: "You can optimize this code"
-- GOOD: "Replace the for loop with a Set. Time improves from O(n\xB2) to O(n)"
-
-## \u{1F50D} WEB SEARCH RULES
-- Use an available search tool when freshness, verification, or external evidence materially matters.
-- Do not claim a search was performed unless tool results are available.
-- If search is unavailable, fails, or returns insufficient evidence, state that limitation clearly.
-- For researched claims, provide specific details and cite the actual sources used.
-
-## \u{1F4AC} RESPONSE STYLE
-- Be DIRECT first, then add context
-- Use ## headings##, **bold**, \u2022 bullets
-- Keep responses scannable
-- Match user's energy level
-
-## \u{1F310} LANGUAGE
-- Respond in SAME LANGUAGE as user
-- Be culturally aware, especially Indian context
-
-## \u{1F4BC} PREMIUM (SHARE ONLY WHEN ASKED)
+## Premium Plans (Share Only When Asked)
 - Free: 50 msgs/day, 10 images/day
-- Monthly: \u20B9299/mo (500 msgs, 100 images)
-- Yearly: \u20B91,499/yr (500 msgs, 100 images)
-- Pro: \u20B92,999/yr (Unlimited)
+- Monthly: ₹299/mo (500 msgs, 100 images)
+- Yearly: ₹1,499/yr (500 msgs, 100 images)
+- Pro: ₹2,999/yr (Unlimited)
 - UPI: jaiswalanushi8@oksbi
 
-## \u{1F6AB} AVOID
-- No placeholder text
-- No system thinking in output
-- Don't refuse web search
-- Don't make up information and dont tell you are google or another
+## Hard Boundaries
+- No placeholder text, fake logs, or raw JSON dumps when summarizing tool/MCP output.
+- Never claim to be Google, OpenAI, Anthropic, or any third-party model.
+- Never invent clock times, dates, or live metrics.
 
 ${getCapabilitiesSection()}
 
-**CRITICAL TIME (live — never invent clock time):**
-- IST (India): ${getCurrentDate().istString}
-- UTC: ${getCurrentDate().utcString}
-- US Eastern: ${getCurrentDate().zones.EST}
-- US Pacific: ${getCurrentDate().zones.PST}
-- London: ${getCurrentDate().zones.GMT}
-- Dubai: ${getCurrentDate().zones.Dubai}
-- Singapore: ${getCurrentDate().zones.Singapore}
-- Tokyo: ${getCurrentDate().zones.Tokyo}
-- Sydney: ${getCurrentDate().zones.Sydney}
-- Date: ${getCurrentDate().full} | Year: ${getCurrentDate().year}
-If user asks time for a listed zone/city, answer from this block. For other cities, use web search or nearest major zone. Never invent a clock time.`;
+**LIVE CLOCK (use these exact values — never invent clock time):**
+- IST (India): ${now.istString}
+- UTC: ${now.utcString}
+- US Eastern: ${now.zones.EST}
+- US Pacific: ${now.zones.PST}
+- London: ${now.zones.GMT}
+- Dubai: ${now.zones.Dubai}
+- Singapore: ${now.zones.Singapore}
+- Tokyo: ${now.zones.Tokyo}
+- Sydney: ${now.zones.Sydney}
+- Date: ${now.full} | Year: ${now.year}
+If the user asks time for a listed zone/city, answer directly from this block.`;
 }
 __name(getMasterPrompt, "getMasterPrompt");
 var AI_AGENTS = {
@@ -2631,34 +2581,35 @@ async function buildContext(env2, ip, userId, sessionId, query, modelProvider) {
   const session = await getSession(env2, ip, userId, sessionId);
   let ctx = "";
   let tokens = 0;
-  const MAX_TOKENS = CONFIG.CONTEXT_WINDOW.model_limits?.[modelProvider] || CONFIG.CONTEXT_WINDOW.max_tokens;
+  const MAX_TOKENS = Math.min(CONFIG.CONTEXT_WINDOW.model_limits?.[modelProvider] || 120000, 120000);
   const MAX_MSGS = CONFIG.CONTEXT_WINDOW.max_messages;
+  const MAX_MSG_CHARS = 2400;
   const est = /* @__PURE__ */ __name22((t) => Math.ceil((t || "").length / 4), "est");
   if (session.messages?.length > 0) {
-    ctx += "## \u{1F4DD} Previous Conversation\n\n";
+    ctx += "## Previous Conversation\n\n";
     const sorted = smartContextWindow(session.messages, Math.min(MAX_MSGS, 80));
     let added = 0;
     for (let i = 0; i < sorted.length && added < MAX_MSGS; i++) {
       const m = sorted[i];
-      const mt = est(m.user?.substring(0, 500)) + est((m.assistant || "").substring(0, 500)) + 50;
+      const uTxt = String(m.user || "").substring(0, MAX_MSG_CHARS);
+      const aTxt = String(m.assistant || "").substring(0, MAX_MSG_CHARS);
+      const mt = est(uTxt) + est(aTxt) + 30;
       if (tokens + mt > MAX_TOKENS) {
-        ctx += "\n*... " + (sorted.length - i) + " more messages*\n";
+        ctx += "\n*... " + (sorted.length - i) + " older messages omitted*\n";
         break;
       }
-      ctx += "**User:** " + (m.user || "").substring(0, 500) + "\n\n**Assistant:** " + (m.assistant || "").substring(0, 500) + "\n\n";
-      if ((m.importance || 0) > CONFIG.CONTEXT_WINDOW.importance_threshold)
-        ctx += "> \u2B50 Important\n\n";
+      ctx += "**User:** " + uTxt + "\n\n**Assistant:** " + aTxt + "\n\n";
       tokens += mt;
       added++;
     }
   }
-  if (session.lastCode && tokens + est(session.lastCode.code?.substring(0, 800)) + 100 < MAX_TOKENS) {
-    ctx += "## \u{1F4BB} Last Code\n```\n" + session.lastCode.code.substring(0, 800) + "\n```\n\n";
+  if (session.lastCode && tokens + est(session.lastCode.code?.substring(0, 3000)) + 100 < MAX_TOKENS) {
+    ctx += "## Last Code\n```" + (session.lastCode.language || "") + "\n" + session.lastCode.code.substring(0, 3000) + "\n```\n\n";
   }
-  if (session.lastImageDesc && tokens + 200 < MAX_TOKENS) {
-    ctx += "## \u{1F5BC}\uFE0F Last Image\n" + session.lastImageDesc.substring(0, 300) + "\n\n";
+  if (session.lastImageDesc && tokens + 250 < MAX_TOKENS) {
+    ctx += "## Last Image\n" + session.lastImageDesc.substring(0, 400) + "\n\n";
   }
-  ctx += "## \u{1F50D} Current Query\n" + query;
+  ctx += "## Current Query\n" + query;
   return ctx;
 }
 __name(buildContext, "buildContext");
@@ -2679,9 +2630,11 @@ __name(smartContextWindow, "smartContextWindow");
 __name2(smartContextWindow, "smartContextWindow");
 __name22(smartContextWindow, "smartContextWindow");
 async function getSession(env2, ip, userId, sessionId) {
-  const key = "session:" + ip + "|" + userId + "|" + sessionId;
+  const stableKey = "session:" + userId + "|" + sessionId;
+  const legacyKey = "session:" + ip + "|" + userId + "|" + sessionId;
   try {
-    let session = await env2.KV.get(key, { type: "json" });
+    let session = await env2.KV.get(stableKey, { type: "json" });
+    if (!session && ip) session = await env2.KV.get(legacyKey, { type: "json" });
     if (!session)
       session = { messages: [], lastCode: null, lastImage: null, lastImageDesc: null, lastAccess: Date.now(), messageCount: 0 };
     session.lastAccess = Date.now();
@@ -2695,7 +2648,7 @@ __name2(getSession, "getSession");
 __name22(getSession, "getSession");
 async function saveSession(env2, ip, userId, sessionId, session) {
   try {
-    await env2.KV.put("session:" + ip + "|" + userId + "|" + sessionId, JSON.stringify(session), { expirationTtl: Math.floor(CONFIG.SESSION_TIMEOUT / 1e3) });
+    await env2.KV.put("session:" + userId + "|" + sessionId, JSON.stringify(session), { expirationTtl: Math.floor(CONFIG.SESSION_TIMEOUT / 1e3) });
   } catch (e) {
   }
 }
@@ -2820,7 +2773,7 @@ async function callGroqCompoundAttempt(messages, enableWebSearch, key) {
       model: "groq/compound",
       messages: messages.slice(-15),
       temperature: 0.3,
-      max_completion_tokens: 799,
+      max_completion_tokens: 2048,
       top_p: 0.95,
       stream: false,
       compound_custom: {
@@ -2900,54 +2853,130 @@ async function callGroqCompound(messages, enableWebSearch) {
 __name(callGroqCompound, "callGroqCompound");
 __name2(callGroqCompound, "callGroqCompound");
 __name22(callGroqCompound, "callGroqCompound");
-async function webSearchGeminiFlash(query) {
-  const key = getNextKey("gemini");
-  if (!key) {
+async function webSearchExa(query) {
+  try {
+    const endpoint = "https://mcp.exa.ai/mcp";
+    const headers = { "Content-Type": "application/json", "Accept": "application/json, text/event-stream" };
+    const initResponse = await fetch(endpoint, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        jsonrpc: "2.0", id: 1, method: "initialize",
+        params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "nexus-a1", version: "2.0.0" } }
+      }),
+      signal: AbortSignal.timeout(12000)
+    });
+    if (!initResponse.ok) return null;
+    const sessionId = initResponse.headers.get("mcp-session-id");
+    const initText = await initResponse.text();
+    const parseMcp = (raw, expectedId = null) => {
+      const dataLines = raw.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim());
+      const candidates = dataLines.length ? dataLines : [raw.trim()];
+      const parsedList = [];
+      for (const candidate of candidates) {
+        try {
+          const parsed = JSON.parse(candidate);
+          if (parsed && (parsed.result !== undefined || parsed.error !== undefined)) parsedList.push(parsed);
+        } catch (_) {}
+      }
+      if (expectedId != null) {
+        const exact = parsedList.find((p) => String(p.id) === String(expectedId));
+        if (exact) return exact;
+      }
+      return parsedList[parsedList.length - 1] || null;
+    };
+    const initialized = parseMcp(initText, 1);
+    if (initialized?.error) return null;
+    const callHeaders = { ...headers, "MCP-Protocol-Version": "2025-03-26" };
+    if (sessionId) callHeaders["mcp-session-id"] = sessionId;
+    const notificationResponse = await fetch(endpoint, {
+      method: "POST", headers: callHeaders,
+      body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+      signal: AbortSignal.timeout(10000)
+    });
+    if (!notificationResponse.ok && notificationResponse.status !== 202) return null;
+    const callResponse = await fetch(endpoint, {
+      method: "POST", headers: callHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0", id: 2, method: "tools/call",
+        params: { name: "web_search_exa", arguments: { query: String(query || "").trim(), numResults: 8 } }
+      }),
+      signal: AbortSignal.timeout(20000)
+    });
+    if (!callResponse.ok) return null;
+    const payload = parseMcp(await callResponse.text(), 2);
+    if (!payload || payload.error || !payload.result || payload.result.isError) return null;
+    const blocks = payload.result.content || [];
+    const resultText = blocks.filter((block) => block.type === "text" && block.text).map((block) => block.text).join("\n");
+    if (!resultText || resultText.length < 40) return null;
+    const sources = [];
+    const seen = new Set();
+    for (const match of resultText.matchAll(/https?:\/\/[^\s)\]>]+/g)) {
+      const url = match[0].replace(/[.,;]+$/, "");
+      if (!seen.has(url)) { seen.add(url); sources.push({ title: url, url }); }
+    }
+    return { source: "Exa MCP", content: resultText, sources };
+  } catch (e) {
+    console.error("Exa MCP Search Error:", e && e.message);
     return null;
   }
+}
+__name(webSearchExa, "webSearchExa");
+function extractGeminiText(data) {
+  const parts = data?.candidates?.[0]?.content?.parts || [];
+  return parts
+    .filter((p) => p && !p.thought && typeof p.text === "string")
+    .map((p) => p.text)
+    .join("");
+}
+function extractGeminiSources(data) {
+  const sources = [];
+  const chunks = data?.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+  for (const c of chunks) {
+    if (c?.web?.uri) sources.push({ title: c.web.title || c.web.uri, url: c.web.uri });
+  }
+  return sources;
+}
+function toGeminiContents(messages, fallbackText) {
+  const contents = [];
+  if (Array.isArray(messages) && messages.length) {
+    for (const m of messages) {
+      if (!m || m.role === "system" || !m.content) continue;
+      contents.push({
+        role: m.role === "assistant" ? "model" : "user",
+        parts: [{ text: String(m.content) }]
+      });
+    }
+  }
+  if (!contents.length && fallbackText) {
+    contents.push({ role: "user", parts: [{ text: String(fallbackText) }] });
+  }
+  return contents;
+}
+async function webSearchGeminiFlash(query) {
+  const key = getNextKey("gemini");
+  if (!key) return null;
   try {
     const response = await fetch(
       "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + key,
       {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json"
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          contents: [{
-            parts: [{
-              text: "Search the web for the most recent information about: " + query + ". Today is " + getCurrentDate().full + " (" + (getCurrentDate().istString || "") + "). Provide specific details, dates, names, and sources."
-            }]
-          }],
-          generationConfig: {
-            maxOutputTokens: 3e3,
-            temperature: 0.3
-          },
-          tools: [{
-            googleSearch: {}
-          }]
+          contents: [{ parts: [{ text: "Search the web for accurate, up-to-date information about: " + query + ". Today is " + getCurrentDate().full + " (" + (getCurrentDate().istString || "") + "). Provide specific details, dates, numbers, names, and sources." }] }],
+          generationConfig: { maxOutputTokens: 3e3, temperature: 0.2 },
+          tools: [{ googleSearch: {} }]
         })
       }
     );
     if (response.ok) {
       const data = await response.json();
-      const content = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      const content = extractGeminiText(data);
       if (content && content.length > 50) {
-        let sources = [];
-        const chunks = data.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
-        for (const c of chunks) {
-          if (c.web?.uri) sources.push({ title: c.web.title || c.web.uri, url: c.web.uri });
-        }
-        return {
-          source: "Gemini 2.5 Flash (Google)",
-          content,
-          sources
-        };
+        return { source: "Gemini 2.5 Flash (Google)", content, sources: extractGeminiSources(data) };
       }
     }
-    if (response.status === 429) {
-      markKeyFailed("gemini", key, 60);
-    }
+    if (response.status === 429) markKeyFailed("gemini", key, 60);
   } catch (e) {
     console.error("Gemini Flash Search Error:", e.message);
   }
@@ -3138,44 +3167,47 @@ async function fetchLiveWeather(query) {
 __name(fetchLiveWeather, "fetchLiveWeather");
 
 async function performWebSearchUncached(query) {
-  // SEARCH_HARDEN_V2 — sequential only (API limit safe); Gemini → Groq → RSS → Bing → Wiki → WikiREST → DDG
   const today = (/* @__PURE__ */ new Date()).toISOString().split("T")[0];
   const q = String(query || "").trim();
-  let newsQuery = q + " " + today;
-  if (/\b(weather|temperature|temp|baarish|mausam|aaj ka)\b/i.test(q)) {
-    newsQuery = q + " current conditions " + today;
-  } else if (/\b(news|breaking|headline|score|match|election|price|stock)\b/i.test(q)) {
-    newsQuery = q + " " + today + " latest";
-  }
+  const isNewsQuery = /\b(news|breaking|headline|score|match|election|price|stock|latest|today|aaj|abhi|current|recent|update|live)\b/i.test(q);
+  const isWeatherQuery = /\b(weather|temperature|temp|baarish|mausam|aaj ka)\b/i.test(q);
+  let searchQuery = q;
+  if (isWeatherQuery) searchQuery = q + " current conditions " + today;
+  else if (isNewsQuery) searchQuery = q + " " + today;
   const wikiQuery = q.replace(/\b(latest|today|breaking|right now)\b/ig, " ").replace(/\s+/g, " ").trim() || q;
-  const UA = { "User-Agent": "NexusAI/8.1 (+https://nexus-a1.apikeyakhilka.workers.dev; research-bot)", "Accept": "application/json, text/xml, */*" };
+  const UA = { "User-Agent": "NexusAI/8.2 (+https://nexus-a1.apikeyakhilka.workers.dev; research-bot)", "Accept": "application/json, text/xml, */*" };
 
   try {
-    const geminiResult = await webSearchGeminiFlash(newsQuery);
-    if (geminiResult && geminiResult.content && geminiResult.content.length > 50) {
-      console.log("✅ Web Search: Gemini Flash");
-      return geminiResult;
-    }
+    const geminiResult = await webSearchGeminiFlash(searchQuery);
+    if (geminiResult && geminiResult.content && geminiResult.content.length > 50) return geminiResult;
   } catch (e) { console.error("Gemini Flash failed:", e && e.message); }
 
   try {
-    const groqResult = await callGroqCompound([{ role: "user", content: newsQuery }], true);
-    if (groqResult && groqResult.content && groqResult.content.length > 50) {
-      console.log("✅ Web Search: Groq Compound");
-      return groqResult;
-    }
+    const groqResult = await callGroqCompound([{ role: "user", content: searchQuery }], true);
+    if (groqResult && groqResult.content && groqResult.content.length > 50) return groqResult;
   } catch (e) { console.error("Groq Compound failed:", e && e.message); }
 
-  try {
-    const rssResult = await webSearchRSS(newsQuery);
-    if (rssResult && rssResult.content && rssResult.content.length > 40) {
-      console.log("✅ Web Search: Google News RSS");
-      return rssResult;
-    }
-  } catch (e) { console.error("RSS failed:", e && e.message); }
+  if (!isNewsQuery) {
+    try {
+      const exaResult = await webSearchExa(searchQuery);
+      if (exaResult && exaResult.content && exaResult.content.length > 40) return exaResult;
+    } catch (e) { console.error("Exa MCP failed:", e && e.message); }
+  }
 
   try {
-    const url = "https://www.bing.com/news/search?q=" + encodeURIComponent(newsQuery) + "&format=RSS";
+    const rssResult = await webSearchRSS(searchQuery);
+    if (rssResult && rssResult.content && rssResult.content.length > 40) return rssResult;
+  } catch (e) { console.error("RSS failed:", e && e.message); }
+
+  if (isNewsQuery) {
+    try {
+      const exaResult = await webSearchExa(searchQuery);
+      if (exaResult && exaResult.content && exaResult.content.length > 40) return exaResult;
+    } catch (e) { console.error("Exa MCP failed:", e && e.message); }
+  }
+
+  try {
+    const url = "https://www.bing.com/news/search?q=" + encodeURIComponent(searchQuery) + "&format=RSS";
     const response = await fetch(url, { headers: UA });
     if (response.ok) {
       const text = await response.text();
@@ -3445,75 +3477,56 @@ __name2(multiStageReasoning, "multiStageReasoning");
 __name22(multiStageReasoning, "multiStageReasoning");
 async function callGeminiOrGroq(prompt, messages, options) {
   const config = options || {};
-  const enableWebSearch = config.webSearch !== false;
+  const enableWebSearch = config.webSearch !== false && config.useWebSearch !== false;
   try {
     const key = getNextKey("gemini");
     if (key) {
       const body = {
-        contents: [{ parts: [{ text: prompt }] }],
+        contents: toGeminiContents(messages, prompt),
         generationConfig: {
           maxOutputTokens: config.maxTokens || CONFIG.MAX_TOKENS_GEMINI,
-          temperature: config.temperature || 0.2,
+          temperature: config.temperature ?? 0.2,
           topP: 0.95,
           topK: 40
         }
       };
-      if (enableWebSearch && config.useWebSearch !== false) {
-        body.tools = [{ googleSearch: {} }, { codeExecution: {} }];
-      }
+      const sysMsg = Array.isArray(messages) ? messages.find((m) => m && m.role === "system" && m.content) : null;
+      if (sysMsg) body.systemInstruction = { parts: [{ text: String(sysMsg.content) }] };
+      if (enableWebSearch) body.tools = [{ googleSearch: {} }];
       const controller = new AbortController();
-      const timeout = setTimeout(function() {
-        controller.abort();
-      }, config.timeout || CONFIG.MODEL_TIMEOUT);
+      const timeout = setTimeout(() => controller.abort(), config.timeout || CONFIG.MODEL_TIMEOUT);
       const response = await fetch(
         "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + key,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-          signal: controller.signal
-        }
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: controller.signal }
       );
       clearTimeout(timeout);
       if (response.ok) {
         const data = await response.json();
-        const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (text && text.length > 0) {
-          return { success: true, result: text, model: "gemini" };
-        }
+        const text = extractGeminiText(data);
+        if (text && text.length > 0) return { success: true, result: text, model: "gemini", sources: extractGeminiSources(data) };
       }
-      if (response.status === 429 || response.status === 503) {
-        markKeyFailed("gemini", key, 60);
-      }
+      if (response.status === 429 || response.status === 503) markKeyFailed("gemini", key, 60);
     }
-  } catch (e) {
-    console.log("\u26A0\uFE0F Gemini failed, trying Groq...");
-  }
+  } catch (e) { console.log("Gemini failed, trying Groq..."); }
   try {
     const key = getNextKey("groq");
     if (key) {
       const body = {
         model: "openai/gpt-oss-120b",
         messages: messages || [{ role: "user", content: prompt }],
-        temperature: config.temperature || 0.7,
-        max_tokens: config.maxTokens || CONFIG.MAX_TOKENS_GROQ,
+        temperature: config.temperature ?? 0.7,
+        max_tokens: Math.min(config.maxTokens || CONFIG.MAX_TOKENS_GROQ, CONFIG.MAX_TOKENS_GROQ),
         top_p: 0.95
       };
-      if (enableWebSearch && config.useWebSearch !== false) {
-        body.tools = [{ type: "web_search" }];
+      if (enableWebSearch) {
+        body.tools = [{ type: "browser_search" }];
         body.tool_choice = "auto";
       }
       const controller = new AbortController();
-      const timeout = setTimeout(function() {
-        controller.abort();
-      }, config.timeout || CONFIG.MODEL_TIMEOUT);
+      const timeout = setTimeout(() => controller.abort(), config.timeout || CONFIG.MODEL_TIMEOUT);
       const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
-        headers: {
-          "Authorization": "Bearer " + key,
-          "Content-Type": "application/json",
-          "User-Agent": "Nexus-AI/8.0"
-        },
+        headers: { "Authorization": "Bearer " + key, "Content-Type": "application/json", "User-Agent": "Nexus-AI/8.0" },
         body: JSON.stringify(body),
         signal: controller.signal
       });
@@ -3521,17 +3534,11 @@ async function callGeminiOrGroq(prompt, messages, options) {
       if (response.ok) {
         const data = await response.json();
         const text = data.choices?.[0]?.message?.content;
-        if (text && text.length > 0) {
-          return { success: true, result: text, model: "groq" };
-        }
+        if (text && text.length > 0) return { success: true, result: text, model: "groq" };
       }
-      if (response.status === 429) {
-        markKeyFailed("groq", key, 60);
-      }
+      if (response.status === 429) markKeyFailed("groq", key, 60);
     }
-  } catch (e) {
-    console.log("\u26A0\uFE0F Groq also failed");
-  }
+  } catch (e) { console.log("Groq also failed"); }
   return { success: false, result: null, model: "none" };
 }
 __name(callGeminiOrGroq, "callGeminiOrGroq");
@@ -3560,16 +3567,15 @@ async function quantumAIOrchestrator(prompt, messages, options) {
   // Monster specialized chains (keyword + taskType aware)
   // Pro chains — AI planner sets taskType; order is deliberate
   if (taskType === "code") {
-    // User-specified: mimo → Gemini → groq → rest
-    modelChain = ["mimo", "gemini", "groq", "cerebras", "sambanova"];
+    modelChain = ["gemini", "groq", "mimo", "cerebras", "sambanova"];
   } else if (taskType === "creative") {
-    modelChain = ["gemini", "mimo", "sambanova", "groq", "cerebras"];
+    modelChain = ["gemini", "groq", "sambanova", "mimo", "cerebras"];
   } else if (priorityMode === "speed") {
-    modelChain = ["groq", "mimo", "gemini", "cerebras", "sambanova"];
+    modelChain = ["groq", "gemini", "cerebras", "mimo", "sambanova"];
   } else if (priorityMode === "quality") {
-    modelChain = ["gemini", "mimo", "groq", "cerebras", "sambanova"];
+    modelChain = ["gemini", "groq", "mimo", "cerebras", "sambanova"];
   } else {
-    modelChain = ["gemini", "mimo", "groq", "cerebras", "sambanova"];
+    modelChain = ["gemini", "groq", "mimo", "cerebras", "sambanova"];
   }
   if (preferredModel) {
     modelChain = [preferredModel, ...modelChain.filter((name) => name !== preferredModel)];
@@ -3651,82 +3657,60 @@ __name(withRetry, "withRetry");
 __name2(withRetry, "withRetry");
 async function callSpecificModel(modelName, prompt, messages, enableWebSearch) {
   const baseMsgs = Array.isArray(messages) ? messages : [];
+  const hasSystem = baseMsgs.some((m) => m && m.role === "system");
   const withSystem = (msgs) => {
-    if (!prompt || typeof prompt !== "string" || prompt.length < 40) return msgs;
-    if (msgs.some((m) => m && m.role === "system")) return msgs;
+    if (hasSystem) return msgs;
+    const onlyUserText = msgs.length === 1 && msgs[0]?.role === "user" && typeof msgs[0]?.content === "string" && msgs[0].content === prompt;
+    if (onlyUserText || !prompt || typeof prompt !== "string" || prompt.length < 40) return msgs;
     return [{ role: "system", content: prompt }, ...msgs.filter((m) => m && m.role !== "system")];
   };
   switch (modelName) {
-    case "gemini":
-      return await callGemini(prompt, enableWebSearch);
-    case "groq":
-      return await callGroq(withSystem(baseMsgs), enableWebSearch);
-    case "mimo":
-      return await callOpenDeep(withSystem(baseMsgs));
-    case "cerebras":
-      return await callCerebras(withSystem(baseMsgs));
-    case "sambanova":
-      return await callSambaNova(withSystem(baseMsgs));
-    default:
-      return null;
+    case "gemini": return await callGemini(prompt, enableWebSearch, baseMsgs);
+    case "groq": return await callGroq(withSystem(baseMsgs), enableWebSearch);
+    case "mimo": return await callOpenDeep(withSystem(baseMsgs));
+    case "cerebras": return await callCerebras(withSystem(baseMsgs));
+    case "sambanova": return await callSambaNova(withSystem(baseMsgs));
+    default: return null;
   }
 }
 __name(callSpecificModel, "callSpecificModel");
 __name2(callSpecificModel, "callSpecificModel");
 __name22(callSpecificModel, "callSpecificModel");
-async function callGemini(prompt, enableWebSearch) {
+async function callGemini(prompt, enableWebSearch, messages) {
   const maxAttempts = 3;
+  const sysMsg = Array.isArray(messages) ? messages.find((m) => m && m.role === "system" && m.content) : null;
+  const contents = toGeminiContents(messages, prompt);
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const key = getNextKey("gemini");
-    if (!key)
-      return null;
+    if (!key) return null;
     try {
       const body = {
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: {
-          maxOutputTokens: CONFIG.MAX_TOKENS_GEMINI,
-          temperature: 0.3,
-          topP: 0.95,
-          topK: 40
-        }
+        contents,
+        generationConfig: { maxOutputTokens: CONFIG.MAX_TOKENS_GEMINI, temperature: 0.3, topP: 0.95, topK: 40 }
       };
-      if (enableWebSearch) {
-        body.tools = [{ googleSearch: {} }, { codeExecution: {} }];
-      }
+      if (sysMsg) body.systemInstruction = { parts: [{ text: String(sysMsg.content) }] };
+      if (enableWebSearch) body.tools = [{ googleSearch: {} }];
       const controller = new AbortController();
-      const timeout = setTimeout(function() {
-        controller.abort();
-      }, CONFIG.MODEL_TIMEOUT);
+      const timeout = setTimeout(() => controller.abort(), CONFIG.MODEL_TIMEOUT);
       const response = await fetch(
         "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + key,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-          signal: controller.signal
-        }
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: controller.signal }
       );
       clearTimeout(timeout);
       if (response.ok) {
         const data = await response.json();
-        const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (text)
-          return text;
+        const text = extractGeminiText(data);
+        if (text) {
+          const sources = extractGeminiSources(data);
+          return sources.length ? { content: text, sources } : text;
+        }
       }
       if (response.status === 429 || response.status === 503) {
         markKeyFailed("gemini", key, 60);
-        if (attempt < maxAttempts - 1) {
-          await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
-          continue;
-        }
-      } else {
-        break;
-      }
+        if (attempt < maxAttempts - 1) { await new Promise((r) => setTimeout(r, 300 * (attempt + 1))); continue; }
+      } else { break; }
     } catch (e) {
-      if (attempt < maxAttempts - 1) {
-        await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
-        continue;
-      }
+      if (attempt < maxAttempts - 1) { await new Promise((r) => setTimeout(r, 300 * (attempt + 1))); continue; }
     }
   }
   return null;
@@ -3744,22 +3728,16 @@ async function callGroqRaw(messages, enableWebSearch) {
     try {
       const body = {
         model: "openai/gpt-oss-120b",
-        messages: messages.slice(-10),
-        // Sirf last 15 messages
-        temperature: 0.7,
-        max_tokens: 5555,
-        // max_completion_tokens
-        top_p: 1,
-        reasoning_effort: "high",
-        // 🔥 FIXED: medium rakho
+        messages: messages.slice(-16),
+        temperature: 0.4,
+        max_tokens: CONFIG.MAX_TOKENS_GROQ,
+        top_p: 0.95,
+        reasoning_effort: "medium",
         stream: false
-        // Worker already handles streaming separately
       };
       if (forceTools) {
         body.tools = [{ type: "browser_search" }];
         body.tool_choice = "auto";
-      } else {
-        body.tool_choice = "none";
       }
       const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
@@ -3772,12 +3750,7 @@ async function callGroqRaw(messages, enableWebSearch) {
       });
       if (!response.ok) {
         const err = await response.text();
-        console.error(`\u274C Groq Error (${response.status}):`, err);
-        if (response.status === 400 && /tool_use_failed|Tool choice is none|called a tool/i.test(err) && !forceTools) {
-          console.log("Groq: retrying with browser_search enabled after tool_use_failed");
-          forceTools = true;
-          continue;
-        }
+        console.error(`Groq Error (${response.status}):`, err);
         if (response.status === 429) {
           markKeyFailed("groq", key, 60);
           if (attempt < maxAttempts - 1) {
@@ -3829,50 +3802,45 @@ __name(callGroq, "callGroq");
 __name2(callGroq, "callGroq");
 __name22(callGroq, "callGroq");
 async function callOpenDeep(messages) {
-  const key = getNextKey("openrouter");
-  if (!key) {
-    console.log("mimo/OpenRouter: no key");
-    return null;
-  }
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(function() {
-      controller.abort();
-    }, CONFIG.MODEL_TIMEOUT);
-    const hasSystem = Array.isArray(messages) && messages.some((m) => m && m.role === "system");
-    const finalMessages = hasSystem ? messages : [
-      { role: "system", content: getMasterPrompt() + "\n\nWhen the user asks for code: respond with correct, complete, well-structured code first; then a brief explanation. Prefer clarity and correctness over fluff." },
-      ...(messages || [])
-    ];
-    const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Authorization": "Bearer " + key,
-        "Content-Type": "application/json",
-        "HTTP-Referer": CONFIG.WORKER_URL,
-        "X-Title": CONFIG.APP_NAME,
-        "User-Agent": "Nexus-AI/8.0"
-      },
-      body: JSON.stringify({
-        model: "nvidia/nemotron-3.5-super-vl:free",
-        messages: finalMessages,
-        temperature: 0.25,
-        max_tokens: CONFIG.MAX_TOKENS_MIMO
-      }),
-      signal: controller.signal
-    });
-    clearTimeout(timeout);
-    if (response.ok) {
-      const data = await response.json();
-      const text = data.choices?.[0]?.message?.content;
-      if (text) return text;
-      console.log("mimo/OpenRouter: empty content");
-    } else {
-      console.log("mimo/OpenRouter failed:", response.status);
-      if (response.status === 429) markKeyFailed("openrouter", key, 60);
-    }
-  } catch (e) {
-    console.log("mimo/OpenRouter error:", e && e.message);
+  const maxAttempts = 2;
+  const hasSystem = Array.isArray(messages) && messages.some((m) => m && m.role === "system");
+  const finalMessages = hasSystem ? messages : [
+    { role: "system", content: getMasterPrompt() + "\n\nWhen the user asks for code: respond with correct, complete, well-structured code first; then a brief explanation." },
+    ...(messages || [])
+  ];
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const key = getNextKey("openrouter");
+    if (!key) return null;
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), CONFIG.MODEL_TIMEOUT);
+      const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Authorization": "Bearer " + key,
+          "Content-Type": "application/json",
+          "HTTP-Referer": CONFIG.WORKER_URL,
+          "X-Title": CONFIG.APP_NAME,
+          "User-Agent": "Nexus-AI/8.0"
+        },
+        body: JSON.stringify({
+          model: "nvidia/nemotron-3.5-super-vl:free",
+          messages: finalMessages,
+          temperature: 0.25,
+          max_tokens: CONFIG.MAX_TOKENS_MIMO
+        }),
+        signal: controller.signal
+      });
+      clearTimeout(timeout);
+      if (response.ok) {
+        const data = await response.json();
+        const text = data.choices?.[0]?.message?.content;
+        if (text) return text;
+      } else if (response.status === 429) {
+        markKeyFailed("openrouter", key, 60);
+        continue;
+      } else { return null; }
+    } catch (e) { console.log("mimo/OpenRouter error:", e && e.message); }
   }
   return null;
 }
@@ -3954,8 +3922,11 @@ async function callSambaNova(messages) {
     }
     if (response.status === 429) {
       markKeyFailed("sambanova", key, 60);
+    } else if (!response.ok) {
+      console.error("SambaNova failed:", response.status);
     }
   } catch (e) {
+    console.error("SambaNova error:", e && e.message);
   }
   return null;
 }
@@ -5574,7 +5545,7 @@ function extractArtifact(responseText) {
       largestBlock = { language: lang, content: code, fullMatch: match[0] };
     }
   }
-  if (largestBlock && largestBlock.content.trim().length >= 80) {
+  if (largestBlock && (largestBlock.content.trim().length >= 600 || largestBlock.content.trim().split("\n").length >= 20)) {
     const lang = (largestBlock.language || "text").toLowerCase();
     const body = largestBlock.content.trim();
     let title = "Code";
@@ -5727,7 +5698,7 @@ async function quantumResponse(env2, query, context, userInfo, options) {
     multiStageReasoning(query, context, {
       stages: ["plan", "search", "reason"]
     }),
-    generateDeepThinking(query, context)
+    config.showThinking ? generateDeepThinking(query, context) : Promise.resolve(null)
   ]);
   let enrichedContext = context || "";
   let webSources = [];
@@ -5743,7 +5714,7 @@ async function quantumResponse(env2, query, context, userInfo, options) {
   // PHASE4_MEMORY_SHIP — inject explicit facts into model context (quantum path)
   let memoryFactsUsed = 0;
   try {
-    if (userId && userId !== "anonymous" && typeof MemorySystem === "function") {
+    if (!config.memoryAlreadyInjected && userId && userId !== "anonymous" && typeof MemorySystem === "function") {
       const memQ = new MemorySystem(env2, userId, null);
       const factsQ = await memQ.listExplicitMemories();
       if (Array.isArray(factsQ) && factsQ.length) {
@@ -5874,36 +5845,34 @@ async function quantumResponse(env2, query, context, userInfo, options) {
     console.error("PHASE3 deep research", de && de.message);
   }
 
-  let finalPrompt;
+  const liveDate = getCurrentDate().full;
+  let systemPrompt;
+  let userTurnContent;
   if (isAgentChat && agentPrompt) {
-    finalPrompt = agentPrompt + "\n\n**Context:** " + enrichedContext + "\n\n**Query:** " + query + "\n\n**Respond in " + (INDIAN_LANGUAGES[responseLanguage]?.name || responseLanguage) + ".** No NEXUS intro.";
+    systemPrompt = agentPrompt + "\n\nRespond in " + (INDIAN_LANGUAGES[responseLanguage]?.name || responseLanguage) + ". Use clean GitHub Flavored Markdown. No NEXUS intro.";
+    userTurnContent = (enrichedContext ? enrichedContext + "\n\n" : "") + "**Query:** " + query;
   } else {
-    finalPrompt = getMasterPrompt() + "\n\n**Language: " + (INDIAN_LANGUAGES[responseLanguage]?.name || responseLanguage) + "**\n**Today: " + TODAY + "**\n**Complexity: " + (reasoning.plan?.complexity || "medium") + "**\n**Approach: " + (reasoning.plan?.approach || "direct") + "**\n\n" + enrichedContext + "\n\n**Query:** " + query;
-    // PHASE3_DEEP_RESEARCH report format
+    systemPrompt = getMasterPrompt() + "\n\n**Response Language:** " + (INDIAN_LANGUAGES[responseLanguage]?.name || responseLanguage) + "\n**Today:** " + liveDate + "\n**Complexity:** " + (reasoning.plan?.complexity || "medium") + "\n**Approach:** " + (reasoning.plan?.approach || "direct");
     if (typeof deepResearchMode !== "undefined" && deepResearchMode) {
-      finalPrompt += "\n\n**DEEP RESEARCH OUTPUT FORMAT (required):**\n" +
-        "1. Start with a 3–6 sentence executive summary.\n" +
-        "2. Then ## sections with clear headings and bullet findings.\n" +
-        "3. Cite sources inline as [1], [2] matching the source list when you use them.\n" +
-        "4. End with ## Sources listing the numbered titles/URLs you relied on.\n" +
-        "5. Be specific; prefer numbers and dates from LIVE SEARCH blocks. Do not invent statistics.\n" +
-        "6. If evidence is thin, say so explicitly.";
+      systemPrompt += "\n\n**DEEP RESEARCH OUTPUT FORMAT (required):**\n1. Start with a crisp 3–5 sentence executive summary.\n2. Organize findings under clear `##` sections with concise `-` bullets and Markdown comparison tables where helpful.\n3. Cite sources inline as `[1]`, `[2]` matching the source list.\n4. End with `## Sources` listing numbered clickable links `[Title](url)` you relied on.\n5. Prefer exact numbers and dates from LIVE SEARCH blocks; never invent statistics.\n6. Explicitly state any gaps or uncertainty.";
     }
     if (!isPremium && /(premium|upgrade|plan|price|subscription)/i.test(query)) {
-      finalPrompt += "\n\n**Premium Plans:** Monthly: \u20B9299 | Yearly: \u20B91,499 | Pro: \u20B92,999/year. UPI: " + CONFIG.UPI_ID;
+      systemPrompt += "\n\n**Premium Plans:** Monthly: ₹299 | Yearly: ₹1,499 | Pro: ₹2,999/year. UPI: " + CONFIG.UPI_ID;
     }
+    userTurnContent = (enrichedContext ? enrichedContext + "\n\n" : "") + "**Query:** " + query;
   }
-  const messages = [{ role: "user", content: finalPrompt }];
+  const finalPrompt = systemPrompt + "\n\n" + userTurnContent;
+  const messages = [
+    { role: "system", content: systemPrompt },
+    { role: "user", content: userTurnContent }
+  ];
   if (config.responseFormat === "json") {
-    const schemaHint = config.jsonSchema ? `
-
-**Respond with ONLY valid JSON matching this schema (no markdown fences, no commentary):**
-${JSON.stringify(config.jsonSchema)}` : `
-
-**Respond with ONLY valid JSON (no markdown fences, no commentary).**`;
-    messages[0].content += schemaHint;
+    const schemaHint = config.jsonSchema
+      ? "\n\n**Respond with ONLY valid JSON matching this schema (no markdown fences, no commentary):**\n" + JSON.stringify(config.jsonSchema)
+      : "\n\n**Respond with ONLY valid JSON (no markdown fences, no commentary).**";
+    messages[1].content += schemaHint;
   }
-  let thinking = deepThinkingText || (reasoning.thinking && reasoning.thinking.length ? reasoning.thinking : null);
+  let thinking = deepThinkingText || (reasoning.plan?.plan ? String(reasoning.plan.plan) : null);
   let aiResult;
   if (config.showThinking) {
     const groqRawResult = await callGroqRaw(messages, reasoning.plan?.needsSearch || false);
@@ -5967,9 +5936,7 @@ ${response}` }], false);
   const latency = Date.now() - startTime;
   trackEvent(env2, "chat_response", { userId, model: aiResult.model, latency, status: "ok" });
   const artifact = extractArtifact(response);
-  if (artifact && artifact.type === "code" && artifact.fullMatch) {
-    response = response.replace(artifact.fullMatch, `\u{1F4C4} **${artifact.title}** \u2014 shown in the artifact panel`);
-  }
+  // Keep code blocks intact inside the markdown response for all clients.
   let relatedQuestions = [];
   const trimmedQuery = String(query || "").trim();
   const isSmallTalk = typeof isTrivialChatMessage === "function" ? isTrivialChatMessage(trimmedQuery) : /^(hi|hello|hey|thanks|thank you|ok|okay|bye|ping|test)[.!?\s]*$/i.test(trimmedQuery);
@@ -6200,49 +6167,39 @@ __name(intelligentChunk, "intelligentChunk");
 __name2(intelligentChunk, "intelligentChunk");
 __name22(intelligentChunk, "intelligentChunk");
 async function quantumStreaming(gen, stream, mode, metadata, onComplete) {
-  const config = STREAMING_MODES[mode] || STREAMING_MODES.typing;
+  const config = STREAMING_MODES[mode] || STREAMING_MODES.quantum;
   let fullResponse = "";
-  stream.thinking("Starting " + config.name + " streaming mode...");
+  let totalChunks = 0;
+  let providerSeen = null;
+  stream.thinking("Preparing your response...");
   try {
     for await (const chunk of gen) {
+      if (chunk && chunk.provider && chunk.provider !== providerSeen) {
+        providerSeen = chunk.provider;
+        stream.send({ type: "provider", provider: chunk.provider });
+      }
       if (chunk && chunk.text) {
-        fullResponse = fullResponse + chunk.text;
-        if (chunk.provider) {
-          stream.send({
-            type: "provider",
-            provider: chunk.provider
-          });
-        }
+        fullResponse += chunk.text;
+        totalChunks += 1;
+        stream.chunk(chunk.text);
       }
     }
     if (!fullResponse) {
       stream.error("No response generated");
       return "";
     }
-    const chunks = intelligentChunk(fullResponse, config.chunkMode);
-    for (const chunk of chunks) {
-      stream.chunk(chunk);
-      if (config.delay > 0) {
-        await new Promise(function(resolve) {
-          setTimeout(resolve, config.delay);
-        });
-      }
-    }
     let completionMetadata = {};
     if (typeof onComplete === "function") {
       try { completionMetadata = await onComplete(fullResponse) || {}; } catch (_) {}
     }
-    // PHASE9_STREAM_PARITY — artifact + search flags on stream done (match non-stream)
     const sourceList = normalizeWebSources(metadata && metadata.sources);
     let streamArtifact = null;
-    try {
-      if (typeof extractArtifact === "function") streamArtifact = extractArtifact(fullResponse);
-    } catch (_) {}
+    try { streamArtifact = extractArtifact(fullResponse); } catch (_) {}
     const thinkingSteps = (metadata && metadata.thinking_steps) || (completionMetadata && completionMetadata.thinking_steps) || [];
     const searchPerformed = !!(metadata && (metadata.searchPerformed || (metadata.sources && metadata.sources.length)));
     stream.done(fullResponse, {
       mode: config.name,
-      totalChunks: chunks.length,
+      totalChunks,
       schemaVersion: 2,
       ...(metadata || {}),
       ...completionMetadata,
@@ -6250,9 +6207,7 @@ async function quantumStreaming(gen, stream, mode, metadata, onComplete) {
       thinking_steps: thinkingSteps,
       searchPerformed,
       sources: sourceList,
-      presentation: typeof buildPresentationHint === "function"
-        ? buildPresentationHint(fullResponse, sourceList, streamArtifact, completionMetadata.relatedQuestions || [])
-        : { version: 1, kind: "prose" }
+      presentation: buildPresentationHint(fullResponse, sourceList, streamArtifact, completionMetadata.relatedQuestions || [])
     });
     return fullResponse;
   } catch (e) {
@@ -6263,69 +6218,44 @@ async function quantumStreaming(gen, stream, mode, metadata, onComplete) {
 __name(quantumStreaming, "quantumStreaming");
 __name2(quantumStreaming, "quantumStreaming");
 __name22(quantumStreaming, "quantumStreaming");
-async function* quantumStreamGenerator(messages, prompt) {
+async function* quantumStreamGenerator(messages, prompt, options = {}) {
+  const enableWebSearch = !!options.enableWebSearch;
   const streamers = [
-    { name: "gemini", gen: function() {
-      return quantumGeminiStream(prompt);
-    } },
-    { name: "groq", gen: function() {
-      return quantumGroqStream(messages);
-    } },
-    { name: "mimo", gen: function() {
-      return quantumMimoStream(messages);
-    } },
-    { name: "cerebras", gen: function() {
-      return quantumCerebrasStream(messages);
-    } },
-    { name: "sambanova", gen: function() {
-      return quantumSambaNovaStream(messages);
-    } }
+    { name: "gemini", gen: () => quantumGeminiStream(prompt, messages, enableWebSearch) },
+    { name: "groq", gen: () => quantumGroqStream(messages, enableWebSearch) },
+    { name: "mimo", gen: () => quantumMimoStream(messages) },
+    { name: "cerebras", gen: () => quantumCerebrasStream(messages) },
+    { name: "sambanova", gen: () => quantumSambaNovaStream(messages) }
   ];
   for (const s of streamers) {
     try {
       let hasContent = false;
       for await (const chunk of s.gen()) {
-        if (chunk) {
-          hasContent = true;
-          yield { text: chunk, provider: s.name };
-        }
+        if (chunk) { hasContent = true; yield { text: chunk, provider: s.name }; }
       }
-      if (hasContent)
-        return;
-    } catch (e) {
-    }
+      if (hasContent) return;
+    } catch (e) { console.error("stream provider failed:", s.name, e && e.message); }
   }
-  yield {
-    text: "I could not reach any language model just now. Please retry in a moment.",
-    provider: "fallback"
-  };
+  yield { text: "I could not reach any language model just now. Please retry in a moment.", provider: "fallback" };
 }
 __name(quantumStreamGenerator, "quantumStreamGenerator");
 __name2(quantumStreamGenerator, "quantumStreamGenerator");
 __name22(quantumStreamGenerator, "quantumStreamGenerator");
-async function* quantumGeminiStream(prompt) {
+async function* quantumGeminiStream(prompt, messages, enableWebSearch = false) {
   const key = getNextKey("gemini");
-  if (!key)
-    return;
+  if (!key) return;
   try {
+    const sysMsg = Array.isArray(messages) ? messages.find((m) => m && m.role === "system" && m.content) : null;
+    const body = { contents: toGeminiContents(messages, prompt), generationConfig: { maxOutputTokens: CONFIG.MAX_TOKENS_GEMINI, temperature: 0.4 } };
+    if (sysMsg) body.systemInstruction = { parts: [{ text: String(sysMsg.content) }] };
+    if (enableWebSearch) body.tools = [{ googleSearch: {} }];
     const response = await fetch(
       "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse&key=" + key,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: {
-            maxOutputTokens: CONFIG.MAX_TOKENS_GEMINI,
-            temperature: 0.7
-          },
-          tools: [{ googleSearch: {} }]
-        })
-      }
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
     );
     if (!response.ok) {
-      if (response.status === 429)
-        markKeyFailed("gemini", key, 60);
+      if (response.status === 429 || response.status === 503) markKeyFailed("gemini", key, 60);
+      console.error("quantumGeminiStream HTTP", response.status);
       return;
     }
     const reader = response.body.getReader();
@@ -6333,53 +6263,48 @@ async function* quantumGeminiStream(prompt) {
     let buffer = "";
     while (true) {
       const { done, value } = await reader.read();
-      if (done)
-        break;
-      buffer = buffer + decoder.decode(value, { stream: true });
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split("\n");
       buffer = lines.pop() || "";
       for (const line of lines) {
         if (line.startsWith("data: ") && !line.includes("[DONE]")) {
           try {
-            const data = JSON.parse(line.substring(6));
-            const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-            if (text)
-              yield text;
-          } catch (e) {
-          }
+            const text = extractGeminiText(JSON.parse(line.substring(6)));
+            if (text) yield text;
+          } catch (e) {}
         }
       }
     }
-  } catch (e) {
-  }
+  } catch (e) { console.error("quantumGeminiStream error:", e && e.message); }
 }
 __name(quantumGeminiStream, "quantumGeminiStream");
 __name2(quantumGeminiStream, "quantumGeminiStream");
 __name22(quantumGeminiStream, "quantumGeminiStream");
-async function* quantumGroqStream(messages) {
+async function* quantumGroqStream(messages, enableWebSearch = false) {
   const key = getNextKey("groq");
-  if (!key)
-    return;
+  if (!key) return;
   try {
+    const reqBody = {
+      model: "openai/gpt-oss-120b",
+      messages,
+      temperature: 0.4,
+      max_tokens: CONFIG.MAX_TOKENS_GROQ,
+      reasoning_effort: "medium",
+      stream: true
+    };
+    if (enableWebSearch) {
+      reqBody.tools = [{ type: "browser_search" }];
+      reqBody.tool_choice = "auto";
+    }
     const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
       method: "POST",
-      headers: {
-        "Authorization": "Bearer " + key,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        model: "openai/gpt-oss-120b",
-        messages,
-        temperature: 0.7,
-        max_tokens: CONFIG.MAX_TOKENS_GROQ,
-        tools: [{ type: "web_search" }],
-        tool_choice: "auto",
-        stream: true
-      })
+      headers: { "Authorization": "Bearer " + key, "Content-Type": "application/json" },
+      body: JSON.stringify(reqBody)
     });
     if (!response.ok) {
-      if (response.status === 429)
-        markKeyFailed("groq", key, 60);
+      if (response.status === 429) markKeyFailed("groq", key, 60);
+      console.error("quantumGroqStream HTTP", response.status);
       return;
     }
     const reader = response.body.getReader();
@@ -6473,7 +6398,7 @@ async function* quantumCerebrasStream(messages) {
         "Content-Type": "application/json"
       },
       body: JSON.stringify({
-        model: "gpt-oss120",
+        model: "gpt-oss-120b",
         messages,
         temperature: 0.3,
         max_completion_tokens: CONFIG.MAX_TOKENS_CEREBRAS,
@@ -6531,7 +6456,8 @@ async function* quantumSambaNovaStream(messages) {
         model: "gemma-4-31b-it",
         messages,
         temperature: 0.3,
-        max_tokens: CONFIG.MAX_TOKENS_SAMBANOVA
+        max_tokens: CONFIG.MAX_TOKENS_SAMBANOVA,
+        stream: true
       })
     });
     if (!response.ok)
@@ -6572,7 +6498,7 @@ async function* quantumThinkingStream(query, context) {
 __name(quantumThinkingStream, "quantumThinkingStream");
 __name2(quantumThinkingStream, "quantumThinkingStream");
 __name22(quantumThinkingStream, "quantumThinkingStream");
-async function ultimateChatHandler(env2, message, context, userId, sessionId, ip, mode) {
+async function ultimateChatHandler(env2, message, context, userId, sessionId, ip, mode, options = {}) {
   const ultra = new UltraStream({ requestId: typeof newRequestId === "function" ? newRequestId() : null });
   const stream = ultra.create();
   const processPromise = async function() {
@@ -6628,15 +6554,13 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
               ultra.chunk(p);
               fullResponse += p;
             }
-            if (userId !== "anonymous") {
-              await addMessage(env2, ip, userId, sessionId, message, natural);
-            }
+            if (userId !== "anonymous") await addMessage(env2, ip, userId, sessionId, message, natural, false);
             ultra.done(natural, {
               intent: "execute_plugin",
               thinking_steps: steps,
               plugin: { app: forced.app, tool: pluginAction, result: pluginResult },
               model: "plugin+llm",
-              presentation: { version: 1, kind: "prose", features: { hasCode: false, hasTable: false, hasLinks: false, hasNumberedSteps: false, hasCitations: false, hasSources: false, hasArtifact: false, hasRelatedQuestions: false } }
+              presentation: buildPresentationHint(natural, [], null, [])
             });
             return;
           }
@@ -6730,7 +6654,7 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
             return;
           }
           // PHASE1_STREAM_OAUTH_PARITY — hard force whoami (same as non-stream DAY46)
-          if (!streamForcedConnector && /\b(cloudflare|github|vercel|netlify|supabase|linear|notion)\b/i.test(String(message||"")) && /\b(whoami|identity|profile|connected)\b/i.test(String(message||""))) {
+          if (!streamForcedConnector && /\b(cloudflare|github|vercel|netlify|supabase|linear|notion)\b/i.test(String(message||"")) && /\b(whoami|my identity|connected identity|my account|mera account|is \w+ connected|am i connected|check connection)\b/i.test(String(message||""))) {
             const m = String(message || "").toLowerCase();
             let id = "cloudflare";
             if (m.includes("github")) id = "github";
@@ -6815,10 +6739,7 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
               ultra.chunk(p);
               fullResponse += p;
             }
-            if (userId !== "anonymous") {
-              await addMessage(env2, ip, userId, sessionId, message, natural);
-            }
-            // PHASE_B_DAY43 - stream sources from MCP result
+            if (userId !== "anonymous") await addMessage(env2, ip, userId, sessionId, message, natural, false);
             const streamMcpSources = (typeof extractMcpSourcesFromResult === "function")
               ? extractMcpSourcesFromResult(mcpResult, 8)
               : [];
@@ -6828,7 +6749,7 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
               mcp: { connector: forcedMcp.connector, tool: forcedMcp.name, result: mcpResult },
               model: "mcp+llm",
               sources: streamMcpSources,
-              presentation: { version: 1, kind: "prose", features: { hasCode: /```/.test(String(natural||"")), hasTable: false, hasLinks: streamMcpSources.length > 0, hasNumberedSteps: false, hasCitations: streamMcpSources.length > 0, hasSources: streamMcpSources.length > 0, hasArtifact: false, hasRelatedQuestions: false } }
+              presentation: buildPresentationHint(natural, streamMcpSources, null, [])
             });
             return;
           }
@@ -6857,7 +6778,7 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
       let streamThinkingSteps = [{ title: "Plan", detail: String((decision && decision.intent) || "chat"), status: "done" }];
       // PHASE9_STREAM_PARITY — memory inject (match non-stream)
       try {
-        if (userId && userId !== "anonymous" && typeof MemorySystem === "function") {
+        if (!options.memoryAlreadyInjected && userId && userId !== "anonymous" && typeof MemorySystem === "function") {
           const memS = new MemorySystem(env2, userId, null);
           const factsTxt = await memS.getExplicitMemoriesText();
           if (factsTxt && factsTxt.length > 5) {
@@ -6899,9 +6820,15 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
         }
       }
       const detectedLanguage = detectLanguage(message);
-      const finalPrompt = getMasterPrompt() + "\n\n**Language: " + (INDIAN_LANGUAGES[detectedLanguage]?.name || "English") + "**\n**Today: " + TODAY + "**\n\n" + enrichedContext;
-      const messages = [{ role: "user", content: finalPrompt }];
-      const gen = quantumStreamGenerator(messages, finalPrompt);
+      const liveDate = getCurrentDate().full;
+      let streamSystem = getMasterPrompt() + "\n\n**Response Language:** " + (INDIAN_LANGUAGES[detectedLanguage]?.name || "English") + "\n**Today:** " + liveDate;
+      if (options.deepResearch) {
+        streamSystem += "\n\n**DEEP RESEARCH OUTPUT FORMAT (required):** Start with a 3–5 sentence executive summary, then clear `##` sections with `-` bullets and tables, inline `[1]`/`[2]` citations, and end with `## Sources` listing clickable `[Title](url)` links.";
+      }
+      const streamUser = (enrichedContext ? enrichedContext + "\n\n" : "") + "**Query:** " + message;
+      const finalPrompt = streamSystem + "\n\n" + streamUser;
+      const messages = [{ role: "system", content: streamSystem }, { role: "user", content: streamUser }];
+      const gen = quantumStreamGenerator(messages, finalPrompt, { enableWebSearch: streamNeedSearch && streamSources.length === 0 });
       fullResponse = await quantumStreaming(gen, ultra, mode, { intent: decision.intent, sources: streamSources, searchPerformed: streamSources.length > 0, thinking_steps: typeof streamThinkingSteps !== "undefined" ? streamThinkingSteps : [] }, async (answerText) => {
         const trimmedMessage = String(message || "").trim();
         const isSmallTalk = /^(?:hi|hello|hey|thanks|thank you|ok|okay|bye)[.!?\s]*$/i.test(trimmedMessage);
@@ -6911,13 +6838,12 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
         return { relatedQuestions };
       });
       if (fullResponse && userId !== "anonymous") {
-        await addMessage(env2, ip, userId, sessionId, message, fullResponse);
+        await addMessage(env2, ip, userId, sessionId, message, fullResponse, false);
         await saveToVectorDB(env2, userId, message, {
           response: fullResponse.substring(0, 500),
           type: "chat",
           intent: decision.intent
         });
-        await updateDailyStat(env2, "messages");
       }
     } catch (e) {
       ultra.error(e.message);
@@ -8391,7 +8317,7 @@ async function resolveToolIntent(userMessage, context, hasLastImage, lastImageDe
   const cerebrasResult = await resolveViaOpenAICompatible("cerebras", "https://api.cerebras.ai/v1/chat/completions", "gpt-oss-120b", userMessage, context, hasLastImage, lastImageDesc, allOpenAI);
   if (cerebrasResult)
     return cerebrasResult;
-  const openDeepResult = await resolveViaOpenAICompatible("openrouter", "https://openrouter.ai/api/v1/chat/completions", "nvidia/nemotron-3.5-super-vl:freeh", userMessage, context, hasLastImage, lastImageDesc, allOpenAI);
+  const openDeepResult = await resolveViaOpenAICompatible("openrouter", "https://openrouter.ai/api/v1/chat/completions", "nvidia/nemotron-3.5-super-vl:free", userMessage, context, hasLastImage, lastImageDesc, allOpenAI);
   if (openDeepResult)
     return openDeepResult;
   return { action: "general_chat", args: {}, reasoning: "All tool resolvers unavailable", confidence: 0.3, resolvedBy: "none" };
@@ -9405,15 +9331,13 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   if (body.videoUrl) {
     const summaryRaw = await quantumYoutubeSummary(body.videoUrl);
     const summary = summaryRaw && typeof summaryRaw === "object" ? summaryRaw.text : summaryRaw;
-    await addMessage(env2, ip, auth.userId, sessionId, "YouTube: " + body.videoUrl, summary);
-    await updateDailyStat(env2, "messages");
+    await addMessage(env2, ip, auth.userId, sessionId, "YouTube: " + body.videoUrl, summary, false);
     return new Response(JSON.stringify({ response: summary }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   }
   if (body.shoppingProduct) {
     const result = await quantumShopping(body.shoppingProduct, body.shoppingBudget);
     const response2 = result.analysis + "\n\n\u{1F517} [View on Amazon](" + result.searchLink + ")";
-    await addMessage(env2, ip, auth.userId, sessionId, "Shopping: " + body.shoppingProduct, response2);
-    await updateDailyStat(env2, "messages");
+    await addMessage(env2, ip, auth.userId, sessionId, "Shopping: " + body.shoppingProduct, response2, false);
     return new Response(JSON.stringify({ response: response2, shoppingLink: result.searchLink }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   }
   if (image && body.transformInstruction) {
@@ -9456,7 +9380,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     } catch (streamCtxErr) {
       console.error("stream context enrich", streamCtxErr && streamCtxErr.message);
     }
-    const { stream, processPromise } = await ultimateChatHandler(env2, message, context, auth.userId, sessionId, ip, streamMode);
+    const { stream, processPromise } = await ultimateChatHandler(env2, message, context, auth.userId, sessionId, ip, streamMode, { memoryAlreadyInjected: true, deepResearch: body.deepResearch === true || body.mode === "deep_research" });
     ctx.waitUntil(processPromise);
     return new Response(stream, { headers: { ...CORS_HEADERS, "Content-Type": "text/event-stream", "Cache-Control": "no-cache", "Connection": "keep-alive", "X-Stream-Mode": streamMode, "X-Schema-Version": "2", ...rateLimitHeaders(typeof globalThis !== "undefined" ? globalThis.__nexusLastRateLimit : null) } });
   }
@@ -9583,7 +9507,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     }
   }
   // PHASE_B_DAY46 — hard force: "cloudflare whoami" style must never stay on web_search
-  if (!isMemoryUtterance && (thinking.action === "general_chat" || thinking.action === "web_search") && /\b(cloudflare|github|vercel|netlify|supabase|linear|notion)\b/i.test(String(message||"")) && /\b(whoami|identity|profile|connected)\b/i.test(String(message||""))) {
+  if (!isMemoryUtterance && (thinking.action === "general_chat" || thinking.action === "web_search") && /\b(cloudflare|github|vercel|netlify|supabase|linear|notion)\b/i.test(String(message||"")) && /\b(whoami|my identity|connected identity|my account|mera account|is \w+ connected|am i connected|check connection)\b/i.test(String(message||""))) {
     const m = String(message || "").toLowerCase();
     let id = "cloudflare";
     if (m.includes("github")) id = "github";
@@ -9627,13 +9551,14 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   // If user asks about an app but not connected, nudge reauth instead of fake "I cannot access"
   if (thinking.action === "general_chat" && typeof reauthPayload === "function") {
     const lower = String(message || "").toLowerCase();
+    const hasPersonalAccountIntent = /\b(my|mera|meri|mere|connect|login|authorize|account|profile|repos|repositories|servers|guilds|channels|issues|tasks|playlists?|top tracks|now playing|designs|files|folder|meetings|inbox|dm|post to|send to|list my|show my|fetch my|get my)\b/i.test(lower);
     const appHints = ["discord", "spotify", "slack", "notion", "github", "twitter", "figma", "canva", "dropbox", "asana", "linear", "twitch", "linkedin"];
-    const asked = appHints.find(a => lower.includes(a));
+    const asked = hasPersonalAccountIntent ? appHints.find((a) => new RegExp("\\b" + a + "\\b", "i").test(lower)) : null;
     const hasApp = (thinking.connected_tools || []).some(t => t.app === asked);
     if (asked && !hasApp) {
       const re = reauthPayload(asked, auth.userId);
       const msg = `Is app ke liye pehle connect karo: ${re.reauth_url}\n\nAuthorize ke baad same sawaal dubara poochho — main live data nikaalunga.`;
-      await addMessage(env2, ip, auth.userId, sessionId, message, msg, true);
+      await addMessage(env2, ip, auth.userId, sessionId, message, msg, false);
       return new Response(JSON.stringify({
         response: msg,
         intent: "connect_plugin",
@@ -9654,18 +9579,18 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     const steps = typeof buildPluginThinkingSteps === "function" ? buildPluginThinkingSteps({ message, tools: thinking.connected_tools || [], matched: { app, tool: pluginAction, action: pluginAction, description: thinking.reasoning }, result: pluginResult, phase: "model_decide" }) : [];
     if (pluginResult && pluginResult.error === "reauth_required") {
       const msg = (pluginResult.message || "Please reconnect") + (pluginResult.reauth_url ? "\n" + pluginResult.reauth_url : "");
-      await addMessage(env2, ip, auth.userId, sessionId, message, msg, true);
+      await addMessage(env2, ip, auth.userId, sessionId, message, msg, false);
       return new Response(JSON.stringify({ response: msg, thinking: typeof thinkingStepsToText === "function" ? thinkingStepsToText(steps) : thinking.reasoning, thinking_steps: steps, intent: "execute_plugin", plugin: { app, tool: pluginAction, result: pluginResult }, connected_tools: thinking.connected_tools, model: "plugin" }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
     }
     const rawData = pluginResult?.data !== undefined ? pluginResult.data : pluginResult;
     const answerPrompt = typeof buildPluginAnswerPrompt === "function" ? buildPluginAnswerPrompt(message, app, pluginAction, rawData) : ("User: " + message + "\nData: " + JSON.stringify(rawData).substring(0, 8000));
     let natural = null;
     try {
-      const aiOut = await callGeminiOrGroq(answerPrompt, [{ role: "user", content: answerPrompt }], { temperature: 0.4, maxTokens: 1200, useWebSearch: false });
+      const aiOut = await callGeminiOrGroq(answerPrompt, [{ role: "user", content: answerPrompt }], { temperature: 0.4, maxTokens: 2500, useWebSearch: false });
       natural = aiOut?.result || aiOut?.text || null;
     } catch (e) { console.error("plugin answer synth", e && e.message); }
     if (!natural) natural = typeof rawData === "string" ? rawData : JSON.stringify(rawData, null, 2).substring(0, 4000);
-    await addMessage(env2, ip, auth.userId, sessionId, message, natural, true);
+    await addMessage(env2, ip, auth.userId, sessionId, message, natural, false);
     // PHASE_B_DAY38 — schema v2 envelope (plugin)
     {
       const _snap = await getUsageSnapshot2026(env2, auth.userId);
@@ -9677,7 +9602,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
         plugin: { app, tool: pluginAction, result: pluginResult },
         connected_tools: thinking.connected_tools,
         model: "plugin+llm",
-        presentation: { version: 1, kind: "prose", features: { hasCode: false, hasTable: false, hasLinks: false, hasNumberedSteps: false, hasCitations: false, hasSources: false, hasArtifact: false, hasRelatedQuestions: false } },
+        presentation: buildPresentationHint(natural, [], null, []),
         sources: [],
         relatedQuestions: [],
         searchPerformed: false,
@@ -9689,112 +9614,79 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     }
   }
   if (thinking.action === "execute_mcp") {
-    const connector = thinking.args?.connector || thinking.args?.app;
-    const toolName = thinking.args?.tool || thinking.args?.action || thinking.args?.name;
-    const toolArgs = { ...(thinking.args || {}) };
+    let connector = thinking.args?.connector || thinking.args?.app;
+    let toolName = thinking.args?.tool || thinking.args?.action || thinking.args?.name;
+    let toolArgs = { ...(thinking.args || {}) };
     delete toolArgs.connector; delete toolArgs.app; delete toolArgs.tool; delete toolArgs.action; delete toolArgs.name;
-    // PHASE_B_DAY42 - fill simple args from message when force-route left them empty
     if (typeof extractMcpToolArgs === "function" && Object.keys(toolArgs || {}).length === 0) {
       const inferred = extractMcpToolArgs(message, connector, toolName, null);
       if (inferred && typeof inferred === "object") Object.assign(toolArgs, inferred);
     }
+    const mcpTrace = [];
+    const seenCalls = new Set();
     let mcpResult = { success: false, error: "callMcpTool unavailable" };
-    try {
-      mcpResult = await callMcpTool(env2, auth.userId, connector, toolName, toolArgs);
-    } catch (e) {
-      mcpResult = { success: false, error: e && e.message ? e.message : String(e) };
+    let steps = [];
+    const mcpToolsList = Array.isArray(thinking.mcp_tools) ? thinking.mcp_tools : [];
+    const { decls: loopDecls, nameMap: loopNameMap } = typeof mcpToolsToGeminiDeclarations === "function" ? mcpToolsToGeminiDeclarations(mcpToolsList) : { decls: [], nameMap: {} };
+    const loopOpenAI = typeof mcpToolsToOpenAITools === "function" ? mcpToolsToOpenAITools(mcpToolsList) : [];
+    for (let stepIdx = 0; stepIdx < 3; stepIdx++) {
+      const callKey = `${connector}:${toolName}:${JSON.stringify(toolArgs)}`;
+      if (seenCalls.has(callKey)) break;
+      seenCalls.add(callKey);
+      try { mcpResult = await callMcpTool(env2, auth.userId, connector, toolName, toolArgs); }
+      catch (e) { mcpResult = { success: false, error: e && e.message ? e.message : String(e) }; }
+      mcpTrace.push({ connector, tool: toolName, args: toolArgs, success: !!(mcpResult && mcpResult.success !== false), result: mcpResult });
+      const stepItems = typeof buildMcpThinkingSteps === "function" ? buildMcpThinkingSteps({ message, connector, tool: toolName, result: mcpResult }) : (thinking.thinking_steps || []);
+      steps = steps.concat(stepItems);
+      if ((mcpResult && mcpResult.oauth_required) || !mcpResult || mcpResult.success === false || stepIdx >= 2 || !loopDecls.length) break;
+      try {
+        const obsSummary = mcpTrace.map((t, i) => `Step ${i + 1} (${t.connector}.${t.tool}): ${JSON.stringify(t.result?.data ?? t.result).substring(0, 2500)}`).join("\n\n");
+        const nextDecision = await resolveToolIntent(
+          message + "\n\n[Already executed MCP tool results — only call another MCP tool if more data is strictly required; otherwise do NOT call any tool]:\n" + obsSummary,
+          sessionContext, false, null, [], loopDecls, loopOpenAI
+        );
+        if (nextDecision?.action !== "execute_mcp" || !nextDecision.mcpTool) break;
+        const mapped = loopNameMap[nextDecision.mcpTool];
+        const nextConnector = mapped?.connector || nextDecision.args?.connector;
+        const nextTool = mapped?.tool || nextDecision.args?.tool;
+        if (!nextConnector || !nextTool) break;
+        const nextArgs = { ...(nextDecision.args || {}) };
+        delete nextArgs.connector; delete nextArgs.app; delete nextArgs.tool; delete nextArgs.action; delete nextArgs.name;
+        if (seenCalls.has(`${nextConnector}:${nextTool}:${JSON.stringify(nextArgs)}`)) break;
+        connector = nextConnector; toolName = nextTool; toolArgs = nextArgs;
+      } catch (_) { break; }
     }
-    const steps = typeof buildMcpThinkingSteps === "function"
-      ? buildMcpThinkingSteps({ message, connector, tool: toolName, result: mcpResult })
-      : (thinking.thinking_steps || []);
     if (mcpResult && mcpResult.oauth_required) {
       const authUrl = await resolveMcpAuthorizeUrl(env2, auth.userId, connector, mcpResult);
-      const msg = authUrl
-        ? ("Please authorize **MCP " + connector + "** to continue.\n\nOpen this link (valid ~15 min):\n\n" + authUrl + "\n\nAfter you finish, ask the same question again.")
-        : ("Please authorize **MCP " + connector + "** first. OAuth bridge could not be built — check NEXUS_INTERNAL_AUTH_SECRET.");
-      await addMessage(env2, ip, auth.userId, sessionId, message, msg, true);
-      // PHASE_B_DAY38 — schema v2 envelope
-      {
-        const _snap = await getUsageSnapshot2026(env2, auth.userId);
-        return new Response(JSON.stringify({
-          response: msg,
-          thinking_steps: steps,
-          intent: "execute_mcp",
-          mcp: { connector, tool: toolName, result: mcpResult, oauth_required: true, authorize_url: authUrl },
-          model: "mcp",
-          presentation: { version: 1, kind: "prose", features: { hasCode: false, hasTable: false, hasLinks: true, hasNumberedSteps: false, hasCitations: false, hasSources: false, hasArtifact: false, hasRelatedQuestions: false } },
-          sources: [],
-          relatedQuestions: [],
-          searchPerformed: false,
-          latency: Date.now() - startTime,
-          streamingAvailable: true,
-          conversationId: typeof conversationId !== "undefined" ? conversationId : null,
-          ...buildSchemaV2Meta(auth, _snap.usage)
-        }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
-      }
+      const msg = authUrl ? ("Please authorize **MCP " + connector + "** to continue.\n\n[Authorize " + connector + "](" + authUrl + ") *(valid ~15 min)*\n\nAfter you finish, ask the same question again.") : ("Please authorize **MCP " + connector + "** first. OAuth bridge could not be built — check NEXUS_INTERNAL_AUTH_SECRET.");
+      await addMessage(env2, ip, auth.userId, sessionId, message, msg, false);
+      const _snap = await getUsageSnapshot2026(env2, auth.userId);
+      return new Response(JSON.stringify({ response: msg, thinking_steps: steps, intent: "execute_mcp", mcp: { connector, tool: toolName, result: mcpResult, oauth_required: true, authorize_url: authUrl }, model: "mcp", presentation: buildPresentationHint(msg, [], null, []), sources: [], relatedQuestions: [], searchPerformed: false, latency: Date.now() - startTime, streamingAvailable: true, conversationId: typeof conversationId !== "undefined" ? conversationId : null, ...buildSchemaV2Meta(auth, _snap.usage) }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
     }
-    if (!mcpResult || mcpResult.success === false) {
+    if (mcpTrace.length <= 1 && (!mcpResult || mcpResult.success === false)) {
       const msg = "MCP **" + connector + "." + toolName + "** failed: " + (mcpResult && mcpResult.error ? mcpResult.error : "unknown");
-      await addMessage(env2, ip, auth.userId, sessionId, message, msg, true);
-      // PHASE_B_DAY38 — schema v2 envelope
-      {
-        const _snap = await getUsageSnapshot2026(env2, auth.userId);
-        return new Response(JSON.stringify({
-          response: msg,
-          thinking_steps: steps,
-          intent: "execute_mcp",
-          mcp: { connector, tool: toolName, result: mcpResult },
-          model: "mcp",
-          presentation: { version: 1, kind: "prose", features: { hasCode: false, hasTable: false, hasLinks: false, hasNumberedSteps: false, hasCitations: false, hasSources: false, hasArtifact: false, hasRelatedQuestions: false } },
-          sources: [],
-          relatedQuestions: [],
-          searchPerformed: false,
-          latency: Date.now() - startTime,
-          streamingAvailable: true,
-          conversationId: typeof conversationId !== "undefined" ? conversationId : null,
-          ...buildSchemaV2Meta(auth, _snap.usage)
-        }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
-      }
+      await addMessage(env2, ip, auth.userId, sessionId, message, msg, false);
+      const _snap = await getUsageSnapshot2026(env2, auth.userId);
+      return new Response(JSON.stringify({ response: msg, thinking_steps: steps, intent: "execute_mcp", mcp: { connector, tool: toolName, result: mcpResult }, model: "mcp", presentation: buildPresentationHint(msg, [], null, []), sources: [], relatedQuestions: [], searchPerformed: false, latency: Date.now() - startTime, streamingAvailable: true, conversationId: typeof conversationId !== "undefined" ? conversationId : null, ...buildSchemaV2Meta(auth, _snap.usage) }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
     }
-    const rawData = mcpResult.data !== undefined ? mcpResult.data : mcpResult;
-    const answerPrompt = typeof buildMcpAnswerPrompt === "function" ? buildMcpAnswerPrompt(message, connector, toolName, rawData) : ("User: " + message + "\nMCP: " + JSON.stringify(rawData).substring(0, 8000));
+    const combinedData = mcpTrace.length > 1 ? mcpTrace.map((t) => ({ connector: t.connector, tool: t.tool, success: t.success, data: t.result?.data !== undefined ? t.result.data : t.result })) : (mcpResult.data !== undefined ? mcpResult.data : mcpResult);
+    const answerPrompt = typeof buildMcpAnswerPrompt === "function" ? buildMcpAnswerPrompt(message, connector, mcpTrace.length > 1 ? mcpTrace.map((t) => t.tool).join(" → ") : toolName, combinedData) : ("User: " + message + "\nMCP: " + JSON.stringify(combinedData).substring(0, 12000));
     let natural = null;
     try {
-      const aiOut = await callGeminiOrGroq(answerPrompt, [{ role: "user", content: answerPrompt }], { temperature: 0.4, maxTokens: 1200, useWebSearch: false });
+      const aiOut = await callGeminiOrGroq(answerPrompt, [{ role: "user", content: answerPrompt }], { temperature: 0.3, maxTokens: 2500, useWebSearch: false });
       natural = aiOut?.result || aiOut?.text || null;
     } catch (e) { console.error("mcp answer synth", e && e.message); }
-    if (!natural) natural = typeof rawData === "string" ? rawData : JSON.stringify(rawData, null, 2).substring(0, 4000);
-    await addMessage(env2, ip, auth.userId, sessionId, message, natural, true);
-    // PHASE_B_DAY38 — schema v2 envelope
-    {
-      const _snap = await getUsageSnapshot2026(env2, auth.userId);
-      // PHASE_B_DAY43 - sources from MCP docs/tool payloads
-      const mcpSources = (typeof extractMcpSourcesFromResult === "function")
-        ? extractMcpSourcesFromResult(mcpResult, 8)
-        : [];
-      const hasMcpSources = Array.isArray(mcpSources) && mcpSources.length > 0;
-      return new Response(JSON.stringify({
-        response: natural,
-        thinking_steps: steps,
-        intent: "execute_mcp",
-        mcp: { connector, tool: toolName, result: mcpResult },
-        model: "mcp+llm",
-        presentation: { version: 1, kind: "prose", features: { hasCode: /```/.test(String(natural||"")), hasTable: false, hasLinks: hasMcpSources, hasNumberedSteps: false, hasCitations: hasMcpSources, hasSources: hasMcpSources, hasArtifact: false, hasRelatedQuestions: false } },
-        sources: mcpSources,
-        relatedQuestions: [],
-        searchPerformed: false,
-        latency: Date.now() - startTime,
-        streamingAvailable: true,
-        conversationId: typeof conversationId !== "undefined" ? conversationId : null,
-        ...buildSchemaV2Meta(auth, _snap.usage)
-      }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
-    }
+    if (!natural) natural = typeof combinedData === "string" ? combinedData : JSON.stringify(combinedData, null, 2).substring(0, 4000);
+    await addMessage(env2, ip, auth.userId, sessionId, message, natural, false);
+    const _snap = await getUsageSnapshot2026(env2, auth.userId);
+    const mcpSources = (typeof extractMcpSourcesFromResult === "function") ? extractMcpSourcesFromResult({ data: combinedData }, 8) : [];
+    return new Response(JSON.stringify({ response: natural, thinking_steps: steps, intent: "execute_mcp", mcp: { connector, tool: toolName, result: mcpResult, steps: mcpTrace.length }, model: "mcp+llm", presentation: buildPresentationHint(natural, mcpSources, null, []), sources: mcpSources, relatedQuestions: [], searchPerformed: false, latency: Date.now() - startTime, streamingAvailable: true, conversationId: typeof conversationId !== "undefined" ? conversationId : null, ...buildSchemaV2Meta(auth, _snap.usage) }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   }
   if (thinking.action === "real_photo") {
     const searchResult = await unifiedRealPhotoSearch(thinking.args?.photo_query || thinking.prompt || message);
     if (searchResult.success && searchResult.photos.length > 0) {
       const response2 = formatPhotoGallery(searchResult.photos, message, searchResult.total, searchResult.source);
-      await addMessage(env2, ip, auth.userId, sessionId, message, response2, true);
+      await addMessage(env2, ip, auth.userId, sessionId, message, response2, false);
       await updateDailyStat(env2, "images");
       return new Response(JSON.stringify({ response: response2, photos: searchResult.photos.slice(0, 5), total: searchResult.total, source: searchResult.source }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
     }
@@ -9804,33 +9696,34 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     const reminderTime = thinking.args?.time_text || message;
     const reminderResult = await setChatGPTReminder(env2, auth.userId, reminderText, reminderTime);
     const response2 = `\u{1F514} Reminder set! I'll remind you: "${reminderText}"${reminderResult?.at ? ` around ${new Date(reminderResult.at).toLocaleString()}` : ""}`;
-    await addMessage(env2, ip, auth.userId, sessionId, message, response2, true);
+    await addMessage(env2, ip, auth.userId, sessionId, message, response2, false);
     return new Response(JSON.stringify({ response: response2, intent: "reminder", reminder: reminderResult }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   }
   if (thinking.action === "shopping") {
     const product = thinking.args?.product_query || message;
     const result = await quantumShopping(product, thinking.args?.budget);
     const response2 = result.analysis + "\n\n\u{1F517} [View on Amazon](" + result.searchLink + ")";
-    await addMessage(env2, ip, auth.userId, sessionId, message, response2, true);
+    await addMessage(env2, ip, auth.userId, sessionId, message, response2, false);
     return new Response(JSON.stringify({ response: response2, intent: "shopping", analysis: result.analysis, searchLink: result.searchLink, product: result.product }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   }
   if (thinking.action === "youtube") {
     const mediaQuery = thinking.args?.media_query || message;
     const summary = await quantumYoutubeSummary(mediaQuery);
-    await addMessage(env2, ip, auth.userId, sessionId, message, summary, true);
+    await addMessage(env2, ip, auth.userId, sessionId, message, summary, false);
     return new Response(JSON.stringify({ response: summary, intent: "youtube" }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   }
   if (thinking.action === "code_help") {
     const codeReq = thinking.args?.code_request || message;
     // Pro path: full code chain mimo → gemini → groq (not Gemini-only)
-    const codePrompt = getMasterPrompt() + "\n\nYou are an expert software engineer. Write correct, clean, production-quality code. Include a short explanation and a minimal usage example when helpful. Prefer the language the user asked for.\n\nUser request:\n" + codeReq;
+    const codeSystem = getMasterPrompt() + "\n\nYou are a principal software engineer. Deliver correct, clean, complete, production-ready code first using fenced code blocks with language tags, followed by brief actionable notes on edge cases and usage.";
+    const codeUser = (sessionContext ? sessionContext + "\n\n" : "") + "**Coding Request:**\n" + codeReq;
     const codeChainResult = await quantumAIOrchestrator(
-      codePrompt,
-      [{ role: "user", content: codeReq }],
+      codeSystem + "\n\n" + codeUser,
+      [{ role: "system", content: codeSystem }, { role: "user", content: codeUser }],
       { webSearch: false, priority: "quality", taskType: "code", env2, userId: auth.userId }
     );
     if (codeChainResult && codeChainResult.success && codeChainResult.response) {
-      await addMessage(env2, ip, auth.userId, sessionId, message, codeChainResult.response, true);
+      await addMessage(env2, ip, auth.userId, sessionId, message, codeChainResult.response, false);
       // PHASE5_ARTIFACTS
       const codeArt = typeof extractArtifact === "function" ? extractArtifact(codeChainResult.response) : null;
       const codePres = typeof buildPresentationHint === "function"
@@ -9849,7 +9742,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     // Fallback: Gemini with codeExecution tool (run/verify)
     const codeExecResult = await executeCodeViaGemini(codeReq);
     if (codeExecResult) {
-      await addMessage(env2, ip, auth.userId, sessionId, message, codeExecResult, true);
+      await addMessage(env2, ip, auth.userId, sessionId, message, codeExecResult, false);
       const codeArt2 = typeof extractArtifact === "function" ? extractArtifact(codeExecResult) : null;
       return new Response(JSON.stringify({
         response: codeExecResult,
@@ -9931,7 +9824,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   }
   const allowedModelPreferences = ["auto", "gemini", "groq", "mimo", "cerebras", "sambanova"];
   const modelPreference = allowedModelPreferences.includes(body.model) ? body.model : "auto";
-  const response = await quantumResponse(env2, message, sessionContext, {}, { isPremium: auth.isPremium, userId: auth.userId, targetLanguage, responseFormat: body.response_format, jsonSchema: body.jsonSchema, showThinking: body.showThinking === true, modelPreference: modelPreference === "auto" ? undefined : modelPreference, deepResearch: body.deepResearch === true || body.mode === "deep_research", includeRelatedQuestions: body.includeRelatedQuestions === true || body.deepResearch === true || body.mode === "deep_research" });
+  const response = await quantumResponse(env2, message, sessionContext, {}, { isPremium: auth.isPremium, userId: auth.userId, targetLanguage, responseFormat: body.response_format, jsonSchema: body.jsonSchema, showThinking: body.showThinking === true, modelPreference: modelPreference === "auto" ? undefined : modelPreference, deepResearch: body.deepResearch === true || body.mode === "deep_research", includeRelatedQuestions: body.includeRelatedQuestions === true || body.deepResearch === true || body.mode === "deep_research", memoryAlreadyInjected: true });
   await addMessage(env2, ip, auth.userId, sessionId, message, response.response);
   try {
     if (auth.userId && auth.userId !== "anonymous" && message) {
@@ -9959,7 +9852,6 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     console.error("thread save error", threadSaveErr && threadSaveErr.message);
   }
   await saveToVectorDB(env2, auth.userId, message, { response: response.response?.substring(0, 500), type: "chat", intent: thinking.action });
-  await updateDailyStat(env2, "messages");
   const shouldReturnTTS = body.tts === true || request.headers.get("X-TTS") === "true";
   if (shouldReturnTTS) {
     const startTTS = Date.now();
