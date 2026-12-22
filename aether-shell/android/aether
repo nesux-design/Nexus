@@ -1,0 +1,44 @@
+#!/data/data/com.termux/files/usr/bin/bash
+set -euo pipefail
+
+# Configure these in a private shell profile; never commit real credentials.
+: "${AETHER_URL:?Set AETHER_URL to your private runner URL}"
+: "${AETHER_API_TOKEN:?Set AETHER_API_TOKEN}"
+: "${AETHER_USER_ID:?Set AETHER_USER_ID}"
+
+usage() {
+  echo "Usage: aether exec <command...>"
+  echo "       aether files [relative-path]"
+  echo "       aether read <relative-file>"
+  exit 2
+}
+
+action="${1:-}"
+shift || true
+
+case "$action" in
+  exec)
+    [ "$#" -gt 0 ] || usage
+    command_text="$*"
+    payload="$(python -c 'import json,sys; print(json.dumps({"user_id":sys.argv[1],"command":sys.argv[2]}))' "$AETHER_USER_ID" "$command_text")"
+    curl --fail-with-body -sS "$AETHER_URL/v1/execute" \
+      -H "Authorization: Bearer $AETHER_API_TOKEN" \
+      -H "Content-Type: application/json" -d "$payload"
+    echo
+    ;;
+  files)
+    rel="${1:-.}"
+    curl --fail-with-body -sS -G "$AETHER_URL/v1/files" \
+      -H "Authorization: Bearer $AETHER_API_TOKEN" \
+      --data-urlencode "user_id=$AETHER_USER_ID" --data-urlencode "path=$rel"
+    echo
+    ;;
+  read)
+    [ "$#" -eq 1 ] || usage
+    curl --fail-with-body -sS -G "$AETHER_URL/v1/files/read" \
+      -H "Authorization: Bearer $AETHER_API_TOKEN" \
+      --data-urlencode "user_id=$AETHER_USER_ID" --data-urlencode "path=$1"
+    echo
+    ;;
+  *) usage ;;
+esac
