@@ -82,8 +82,36 @@ export function buildPluginThinkingSteps({ message, tools, matched, result, phas
   return steps;
 }
 export function thinkingStepsToText(steps){return(steps||[]).map((s,i)=>`${i+1}. ${s.title}${s.detail?": "+s.detail:""}`).join("\n");}
-const KEYWORDS={list_guilds:["discord servers","my servers","guilds","list guilds","mere discord","discord server","servers dikhao","discord dikhao"],get_user:["discord profile","mera discord","discord profile batao","my discord"],list_channels:["slack channels","mere slack","slack channel","channels dikhao"],post_message:["slack message","post to slack","slack pe bhejo"],get_playback:["now playing","spotify playing","kya chal raha","currently playing"],get_top_tracks:["top tracks","spotify top","mere top tracks","top songs"],get_profile:["spotify profile","mera spotify","my spotify"],list_repos:["github repos","my repos","mere github","github repository","repos dikhao"],list_pages:["notion pages","mere notion","notion dikhao"],list_folder:["dropbox","dropbox folder","mere dropbox"],list_issues:["linear issues","mere linear"],list_tasks:["asana tasks","mere asana"],get_me:["twitter profile","x profile","mera twitter","my twitter","reddit profile"],list_designs:["canva designs","mere canva"],get_me_figma:["figma","mera figma"]};
-export function matchPluginFromMessage(message,tools){if(!message||!tools?.length)return null;const msg=String(message).toLowerCase();const ordered=[...tools].sort((a,b)=>(String(a.tool).startsWith("list")?0:1)-(String(b.tool).startsWith("list")?0:1));for(const t of ordered){if(!t.scopes_ok)continue;for(const k of KEYWORDS[t.tool]||KEYWORDS[t.action]||[])if(msg.includes(k))return t;}return null;}
+const KEYWORDS={
+  "discord:list_guilds":["discord servers","my servers","my guilds","mere discord","discord server","servers dikhao","discord dikhao"],
+  "discord:get_user":["discord profile","mera discord","discord profile batao","my discord"],
+  "slack:list_channels":["slack channels","mere slack","slack channel","channels dikhao","my slack"],
+  "slack:post_message":["post to slack","slack pe bhejo","send slack message"],
+  "spotify:get_playback":["now playing","spotify playing","kya chal raha","currently playing"],
+  "spotify:get_top_tracks":["top tracks","spotify top","mere top tracks","my top songs"],
+  "spotify:get_profile":["spotify profile","mera spotify","my spotify"],
+  "github:list_repos":["github repos","my repos","mere github","my github repo","repos dikhao"],
+  "github:get_user":["my github profile","mera github profile","github identity"],
+  "notion:list_pages":["notion pages","mere notion","my notion","notion dikhao"],
+  "dropbox:list_folder":["my dropbox","dropbox folder","mere dropbox"],
+  "linear:list_issues":["linear issues","mere linear","my linear"],
+  "asana:list_tasks":["asana tasks","mere asana","my asana"],
+  "twitter:get_me":["twitter profile","x profile","mera twitter","my twitter","my x account"],
+  "reddit:get_me":["reddit profile","mera reddit","my reddit"],
+  "canva:list_designs":["canva designs","mere canva","my canva"],
+  "figma:get_me":["figma profile","mera figma","my figma","figma account"]
+};
+export function matchPluginFromMessage(message,tools){
+  if(!message||!tools?.length)return null;
+  const msg=String(message).toLowerCase();
+  const ordered=[...tools].sort((a,b)=>(String(a.tool).startsWith("list")?0:1)-(String(b.tool).startsWith("list")?0:1));
+  for(const t of ordered){
+    if(!t.scopes_ok)continue;
+    const keys=KEYWORDS[`${t.app}:${t.tool}`]||KEYWORDS[`${t.app}:${t.action}`]||[];
+    for(const k of keys)if(msg.includes(k))return t;
+  }
+  return null;
+}
 export function reauthPayload(app,userId,workerBase="https://nexus-a1.apikeyakhilka.workers.dev"){const url=`${workerBase}/oauth/${app}?userId=${encodeURIComponent(userId||"")}`;return{success:false,error:"reauth_required",app,message:`Please reconnect ${app}`,reauth_url:url,reauth_ui:{title:`Reconnect ${app}`,action:"open_oauth",url}};}
 async function apiJson(url, init = {}) {
   const res = await fetch(url, init);
@@ -107,7 +135,7 @@ async function apiJson(url, init = {}) {
   }
   return data;
 }
-export async function runPluginApi(app,action,token,params={},opts={}){const headers={Authorization:`Bearer ${token}`,Accept:"application/json"};const p=params||{};if(app==="discord"){if(action==="get_user")return apiJson("https://discord.com/api/v10/users/@me",{headers});if(action==="list_guilds")return apiJson("https://discord.com/api/v10/users/@me/guilds",{headers});if(action==="list_channels"||action==="list_guild_channels"){if(!p.guildId)return{error:"guildId required"};return apiJson(`https://discord.com/api/v10/guilds/${p.guildId}/channels`,{headers});}if(action==="get_guild"){if(!p.guildId)return{error:"guildId required"};return apiJson(`https://discord.com/api/v10/guilds/${p.guildId}`,{headers});}}if(app==="spotify"){if(action==="get_profile")return apiJson("https://api.spotify.com/v1/me",{headers});if(action==="get_playback")return apiJson("https://api.spotify.com/v1/me/player",{headers});if(action==="get_top_tracks")return apiJson("https://api.spotify.com/v1/me/top/tracks?limit=10",{headers});}if(app==="github"){const gh={...headers,"User-Agent":"nexus-a1",Accept:"application/vnd.github+json"};if(action==="get_user")return apiJson("https://api.github.com/user",{headers:gh});if(action==="list_repos")return apiJson("https://api.github.com/user/repos?per_page=20",{headers:gh});}if(app==="notion"){const nh={...headers,"Notion-Version":"2022-06-28","Content-Type":"application/json"};if(action==="list_pages")return apiJson("https://api.notion.com/v1/search",{method:"POST",headers:nh,body:"{}"});if(action==="get_page"){if(!p.pageId)return{error:"pageId required"};return apiJson(`https://api.notion.com/v1/pages/${p.pageId}`,{headers:nh});}}if(app==="slack"){if(action==="list_channels")return apiJson("https://slack.com/api/conversations.list",{headers});if(action==="post_message")return apiJson("https://slack.com/api/chat.postMessage",{method:"POST",headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify({channel:p.channel,text:p.text||""})});}if(app==="twitter"&&action==="get_me")return apiJson("https://api.twitter.com/2/users/me",{headers});if(app==="figma"&&action==="get_me")return apiJson("https://api.figma.com/v1/me",{headers});if(app==="linkedin"&&action==="get_profile")return apiJson("https://api.linkedin.com/v2/userinfo",{headers});if(app==="dropbox"&&action==="list_folder")return apiJson("https://api.dropboxapi.com/2/files/list_folder",{method:"POST",headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify({path:p.path||""})});
+export async function runPluginApi(app,action,token,params={},opts={}){const headers={Authorization:`Bearer ${token}`,Accept:"application/json"};const p=params||{};if(app==="discord"){if(action==="get_user")return apiJson("https://discord.com/api/v10/users/@me",{headers});if(action==="list_guilds")return apiJson("https://discord.com/api/v10/users/@me/guilds",{headers});if(action==="list_channels"||action==="list_guild_channels"){if(!p.guildId)return{error:"guildId required"};return apiJson(`https://discord.com/api/v10/guilds/${encodeURIComponent(p.guildId)}/channels`,{headers});}if(action==="get_guild"){if(!p.guildId)return{error:"guildId required"};return apiJson(`https://discord.com/api/v10/guilds/${encodeURIComponent(p.guildId)}`,{headers});}}if(app==="spotify"){if(action==="get_profile")return apiJson("https://api.spotify.com/v1/me",{headers});if(action==="get_playback")return apiJson("https://api.spotify.com/v1/me/player",{headers});if(action==="get_top_tracks")return apiJson("https://api.spotify.com/v1/me/top/tracks?limit=10",{headers});}if(app==="github"){const gh={...headers,"User-Agent":"nexus-a1",Accept:"application/vnd.github+json"};if(action==="get_user")return apiJson("https://api.github.com/user",{headers:gh});if(action==="list_repos")return apiJson("https://api.github.com/user/repos?per_page=20&sort=updated",{headers:gh});}if(app==="notion"){const nh={...headers,"Notion-Version":"2022-06-28","Content-Type":"application/json"};if(action==="list_pages")return apiJson("https://api.notion.com/v1/search",{method:"POST",headers:nh,body:"{}"});if(action==="get_page"){if(!p.pageId)return{error:"pageId required"};return apiJson(`https://api.notion.com/v1/pages/${encodeURIComponent(p.pageId)}`,{headers:nh});}}if(app==="slack"){if(action==="list_channels")return apiJson("https://slack.com/api/conversations.list",{headers});if(action==="post_message")return apiJson("https://slack.com/api/chat.postMessage",{method:"POST",headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify({channel:p.channel,text:p.text||""})});}if(app==="twitter"&&action==="get_me")return apiJson("https://api.twitter.com/2/users/me",{headers});if(app==="figma"&&action==="get_me")return apiJson("https://api.figma.com/v1/me",{headers});if(app==="linkedin"&&action==="get_profile")return apiJson("https://api.linkedin.com/v2/userinfo",{headers});if(app==="dropbox"&&action==="list_folder")return apiJson("https://api.dropboxapi.com/2/files/list_folder",{method:"POST",headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify({path:p.path||""})});
 if(app==="twitch"){
   const cid=opts.clientId||opts.client_id||"";
   const th={...headers,"Client-Id":cid};
@@ -131,19 +159,20 @@ if(app==="asana"){
 if(app==="canva"&&action==="list_designs")return apiJson("https://api.canva.com/rest/v1/designs?limit=25",{headers});
 return{error:`Unsupported ${app}.${action}`};}
 export async function executePluginLayer(env,auth,body,helpers){const{getIntegrationFn,workerBase,clientId}=helpers||{};const app=String(body?.app||"").toLowerCase();const action=body?.action||body?.pluginAction||body?.tool;const params=body?.params||body?.pluginParams||{};if(!app||!action)return{success:false,error:"app and action required"};let integration=null;try{integration=await getIntegrationFn(env,auth.userId,app);}catch(e){return{success:false,error:e?.message||"getIntegration failed"};}if(!integration?.access_token)return reauthPayload(app,auth.userId,workerBase);const data=await runPluginApi(app,action,integration.access_token,params,{clientId});if(data?.status===401||data?.httpStatus===401)return reauthPayload(app,auth.userId,workerBase);if(data?.error||(data?.httpStatus&&data.httpStatus>=400))return{success:false,error:data.error||("HTTP "+data.httpStatus),data};return{success:true,app,tool:action,action,data};}
-export function buildPluginAnswerPrompt(userMessage,app,action,data){const payload=typeof data==="string"?data:JSON.stringify(data,null,2);return`You are NEXUS, a premium AI assistant (Claude / ChatGPT / Grok quality).
+export function buildPluginAnswerPrompt(userMessage,app,action,data){const payload=typeof data==="string"?data:JSON.stringify(data,null,2);return`You are NEXUS, answering from a live connected account (${app}.${action}).
 
-The user asked: "${userMessage}"
+User asked: "${userMessage}"
 
-You already called the connected plugin tool: ${app}.${action}
-Here is the live API result (JSON). Do NOT invent facts not in this data.
-
+Live API result (JSON — use ONLY facts present here; never invent values):
 \`\`\`json
-${payload.substring(0,12000)}
+${payload.substring(0,16000)}
 \`\`\`
 
-Write a clear, helpful answer:
-- Same language as the user (Hindi/English/Hinglish).
-- Lead with the answer; lists as bullets.
-- If this is an API error (403, premium required, invalid token), explain simply what the user should do (reconnect app / check Spotify Developer Dashboard).
-- No raw JSON dump. Top-tier SaaS AI tone, not a debug log.`;}
+Formatting & quality rules:
+- Reply in the exact same language as the user (English, Hindi, or Hinglish).
+- Lead immediately with the direct answer in 1–2 crisp lines.
+- Use clean GitHub Flavored Markdown: \`##\` headings only when helpful, \`-\` bullets for short lists, and compact Markdown tables when showing multiple items with shared fields (e.g., repos, issues, tasks, tracks, designs).
+- Format IDs/names cleanly with backticks or **bold**, and turn URLs into descriptive clickable links \`[Name](url)\`.
+- Preserve exact numbers, names, statuses, and dates.
+- Never dump raw JSON.
+- If the result contains an API error (401/403, missing scope, rate limit, or plan restriction), clearly explain what happened and the next step (e.g., reconnect ${app} or verify account permissions in ${app}).`;}
