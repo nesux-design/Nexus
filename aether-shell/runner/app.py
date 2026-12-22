@@ -3,6 +3,7 @@ from __future__ import annotations
 import hmac
 import os
 import re
+import selectors
 import shutil
 import subprocess
 import time
@@ -95,30 +96,56 @@ def execute(req: ExecuteRequest):
     ]
     started = time.monotonic()
     try:
-        result = subprocess.run(
+        process = subprocess.Popen(
             command,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            timeout=req.timeout_seconds,
-            check=False,
         )
-        stdout = result.stdout[:MAX_OUTPUT].decode("utf-8", errors="replace")
-        stderr = result.stderr[:MAX_OUTPUT].decode("utf-8", errors="replace")
+        selector = selectors.DefaultSelector()
+        selector.register(process.stdout, selectors.EVENT_READ, "stdout")
+        selector.register(process.stderr, selectors.EVENT_READ, "stderr")
+        buffers = {"stdout": bytearray(), "stderr": bytearray()}
+        total_bytes = 0
+        truncated = False
+        timed_out = False
+        deadline = started + req.timeout_seconds
+
+        while selector.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                process.kill()
+                break
+            for key, _ in selector.select(timeout=min(0.2, remaining)):
+                chunk = os.read(key.fileobj.fileno(), 65536)
+                if not chunk:
+                    selector.unregister(key.fileobj)
+                    continue
+                room = max(0, MAX_OUTPUT - total_bytes)
+                if room:
+                    buffers[key.data].extend(chunk[:room])
+                    total_bytes += min(len(chunk), room)
+                if len(chunk) > room:
+                    truncated = True
+                    process.kill()
+                    break
+            if process.poll() is not None and not selector.get_map():
+                break
+
+        if process.poll() is None:
+            process.wait(timeout=2)
+        selector.close()
+        stdout = buffers["stdout"].decode("utf-8", errors="replace")
+        stderr = buffers["stderr"].decode("utf-8", errors="replace")
+        if timed_out:
+            stderr += f"\\nExecution exceeded {req.timeout_seconds} seconds and was stopped."
         return {
-            "status": "completed",
-            "exit_code": result.returncode,
+            "status": "timed_out" if timed_out else "completed",
+            "exit_code": None if timed_out else process.returncode,
             "stdout": stdout,
             "stderr": stderr,
-            "output_truncated": len(result.stdout) > MAX_OUTPUT or len(result.stderr) > MAX_OUTPUT,
-            "duration_ms": round((time.monotonic() - started) * 1000),
-        }
-    except subprocess.TimeoutExpired:
-        return {
-            "status": "timed_out",
-            "exit_code": None,
-            "stdout": "",
-            "stderr": f"Execution exceeded {req.timeout_seconds} seconds and was stopped.",
+            "output_truncated": truncated,
             "duration_ms": round((time.monotonic() - started) * 1000),
         }
     except FileNotFoundError:
