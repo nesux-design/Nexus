@@ -32,8 +32,122 @@ function mcpBase(env) {
   return (env && env.MCP_SERVER_URL) || DEFAULT_MCP_URL;
 }
 
+function parseMcpBody(text, contentType = "", expectedId = null) {
+  if (!text) return null;
+  const ct = String(contentType || "").toLowerCase();
+  if (ct.includes("application/json")) {
+    try { return JSON.parse(text); } catch { return { raw: text }; }
+  }
+  const trimmed = String(text).trim();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    try { return JSON.parse(trimmed); } catch {}
+  }
+  // Parse SSE (text/event-stream) payloads returned by Streamable HTTP MCP servers
+  const messages = [];
+  for (const line of String(text).split(/\r?\n/)) {
+    if (!line.startsWith("data:")) continue;
+    const value = line.slice(5).trim();
+    if (!value || value === "[DONE]") continue;
+    try { messages.push(JSON.parse(value)); } catch {}
+  }
+  if (messages.length) {
+    if (expectedId != null) {
+      const exact = messages.find((m) => m && String(m.id) === String(expectedId) && (m.result !== undefined || m.error !== undefined));
+      if (exact) return exact;
+    }
+    const rpcMsg = [...messages].reverse().find((m) => m && (m.result !== undefined || m.error !== undefined));
+    return rpcMsg || messages[messages.length - 1];
+  }
+  try { return JSON.parse(text); } catch { return { raw: text }; }
+}
+
+const MCP_PROTOCOL_VERSION = "2025-03-26";
+
+function isOauthRequiredResponse(r) {
+  const errStr = String(
+    r?.error ||
+    r?.data?.error?.message ||
+    r?.data?.error ||
+    r?.data?.message ||
+    ""
+  );
+  return r?.status === 401 || /provider_authorization_required|oauth_required|authorization required|unauthorized/i.test(errStr);
+}
+
+function needsMcpSessionHandshake(r) {
+  if (r?.status === 400 || r?.status === 404 || r?.status === 406) return true;
+  const errStr = String(r?.data?.error?.message || r?.data?.error || r?.error || r?.data?.raw || "");
+  return /not initialized|session|mcp-session-id|initialize/i.test(errStr);
+}
+
+function extractRpcError(data) {
+  if (data?.error) {
+    if (typeof data.error === "string") return data.error;
+    return data.error.message || JSON.stringify(data.error);
+  }
+  if (data?.result?.isError) {
+    const blocks = Array.isArray(data.result.content) ? data.result.content : [];
+    const txt = blocks.filter((b) => b?.type === "text" && b.text).map((b) => b.text).join("\n").trim();
+    return txt || "MCP tool returned an error";
+  }
+  return null;
+}
+
+async function sendMcpRpc(env, userId, connector, rpc) {
+  const path = `/mcp/${encodeURIComponent(connector)}`;
+  const baseHeaders = { "MCP-Protocol-Version": MCP_PROTOCOL_VERSION };
+  const first = await mcpGatewayFetch(env, userId, path, {
+    method: "POST",
+    body: rpc,
+    headers: baseHeaders,
+    expectedId: rpc.id
+  });
+  if ((first.ok && !first.data?.error) || isOauthRequiredResponse(first) || !needsMcpSessionHandshake(first)) {
+    return first;
+  }
+
+  // Streamable HTTP MCP handshake: initialize → notifications/initialized → retry RPC
+  const initId = crypto.randomUUID();
+  const initRes = await mcpGatewayFetch(env, userId, path, {
+    method: "POST",
+    headers: baseHeaders,
+    expectedId: initId,
+    body: {
+      jsonrpc: "2.0",
+      id: initId,
+      method: "initialize",
+      params: {
+        protocolVersion: MCP_PROTOCOL_VERSION,
+        capabilities: {},
+        clientInfo: { name: "nexus-a1", version: "2.0.0" }
+      }
+    }
+  });
+  if (!initRes.ok || initRes.data?.error) {
+    return first;
+  }
+  const sessionId = initRes.headers?.["mcp-session-id"] || null;
+  const sessionHeaders = {
+    "MCP-Protocol-Version": initRes.data?.result?.protocolVersion || MCP_PROTOCOL_VERSION
+  };
+  if (sessionId) sessionHeaders["mcp-session-id"] = sessionId;
+
+  await mcpGatewayFetch(env, userId, path, {
+    method: "POST",
+    headers: sessionHeaders,
+    body: { jsonrpc: "2.0", method: "notifications/initialized" }
+  }).catch(() => null);
+
+  return await mcpGatewayFetch(env, userId, path, {
+    method: "POST",
+    headers: sessionHeaders,
+    body: rpc,
+    expectedId: rpc.id
+  });
+}
+
 export async function mcpGatewayFetch(env, userId, path, options = {}) {
-  const { method = "GET", body = null, headers = {} } = options;
+  const { method = "GET", body = null, headers = {}, expectedId = null } = options;
   const secret = env?.NEXUS_INTERNAL_AUTH_SECRET || env?.NEXUS_AUTH_SECRET || env?.MCP_AUTH_SECRET || env?.NEXUS_HMAC_SECRET;
   const signature = await signNexusUser(userId, secret);
   if (!userId || !signature) {
@@ -75,19 +189,16 @@ export async function mcpGatewayFetch(env, userId, path, options = {}) {
     return { ok: false, status: 0, error: e?.message || String(e), data: null };
   }
   const location = res.headers.get("location") || null;
+  const contentType = res.headers.get("content-type") || "";
   const text = await res.text();
-  let data = null;
-  try {
-    data = text ? JSON.parse(text) : null;
-  } catch {
-    data = text ? { raw: text } : null;
-  }
+  const data = parseMcpBody(text, contentType, expectedId);
   // 3xx with Location is a successful OAuth redirect handshake, not an error body
   const isRedirect = res.status >= 300 && res.status < 400 && !!location;
+  const rpcErr = extractRpcError(data);
   return {
     ok: res.ok || isRedirect,
     status: res.status,
-    error: (res.ok || isRedirect) ? null : data?.error || data?.message || `HTTP ${res.status}`,
+    error: (res.ok || isRedirect) ? (rpcErr || null) : (rpcErr || data?.error || data?.message || `HTTP ${res.status}`),
     data,
     headers: Object.fromEntries(res.headers.entries()),
     wwwAuthenticate: res.headers.get("www-authenticate") || null,
@@ -117,15 +228,10 @@ export async function listMcpTools(env, userId, connector) {
     method: "tools/list",
     params: {}
   };
-  const r = await mcpGatewayFetch(env, userId, `/mcp/${encodeURIComponent(connector)}`, {
-    method: "POST",
-    body: rpc
-  });
-  if (!r.ok) {
-    const errStr = String(r.error || (r.data && (r.data.error || r.data.message)) || "");
-    const oauthNeeded =
-      r.status === 401 ||
-      /provider_authorization_required|oauth_required|authorization required|unauthorized/i.test(errStr);
+  const r = await sendMcpRpc(env, userId, connector, rpc);
+  const rpcError = extractRpcError(r.data);
+  if (!r.ok || rpcError) {
+    const oauthNeeded = isOauthRequiredResponse(r);
     // PHASE_B_DAY45 - list path also surfaces authorize_url when provider needs consent
     let authorize_url = null;
     if (oauthNeeded) {
@@ -137,7 +243,7 @@ export async function listMcpTools(env, userId, connector) {
     return {
       success: false,
       status: r.status,
-      error: r.error,
+      error: rpcError || r.error || "MCP tools/list failed",
       oauth_required: oauthNeeded,
       authorize_url,
       wwwAuthenticate: r.wwwAuthenticate,
@@ -160,15 +266,10 @@ export async function callMcpTool(env, userId, connector, name, args = {}) {
     method: "tools/call",
     params: { name, arguments: args && typeof args === "object" ? args : {} }
   };
-  const r = await mcpGatewayFetch(env, userId, `/mcp/${encodeURIComponent(connector)}`, {
-    method: "POST",
-    body: rpc
-  });
-  if (!r.ok) {
-    const errStr = String(r.error || (r.data && (r.data.error || r.data.message)) || "");
-    const oauthNeeded =
-      r.status === 401 ||
-      /provider_authorization_required|oauth_required|authorization required|unauthorized/i.test(errStr);
+  const r = await sendMcpRpc(env, userId, connector, rpc);
+  const rpcError = extractRpcError(r.data);
+  if (!r.ok || rpcError) {
+    const oauthNeeded = isOauthRequiredResponse(r);
     let authorize_url = null;
     if (oauthNeeded) {
       try {
@@ -179,7 +280,7 @@ export async function callMcpTool(env, userId, connector, name, args = {}) {
     return {
       success: false,
       status: r.status,
-      error: r.error,
+      error: rpcError || r.error || "MCP tools/call failed",
       oauth_required: oauthNeeded,
       authorize_url,
       wwwAuthenticate: r.wwwAuthenticate,
@@ -189,10 +290,23 @@ export async function callMcpTool(env, userId, connector, name, args = {}) {
   return { success: true, data: r.data?.result || r.data, raw: r.data };
 }
 
+function shortHash(input) {
+  let h = 2166136261;
+  const s = String(input || "");
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36).slice(0, 6);
+}
+
 export function mcpFunctionName(connector, toolName) {
   const c = String(connector || "").replace(/[^a-zA-Z0-9_]/g, "_");
   const t = String(toolName || "").replace(/[^a-zA-Z0-9_]/g, "_");
-  return `mcp_${c}_${t}`.slice(0, 64);
+  const full = `mcp_${c}_${t}`;
+  if (full.length <= 64) return full;
+  const suffix = "_" + shortHash(`${connector}:${toolName}`);
+  return full.slice(0, 64 - suffix.length) + suffix;
 }
 
 export function parseMcpFunctionName(name) {
@@ -201,7 +315,7 @@ export function parseMcpFunctionName(name) {
   const rest = n.slice(4);
   const i = rest.indexOf("_");
   if (i < 0) return null;
-  return { connector: rest.slice(0, i), tool: rest.slice(i + 1).replace(/_/g, " ") };
+  return { connector: rest.slice(0, i), tool: rest.slice(i + 1) };
 }
 
 export function mcpToolsToGeminiDeclarations(mcpTools) {
@@ -237,22 +351,22 @@ export async function loadMcpToolsForUser(env, userId, { connectors = null, limi
   if (!list || !list.length) {
     list = await listMcpConnectors(env, userId);
   }
+  const priority = ["cloudflare", "github", "supabase", "vercel", "netlify", "airtable", "atlassian", "sentry"];
   const ids = (list || [])
     .map((c) => (typeof c === "string" ? c : c.id))
     .filter(Boolean)
+    .sort((a, b) => {
+      const ia = priority.indexOf(a);
+      const ib = priority.indexOf(b);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    })
     .slice(0, limit);
 
   const tools = [];
   const notes = [];
-  const priority = ["cloudflare", "github", "supabase", "vercel", "netlify", "airtable", "atlassian", "sentry"];
-  ids.sort((a, b) => {
-    const ia = priority.indexOf(a);
-    const ib = priority.indexOf(b);
-    return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
-  });
 
   await Promise.all(
-    ids.slice(0, limit).map(async (id) => {
+    ids.map(async (id) => {
       try {
         const res = await listMcpTools(env, userId, id);
         if (res.oauth_required) {
@@ -302,7 +416,24 @@ export function buildMcpThinkingSteps({ message, connector, tool, result }) {
 
 export function buildMcpAnswerPrompt(userMessage, connector, tool, data) {
   const payload = typeof data === "string" ? data : JSON.stringify(data, null, 2);
-  return `You are NEXUS, connected to real MCP servers (Claude/Grok style).\n\nUser asked: "${userMessage}"\n\nMCP connector: ${connector}\nTool: ${tool}\n\nLive MCP result:\n\`\`\`json\n${String(payload).substring(0, 12000)}\n\`\`\`\n\nAnswer clearly in the user's language. No raw JSON dump. If OAuth is required, tell them to connect that MCP provider.`;
+  return `You are NEXUS, answering from a live remote MCP server (${connector}.${tool}).
+
+User asked: "${userMessage}"
+
+Live MCP tool result (use ONLY facts present here; never invent values, IDs, or URLs):
+\`\`\`json
+${String(payload).substring(0, 16000)}
+\`\`\`
+
+Formatting & quality rules:
+- Reply in the exact same language as the user (English, Hindi, or Hinglish).
+- Lead immediately with the direct answer in 1–2 crisp sentences.
+- Use clean GitHub Flavored Markdown: \`##\` headings only for multi-section replies, \`-\` bullets for short lists, and compact Markdown tables whenever there are 3+ records with shared fields (e.g., Workers, repos, records, issues, deployments, DNS entries).
+- Format identifiers, resource names, and code snippets with backticks or fenced code blocks (\`\`\`lang).
+- Turn URLs into concise clickable Markdown links \`[Title](url)\`.
+- Preserve exact IDs, emails, timestamps, counts, and error details accurately.
+- Never dump raw JSON.
+- If OAuth authorization is required or the tool returned an error, explain clearly what failed and the exact next step for the user.`;
 }
 
 export async function getMcpOAuthStart(env, userId, connectorId) {
@@ -320,20 +451,25 @@ export async function getMcpOAuthStart(env, userId, connectorId) {
   const base = String(mcpBase(env)).replace(/\/$/, "");
   const path = mcpOAuthStartPath(connector);
   let result = { ok: false, status: 0, error: null, data: null, location: null, headers: {} };
-  try {
-    const res = await fetch(base + path, {
-      method: "GET",
-      headers: { Accept: "application/json", "X-Nexus-User-Id": String(userId), "X-Nexus-Signature": signature },
-      redirect: "manual"
-    });
-    const location = res.headers.get("location") || null;
-    const text = await res.text();
-    let data = null;
-    try { data = text ? JSON.parse(text) : null; } catch { data = text ? { raw: text } : null; }
-    const isRedirect = res.status >= 300 && res.status < 400 && !!location;
-    result = { ok: res.ok || isRedirect, status: res.status, error: (res.ok || isRedirect) ? null : (data?.error || data?.message || ("HTTP " + res.status)), data, location, headers: { location } };
-  } catch (e) {
+  if (env?.NEXUS_MCP_SERVER && typeof env.NEXUS_MCP_SERVER.fetch === "function") {
     result = await mcpGatewayFetch(env, userId, path, { method: "GET", redirect: "manual" });
+  }
+  if (!result.ok && !result.location) {
+    try {
+      const res = await fetch(base + path, {
+        method: "GET",
+        headers: { Accept: "application/json", "X-Nexus-User-Id": String(userId), "X-Nexus-Signature": signature },
+        redirect: "manual"
+      });
+      const location = res.headers.get("location") || null;
+      const text = await res.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : null; } catch { data = text ? { raw: text } : null; }
+      const isRedirect = res.status >= 300 && res.status < 400 && !!location;
+      result = { ok: res.ok || isRedirect, status: res.status, error: (res.ok || isRedirect) ? null : (data?.error || data?.message || ("HTTP " + res.status)), data, location, headers: { location } };
+    } catch (e) {
+      if (!result.error) result.error = e?.message || String(e);
+    }
   }
   let location = result.location || result.headers?.location || result.data?.authorize_url || result.data?.url || result.data?.location || null;
   if (location && location.startsWith("/")) location = base + location;
