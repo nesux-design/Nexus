@@ -1,0 +1,49 @@
+name: Apply Chat Auto-Route 2026-12
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/apply_chat_autoroute_2026_12.mjs'
+      - '.github/workflows/apply-chat-autoroute-2026-12.yml'
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Apply chat auto-routing for clarify/flashcards/quiz
+        run: |
+          set -e
+          node scripts/apply_chat_autoroute_2026_12.mjs
+
+      - name: Verify tests + esbuild bundle
+        run: |
+          set -e
+          npm test
+          npx --yes esbuild worker.ts --bundle --platform=neutral --external:cloudflare:workers --outfile=/tmp/w.js
+
+      - name: Commit patched worker.ts to main
+        run: |
+          set -e
+          git config user.name nexus-bot
+          git config user.email nexus@users.noreply.github.com
+          git add worker.ts
+          if git diff --staged --quiet; then
+            echo "No changes to worker.ts"
+          else
+            git commit -m "feat(chat): auto-route natural-language flashcards, quiz, and vague-plan clarify cards with markdown response"
+            git pull --rebase origin main || true
+            git push origin HEAD:main
+          fi
