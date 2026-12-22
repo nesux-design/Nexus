@@ -5949,6 +5949,9 @@ ${response}` }], false);
     didRunWebSearch = true;
     webSources = (webSources || []).concat(aiResult.sources);
   }
+  if (typeof response === "string") {
+    response = response.replace(/\u3010[^\u3011]*\u3011/g, "").replace(/[ \t]+\n/g, "\n").replace(/ {2,}(?=[.,;:!?])/g, "").trim();
+  }
   const normalizedSources = normalizeWebSources(webSources);
   const presentation = buildPresentationHint(response, normalizedSources, artifact, relatedQuestions);
   try {
@@ -6191,6 +6194,9 @@ async function quantumStreaming(gen, stream, mode, metadata, onComplete) {
     let completionMetadata = {};
     if (typeof onComplete === "function") {
       try { completionMetadata = await onComplete(fullResponse) || {}; } catch (_) {}
+    }
+    if (typeof fullResponse === "string") {
+      fullResponse = fullResponse.replace(/\u3010[^\u3011]*\u3011/g, "").replace(/[ \t]+\n/g, "\n").replace(/ {2,}(?=[.,;:!?])/g, "").trim();
     }
     const sourceList = normalizeWebSources(metadata && metadata.sources);
     let streamArtifact = null;
@@ -6573,15 +6579,20 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
         if (userId && userId !== "anonymous" && typeof loadMcpToolsForUser === "function" && typeof matchMcpFromMessage === "function" && typeof callMcpTool === "function") {
           const mcpPack = await loadMcpToolsForUser(env2, userId, { limit: 12 });
           let mcpTools = (mcpPack && mcpPack.tools) || [];
+          // Guard stream MCP auto-probe against deep_research & comparison/conceptual questions
+          const _streamMcpMsg = String(message || "").toLowerCase();
+          const _streamIsResearch = options.deepResearch === true || /\b(vs\.?|versus|compare|comparison|difference between|deep research|research report|explain|what is|how does|tutorial|guide|pros and cons)\b/i.test(_streamMcpMsg);
+          const _streamHasAccountIntent = /\b(my|mera|meri|mere|whoami|identity|account|profile|connected|am i connected|is \w+ connected|authorize|list|show|fetch|get|create|update|delete|deploy|check my|read|write|send|issues|prs|pull requests|repos|repositories|workers|zones|dns|projects|deployments|tables|rows|pages|tasks|invoices|designs|dikhao|batao)\b/i.test(_streamMcpMsg);
+          const _streamAllowMcpProbe = (! _streamIsResearch || /\b(whoami|my account|mera account|am i connected|is \w+ connected|check connection)\b/i.test(_streamMcpMsg)) && _streamHasAccountIntent;
           // PHASE_B_DAY36 — fill tools if catalog empty but user named a connector
-          if (typeof ensureMcpToolsForMessage === "function") {
+          if (_streamAllowMcpProbe && typeof ensureMcpToolsForMessage === "function") {
             mcpTools = await ensureMcpToolsForMessage(env2, userId, message, mcpTools);
           }
           // PHASE_B_DAY40 — stream parity: named connector oauth probe
           // PHASE_B_DAY41 — probe even if other MCP tools already loaded
           let streamForcedConnector = null;
           let streamForcedTool = null;
-          if (typeof listMcpTools === "function") {
+          if (_streamAllowMcpProbe && typeof listMcpTools === "function") {
             try {
               const m = String(message || "").toLowerCase();
               const named = [];
@@ -6999,7 +7010,8 @@ async function unifiedRealPhotoSearch(query, options) {
   try {
     const ovUrl = "https://api.openverse.org/v1/images/?q=" + encodeURIComponent(query) + "&page_size=" + limit;
     const ovRes = await fetch(ovUrl, {
-      headers: { "User-Agent": "NexusAI/8.1 (real-photo; +https://nexus-a1.apikeyakhilka.workers.dev)", "Accept": "application/json" }
+      headers: { "User-Agent": "NexusAI/8.2 (+https://nexus-a1.apikeyakhilka.workers.dev)", "Accept": "application/json" },
+      signal: AbortSignal.timeout(8000)
     });
     if (ovRes.ok) {
       const ovData = await ovRes.json();
@@ -7030,7 +7042,8 @@ async function unifiedRealPhotoSearch(query, options) {
   try {
     const wmUrl = "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=" + encodeURIComponent(query) + "&gsrlimit=" + limit + "&gsrnamespace=6&prop=imageinfo&iiprop=url|size|user|mime&iiurlwidth=800&format=json&origin=*";
     const wmRes = await fetch(wmUrl, {
-      headers: { "User-Agent": "NexusAI/8.1 (research; contact nexus)", "Accept": "application/json" }
+      headers: { "User-Agent": "NexusAI/8.2 (+https://nexus-a1.apikeyakhilka.workers.dev; apikeyakhilka@gmail.com)", "Accept": "application/json" },
+      signal: AbortSignal.timeout(8000)
     });
     if (wmRes.ok) {
       const wmData = await wmRes.json();
@@ -7569,13 +7582,23 @@ __name22(generateCanvasArtifact, "generateCanvasArtifact");
 async function setQuantumReminder(env2, userId, message, minutes) {
   const reminderId = generateId();
   const reminderTime = Date.now() + minutes * 60 * 1e3;
-  await env2.KV.put("reminder:" + reminderId, JSON.stringify({
+  const reminderRecord = {
     id: reminderId,
     userId,
     message,
     time: reminderTime,
     createdAt: Date.now()
-  }), { expirationTtl: minutes * 60 + 3600 });
+  };
+  await env2.KV.put("reminder:" + reminderId, JSON.stringify(reminderRecord), { expirationTtl: minutes * 60 + 3600 });
+  try {
+    const idxKey = "reminders:user:" + userId;
+    const existing = (await env2.KV.get(idxKey, { type: "json" })) || [];
+    const nowMs = Date.now();
+    const cleaned = (Array.isArray(existing) ? existing : []).filter((r) => r && r.id && r.id !== reminderId && (!r.time || r.time > nowMs - 86400000));
+    cleaned.push(reminderRecord);
+    cleaned.sort((a, b) => (a.time || 0) - (b.time || 0));
+    await env2.KV.put(idxKey, JSON.stringify(cleaned.slice(-100)));
+  } catch (_) {}
   return {
     success: true,
     reminderId,
@@ -8696,14 +8719,31 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       }
       if (body.list === true || body.action === "reminders_list") {
         try {
-          const list = await env2.KV.list({ prefix: "reminder:" });
-          const items = [];
-          for (const key of (list.keys || []).slice(0, 50)) {
-            const raw = await env2.KV.get(key.name, { type: "json" });
-            if (raw && raw.userId === auth.userId) items.push(raw);
+          const idxKey = "reminders:user:" + auth.userId;
+          const indexed = await env2.KV.get(idxKey, { type: "json" });
+          if (Array.isArray(indexed)) {
+            const nowMs = Date.now();
+            const items = indexed.filter((r) => r && r.id && (!r.time || r.time > nowMs - 86400000));
+            items.sort((a, b) => (a.time || 0) - (b.time || 0));
+            return jsonResponse({ success: true, reminders: items, total: items.length, source: "index", schemaVersion: 2 });
           }
-          items.sort((a, b) => (a.time || 0) - (b.time || 0));
-          return jsonResponse({ success: true, reminders: items, total: items.length, schemaVersion: 2 });
+          try {
+            const list = await env2.KV.list({ prefix: "reminder:" });
+            const items = [];
+            for (const key of (list.keys || []).slice(0, 50)) {
+              const raw = await env2.KV.get(key.name, { type: "json" });
+              if (raw && raw.userId === auth.userId) items.push(raw);
+            }
+            items.sort((a, b) => (a.time || 0) - (b.time || 0));
+            await env2.KV.put(idxKey, JSON.stringify(items.slice(-100)));
+            return jsonResponse({ success: true, reminders: items, total: items.length, source: "kv_scan", schemaVersion: 2 });
+          } catch (listErr) {
+            const msg = String((listErr && listErr.message) || "");
+            if (/limit exceeded/i.test(msg)) {
+              return jsonResponse({ success: true, reminders: [], total: 0, source: "index_empty", warning: "KV daily list quota exceeded; newly created reminders are indexed without KV.list().", schemaVersion: 2 });
+            }
+            throw listErr;
+          }
         } catch (e) {
           return apiError("REMINDER_LIST_FAILED", e && e.message ? e.message : "list failed", 500);
         }
@@ -9451,19 +9491,23 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   }
   // PHASE_B_DAY36 — ensure MCP tools for named connectors even if catalog was empty
   // PHASE4_MEMORY_SKIP_MCP — define once for all MCP force gates
-  const isMemoryUtterance = /\b(remember|yaad\s*rakh|memory_save|forget that)\b/i.test(String(message||""));
+  const _mcpMsgLower = String(message || "").toLowerCase();
+  const isMemoryUtterance = /\b(remember|yaad\s*rakh|memory_save|forget that)\b/i.test(_mcpMsgLower);
+  const isResearchOrCompare = body.deepResearch === true || body.mode === "deep_research" || /\b(vs\.?|versus|compare|comparison|difference between|deep research|research report|explain|what is|how does|tutorial|guide|pros and cons)\b/i.test(_mcpMsgLower);
+  const hasMcpAccountIntent = /\b(my|mera|meri|mere|whoami|identity|account|profile|connected|am i connected|is \w+ connected|authorize|list|show|fetch|get|create|update|delete|deploy|check my|read|write|send|issues|prs|pull requests|repos|repositories|workers|zones|dns|projects|deployments|tables|rows|pages|tasks|invoices|designs|dikhao|batao)\b/i.test(_mcpMsgLower);
+  const allowMcpAutoProbe = !isMemoryUtterance && (!isResearchOrCompare || /\b(whoami|my account|mera account|am i connected|is \w+ connected|check connection)\b/i.test(_mcpMsgLower)) && hasMcpAccountIntent;
   // PHASE_B_DAY46 — also when planner wrongly chose web_search (e.g. "cloudflare whoami")
-  if (!isMemoryUtterance && (thinking.action === "general_chat" || thinking.action === "web_search") && typeof ensureMcpToolsForMessage === "function") {
+  if (allowMcpAutoProbe && (thinking.action === "general_chat" || thinking.action === "web_search") && typeof ensureMcpToolsForMessage === "function") {
     try {
       thinking.mcp_tools = await ensureMcpToolsForMessage(env2, auth.userId, message, thinking.mcp_tools || []);
     } catch (e) {
       console.error("ensureMcpToolsForMessage", e && e.message);
     }
   }
-  // PHASE_B_DAY39 — named MCP connector => force execute_mcp so user gets reauth URL, not CLI tutorial
+  // PHASE_B_DAY39 — named MCP connector => force execute_mcp only when user wants live account/tool action (not research/vs)
   // PHASE_B_DAY41 — probe even if OTHER connectors already filled mcp_tools (was skipping cloudflare oauth)
-  // PHASE_B_DAY46 — override web_search when user named an MCP connector
-  if (!isMemoryUtterance && (thinking.action === "general_chat" || thinking.action === "web_search") && typeof listMcpTools === "function") {
+  // PHASE_B_DAY46 — override web_search when user named an MCP connector with account intent
+  if (allowMcpAutoProbe && (thinking.action === "general_chat" || thinking.action === "web_search") && typeof listMcpTools === "function") {
     try {
       const m = String(message || "").toLowerCase();
       const named = [];
@@ -9522,7 +9566,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     thinking.reasoning = (thinking.reasoning || "") + " | DAY46 hard force MCP whoami: " + id;
     thinking.confidence = Math.max(thinking.confidence || 0, 0.96);
   }
-  if ((thinking.action === "general_chat" || thinking.action === "web_search") && thinking.mcp_tools && thinking.mcp_tools.length && typeof matchMcpFromMessage === "function") {
+  if (allowMcpAutoProbe && (thinking.action === "general_chat" || thinking.action === "web_search") && thinking.mcp_tools && thinking.mcp_tools.length && typeof matchMcpFromMessage === "function") {
     const forcedMcp = matchMcpFromMessage(message, thinking.mcp_tools);
     if (forcedMcp) {
       thinking.action = "execute_mcp";
@@ -11253,29 +11297,6 @@ async function handleHealthAction(env2) {
     phase26_peak_batch: true,
     phase25_research_dx: true
   };
-  // PHASE26_PEAK_BATCH self_test probes
-  try {
-    push("translate_fn", typeof autoTranslate === "function", "autoTranslate");
-  } catch (eT) { push("translate_fn", false, eT && eT.message); }
-  try {
-    push("qr_fn", typeof generateQRCodeQuantum === "function", "qr");
-  } catch (eQ) { push("qr_fn", false, eQ && eQ.message); }
-  try {
-    push("agents_catalog", typeof AI_AGENTS === "object" && Object.keys(AI_AGENTS || {}).length >= 5, String(Object.keys(AI_AGENTS || {}).length));
-  } catch (eA) { push("agents_catalog", false, eA && eA.message); }
-  try {
-    push("premium_tiers", typeof PREMIUM_TIERS_2026 === "object" && !!PREMIUM_TIERS_2026.free, "tiers");
-  } catch (eP) { push("premium_tiers", false, eP && eP.message); }
-  try {
-    push("related_q_fn", typeof generateRelatedQuestions === "function", "related");
-  } catch (eR) { push("related_q_fn", false, eR && eR.message); }
-  try {
-    push("canvas_fn", typeof generateCanvasArtifact === "function", "canvas");
-  } catch (eC) { push("canvas_fn", false, eC && eC.message); }
-  try {
-    const snap = await getUsageSnapshot2026(env2, auth.userId);
-    push("usage_snapshot", !!(snap && snap.usage), snap && snap.date);
-  } catch (eU) { push("usage_snapshot", false, eU && eU.message); }
 
   let billing = null;
   try {
@@ -11370,7 +11391,7 @@ async function handleSelfTestAction(env2, auth) {
   try {
     if (typeof unifiedRealPhotoSearch === "function") {
       const photos = await unifiedRealPhotoSearch("Taj Mahal", { per_page: 2 });
-      push("real_photo_probe", !!(photos && photos.success && photos.photos && photos.photos.length), photos && photos.source);
+      push("real_photo_probe", !!(photos && photos.success && photos.photos && photos.photos.length), (photos && (photos.source || photos.error)) || "no_source");
     } else {
       push("real_photo_probe", false, "missing fn");
     }
@@ -11818,7 +11839,7 @@ var worker_default = {
     const pathname = url.pathname;
     const ip = request.headers.get("CF-Connecting-IP") || "unknown";
     if (path === "/health")
-      return await handleHealthAction();
+      return await handleHealthAction(env2);
     if (path === "/branding/logo") {
       const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 60"><defs><linearGradient id="g"><stop offset="0%" stop-color="#6366f1"/><stop offset="100%" stop-color="#06b6d4"/></linearGradient></defs><text x="10" y="40" font-size="32" font-weight="bold" fill="url(#g)">NEXUS</text><text x="120" y="28" font-size="12" fill="#8b5cf6">AI ASSISTANT</text><text x="120" y="44" font-size="10" fill="#94a3b8">by Akhil</text></svg>';
       return new Response(svg, { headers: { "Content-Type": "image/svg+xml", "Cache-Control": "public, max-age=86400" } });
@@ -12299,8 +12320,12 @@ async function handleSandboxExecute(env2, auth, body) {
   catch (e) { return apiError("SANDBOX_UNAVAILABLE", e && e.message ? e.message : "sandbox down", 502); }
   if (!runtime) return apiError("LANGUAGE_UNSUPPORTED", "Language is not in the sandbox catalog", 400, { language });
   let payload;
+  const pistonBase = String(env2.SANDBOX_PISTON_URL || "https://emkc.org/api/v2/piston").replace(/\/+$/, "");
+  if (env2.SANDBOX_PISTON_URL && !publicHttps(pistonBase)) {
+    return apiError("RUNNER_URL_BLOCKED", "SANDBOX_PISTON_URL must be public https", 400);
+  }
   try {
-    const res = await fetch("https://emkc.org/api/v2/piston/execute", {
+    const res = await fetch(pistonBase + "/execute", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -12315,7 +12340,13 @@ async function handleSandboxExecute(env2, auth, body) {
       signal: AbortSignal.timeout(15000)
     });
     payload = await res.json();
-    if (!res.ok) return apiError("SANDBOX_FAILED", payload && payload.message ? payload.message : "execute failed", 502);
+    if (!res.ok) {
+      const msg = payload && payload.message ? payload.message : "execute failed";
+      if (/whitelist only/i.test(String(msg))) {
+        return apiError("SANDBOX_RUNNER_REQUIRED", "Public Piston execute API is whitelist-only. Set worker secret SANDBOX_RUNNER_URL or SANDBOX_PISTON_URL (self-hosted Piston) to enable live code execution.", 503);
+      }
+      return apiError("SANDBOX_FAILED", msg, 502);
+    }
   } catch (e) {
     return apiError("SANDBOX_FAILED", e && e.message ? e.message : "execute failed", 502);
   }
