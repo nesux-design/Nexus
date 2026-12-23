@@ -10083,7 +10083,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   const modelPreference = allowedModelPreferences.includes(body.model) ? body.model : "auto";
   const _autoRoute = pickAutoModelRoute(message, responseEffort, "general", body.deepResearch === true || body.mode === "deep_research");
   const _isLiveQuery = /\b(news|latest|today|aaj|breaking|headline|weather|temperature|mausam|score|match|price|stock|current time|kitna baja|right now|2026)\b/i.test(String(message || ""));
-  const _cacheEligible = !isTemporaryChat && !body.projectId && !_ragSources.length && !image && !body.conversationId && !conversationMessages.length && !_hasInjectedMemories && !sessionContext.trim() && !_isLiveQuery && !body.noCache && !body.deepResearch && body.mode !== "deep_research" && !body.response_format && !body.clarifyAnswers && modelPreference === "auto" && String(message || "").length >= 3 && String(message || "").length <= 500;
+  const _cacheEligible = !isTemporaryChat && !body.projectId && !_ragSources.length && !image && !body.conversationId && !conversationMessages.length && !_hasInjectedMemories && !/## (?:Previous Conversation|Last Code|Last Image)|\*\*Conversation history:|\*\*PROJECT WORKSPACE:|\*\*RAG DOCUMENT SOURCES/.test(sessionContext) && !_isLiveQuery && !body.noCache && !body.deepResearch && body.mode !== "deep_research" && !body.response_format && !body.clarifyAnswers && modelPreference === "auto" && String(message || "").length >= 3 && String(message || "").length <= 500;
   let _cacheKey = null;
   let response = null;
   let _fromCache = false;
