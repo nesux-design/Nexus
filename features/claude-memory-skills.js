@@ -1,0 +1,749 @@
+/**
+ * NEXUS Frontier v2 — Claude-class Memory, Skills & Specialist Packs:
+ *   #7  Dreaming — Background Self-Improving Memory Engine (cron + on-demand)
+ *   #9  Memory Control Center + Sensitive-Topic Guard (view/edit/pin/pause/forget/export)
+ *   #10 Skills 2.0 (triggers, slash commands, steps, toolScope, edit history & rollback)
+ *   #13 Domain Agent Packs (Claude Finance style — 8 specialist packs w/ sub-agents)
+ */
+
+import {
+  nowIso, uid, slugify, userOk, jsonRes, errRes, safeParseJson,
+  sanitizeText, upsertIndex, removeFromIndex, readIndex,
+  computeLineDiff, jaccardScore, lexicalScore
+} from "./utils.js";
+
+// ═══════════════════════════════════════════════════════════════════════════
+// #9 MEMORY CONTROL CENTER + SENSITIVE-TOPIC GUARD
+// ═══════════════════════════════════════════════════════════════════════════
+
+const ALWAYS_BLOCKED_PATTERNS = [
+  { cat: "credentials", re: /\b(password|passwd|api[\s_-]?key|secret[\s_-]?key|access[\s_-]?token|bearer\s+[a-z0-9\-._]+|private[\s_-]?key|seed\s*phrase|recovery\s*code|cvv|otp\s*(?:is|:)?\s*\d{4,8})\b/i },
+  { cat: "credentials", re: /\b(sk-[a-zA-Z0-9]{16,}|AIza[0-9A-Za-z\-_]{30,}|ghp_[a-zA-Z0-9]{30,}|xoxb-[a-zA-Z0-9\-]+)\b/ },
+  { cat: "financial_secret", re: /\b(\d{4}[\s\-]?\d{4}[\s\-]?\d{4}[\s\-]?\d{4})\b/ }, // card-like 16 digits
+  { cat: "govt_id", re: /\b([A-Z]{5}\d{4}[A-Z])\b/ } // PAN-like format
+];
+
+const OPTIONAL_SENSITIVE_PATTERNS = [
+  { cat: "health", re: /\b(diagnos(?:ed|is)|prescription|medication|surgery|cancer|diabetes|HIV|depression|anxiety\s+disorder|bipolar|therapy|blood\s*pressure|symptom|medical\s+history|pregnant)\b/i },
+  { cat: "politics", re: /\b(voted\s+for|political\s+party|my\s+politics|democrat|republican|bjp|congress\s+party|left[- ]wing|right[- ]wing|election\s+vote)\b/i },
+  { cat: "religion", re: /\b(my\s+religion|i\s+convert(?:ed)?|atheist|agnostic|muslim|hindu|christian|sikh|buddhist|jewish)\b/i }
+];
+
+const DEFAULT_MEMORY_SETTINGS = {
+  enabled: true,
+  autoSave: true,
+  dreamingEnabled: true,
+  dreamingMode: "auto", // "auto" | "review"
+  dreamIntervalHours: 12,
+  allowSensitive: false,
+  blockedCategories: ["credentials", "financial_secret", "govt_id", "health", "politics", "religion"]
+};
+
+function memKey(userId) { return `explicit_memory:${userId}`; }
+function memSettingsKey(userId) { return `memory_settings:${userId}`; }
+
+export async function getMemorySettings(env, userId) {
+  const saved = await env.KV.get(memSettingsKey(userId), { type: "json" }).catch(() => null);
+  return { ...DEFAULT_MEMORY_SETTINGS, ...(saved && typeof saved === "object" ? saved : {}) };
+}
+
+export function checkSensitiveMemory(text, settings = DEFAULT_MEMORY_SETTINGS) {
+  const raw = String(text || "");
+  for (const p of ALWAYS_BLOCKED_PATTERNS) {
+    if (p.re.test(raw)) {
+      return { blocked: true, hardBlock: true, category: p.cat, reason: `Sensitive secret (${p.cat}) is never stored in memory.` };
+    }
+  }
+  const allowSensitive = !!settings?.allowSensitive;
+  const blockedCats = new Set(Array.isArray(settings?.blockedCategories) ? settings.blockedCategories : DEFAULT_MEMORY_SETTINGS.blockedCategories);
+  if (!allowSensitive) {
+    for (const p of OPTIONAL_SENSITIVE_PATTERNS) {
+      if (blockedCats.has(p.cat) && p.re.test(raw)) {
+        return { blocked: true, hardBlock: false, category: p.cat, reason: `Sensitive category (${p.cat}) skipped unless allowSensitive is enabled.` };
+      }
+    }
+  }
+  return { blocked: false, hardBlock: false, category: null, reason: null };
+}
+
+export function inferMemoryCategory(text) {
+  const s = String(text || "");
+  if (/\b(prefer|always|never|style|tone|hinglish|hindi|english|concise|bullet|format|don't like|hate)\b/i.test(s)) return "preference";
+  if (/\b(project|building|repo|worker|app|backend|frontend|stack|using|deploy)\b/i.test(s)) return "project";
+  if (/\b(goal|target|plan|want to|learning|exam|prep|deadline|launch)\b/i.test(s)) return "goal";
+  if (/\b(my name|i am|i'm|live in|from |work as|developer|student|founder)\b/i.test(s)) return "profile";
+  return "fact";
+}
+
+export async function handleMemorySettingsGet(env, auth) {
+  if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const settings = await getMemorySettings(env, auth.userId);
+  return jsonRes({ success: true, action: "memory_settings_get", settings, schemaVersion: 2 });
+}
+
+export async function handleMemorySettingsUpdate(env, auth, body) {
+  if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const prev = await getMemorySettings(env, auth.userId);
+  const next = {
+    enabled: body.enabled !== undefined ? !!body.enabled : prev.enabled,
+    autoSave: body.autoSave !== undefined ? !!body.autoSave : prev.autoSave,
+    dreamingEnabled: body.dreamingEnabled !== undefined ? !!body.dreamingEnabled : prev.dreamingEnabled,
+    dreamingMode: ["auto", "review"].includes(String(body.dreamingMode || prev.dreamingMode)) ? String(body.dreamingMode || prev.dreamingMode) : prev.dreamingMode,
+    dreamIntervalHours: Math.min(Math.max(Number(body.dreamIntervalHours ?? prev.dreamIntervalHours ?? 12), 1), 168),
+    allowSensitive: body.allowSensitive !== undefined ? !!body.allowSensitive : prev.allowSensitive,
+    blockedCategories: Array.isArray(body.blockedCategories)
+      ? body.blockedCategories.slice(0, 12).map((c) => sanitizeText(c, 32))
+      : prev.blockedCategories,
+    updatedAt: nowIso()
+  };
+  await env.KV.put(memSettingsKey(auth.userId), JSON.stringify(next));
+  return jsonRes({ success: true, action: "memory_settings_update", settings: next, schemaVersion: 2 });
+}
+
+export async function handleMemoryUpdate(env, auth, body) {
+  if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const id = String(body.memoryId || body.id || "").trim();
+  if (!id) return errRes("MEMORY_ID_REQUIRED", "memoryId is required", 400);
+  const settings = await getMemorySettings(env, auth.userId);
+  const list = (await env.KV.get(memKey(auth.userId), { type: "json" }).catch(() => [])) || [];
+  const idx = list.findIndex((m) => m && m.id === id);
+  if (idx < 0) return errRes("MEMORY_NOT_FOUND", "Memory not found", 404);
+
+  const updated = { ...list[idx] };
+  if (body.fact !== undefined) {
+    const newFact = sanitizeText(body.fact, 500);
+    if (!newFact) return errRes("FACT_REQUIRED", "fact cannot be empty", 400);
+    const guard = checkSensitiveMemory(newFact, settings);
+    if (guard.blocked) return errRes("SENSITIVE_MEMORY_BLOCKED", guard.reason, 422, { category: guard.category, hardBlock: guard.hardBlock });
+    updated.fact = newFact;
+  }
+  if (body.category !== undefined) updated.category = sanitizeText(body.category, 32);
+  if (body.pinned !== undefined) updated.pinned = !!body.pinned;
+  if (body.paused !== undefined) updated.paused = !!body.paused;
+  updated.updatedAt = nowIso();
+  list[idx] = updated;
+  await env.KV.put(memKey(auth.userId), JSON.stringify(list));
+  return jsonRes({ success: true, action: "memory_update", memory: updated, schemaVersion: 2 });
+}
+
+export async function handleMemoryPin(env, auth, body) {
+  return await handleMemoryUpdate(env, auth, { memoryId: body.memoryId || body.id, pinned: body.pinned !== undefined ? !!body.pinned : true });
+}
+
+export async function handleMemoryPause(env, auth, body) {
+  return await handleMemoryUpdate(env, auth, { memoryId: body.memoryId || body.id, paused: body.paused !== undefined ? !!body.paused : true });
+}
+
+export async function handleMemorySearch(env, auth, body) {
+  if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const query = sanitizeText(body.query || body.q || "", 200);
+  const category = body.category ? String(body.category).toLowerCase() : null;
+  const list = (await env.KV.get(memKey(auth.userId), { type: "json" }).catch(() => [])) || [];
+  let matches = list.filter((m) => m && (!category || String(m.category || "fact").toLowerCase() === category));
+  if (query) {
+    matches = matches
+      .map((m) => ({ ...m, score: lexicalScore(query, `${m.fact} ${m.category || ""}`) }))
+      .filter((m) => m.score > 0)
+      .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.score - a.score);
+  }
+  return jsonRes({ success: true, action: "memory_search", query, memories: matches, total: matches.length, schemaVersion: 2 });
+}
+
+export async function handleMemoryClear(env, auth, body) {
+  if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
+  if (body.confirm !== true) return errRes("CONFIRM_REQUIRED", "Pass confirm: true to clear memories", 400);
+  const keepPinned = body.keepPinned === true;
+  const list = (await env.KV.get(memKey(auth.userId), { type: "json" }).catch(() => [])) || [];
+  const next = keepPinned ? list.filter((m) => m && m.pinned) : [];
+  await env.KV.put(memKey(auth.userId), JSON.stringify(next));
+  return jsonRes({ success: true, action: "memory_clear", removed: list.length - next.length, remaining: next.length, schemaVersion: 2 });
+}
+
+export async function handleMemoryExport(env, auth) {
+  if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const memories = (await env.KV.get(memKey(auth.userId), { type: "json" }).catch(() => [])) || [];
+  const settings = await getMemorySettings(env, auth.userId);
+  return jsonRes({ success: true, action: "memory_export", exportedAt: nowIso(), settings, memories, total: memories.length, schemaVersion: 2 });
+}
+
+/** Returns prompt-injectable active memories (honors enabled=false, paused=true, pinned-first). */
+export function selectActiveMemories(rawMemories, settings, cap = 50) {
+  if (settings && settings.enabled === false) return [];
+  const arr = Array.isArray(rawMemories) ? rawMemories : [];
+  const active = arr.filter((m) => m && !m.paused && (m.fact || typeof m === "string"));
+  const pinned = active.filter((m) => !!m.pinned);
+  const rest = active.filter((m) => !m.pinned);
+  return [...pinned, ...rest].slice(0, cap);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// #7 DREAMING — BACKGROUND SELF-IMPROVING MEMORY ENGINE
+// ═══════════════════════════════════════════════════════════════════════════
+
+const DREAM_USERS_IDX = "dream:users_index";
+function dreamReportsKey(userId) { return `dream_reports:${userId}`; }
+function dreamPendingKey(userId) { return `dream_pending:${userId}`; }
+
+export async function registerUserForDreaming(env, userId) {
+  if (!userId || userId === "anonymous" || !env?.KV) return;
+  try {
+    await upsertIndex(env.KV, DREAM_USERS_IDX, { id: userId, lastActiveAt: Date.now() }, "id", 200);
+  } catch {}
+}
+
+export async function executeDreamCycle(env, userId, deps, opts = {}) {
+  const settings = await getMemorySettings(env, userId);
+  if (!opts.force && (!settings.enabled || !settings.dreamingEnabled)) {
+    return { skipped: true, reason: "dreaming_disabled" };
+  }
+
+  // Gather recent conversation snippets from KV index (0 KV.list())
+  const convIds = await readIndex(env.KV, `conv_index:${userId}`);
+  const historyIdx = await readIndex(env.KV, `history_idx:${userId}`);
+  const snippets = [];
+
+  for (const id of convIds.slice(0, 6)) {
+    const conv = await env.KV.get(`conv_data:${userId}:${id}`, { type: "json" }).catch(() => null);
+    if (!conv || !Array.isArray(conv.messages)) continue;
+    const sample = conv.messages.slice(-10).map((m) => `${m.role || "user"}: ${String(m.content || "").slice(0, 260)}`).join("\n");
+    if (sample) snippets.push(`### Chat: ${conv.title || id}\n${sample}`);
+  }
+  if (!snippets.length && historyIdx.length) {
+    for (const h of historyIdx.slice(0, 12)) {
+      if (h && (h.user || h.u)) snippets.push(`User: ${String(h.user || h.u).slice(0, 220)}\nAssistant: ${String(h.assistant || h.a || "").slice(0, 200)}`);
+    }
+  }
+
+  const existing = (await env.KV.get(memKey(userId), { type: "json" }).catch(() => [])) || [];
+  if (!snippets.length && existing.length < 2) {
+    return { skipped: true, reason: "not_enough_activity" };
+  }
+
+  const prompt = `You are a careful Memory Consolidation ("Dreaming") engine.
+Review the user's recent chats and existing memories. Extract ONLY durable, helpful facts/preferences/patterns — never one-off trivia, never passwords/OTPs/API keys/card numbers, never sensitive medical/political/religious claims unless explicitly instructed.
+
+Existing memories:
+${existing.slice(-30).map((m) => `- [${m.pinned ? "PINNED" : "normal"}] ${m.fact}`).join("\n") || "(none)"}
+
+Recent activity:
+${snippets.join("\n\n").slice(0, 8000) || "(none)"}
+
+Return ONLY valid JSON:
+{
+  "newMemories": [{"fact":"concise durable fact","category":"preference|profile|project|goal|fact","confidence":0.85}],
+  "patterns": ["observed recurring behavior or workflow"],
+  "optimizations": ["concrete suggestion to make repeat work faster/better for this user"]
+}
+Max 5 newMemories, 4 patterns, 4 optimizations. Skip duplicates of existing memories.`;
+
+  const aiOut = await deps.runLLM(prompt, [{ role: "user", content: prompt }], { webSearch: false, priority: "quality" });
+  const parsed = safeParseJson(aiOut?.response, { newMemories: [], patterns: [], optimizations: [] }) || {};
+  const rawNew = Array.isArray(parsed.newMemories) ? parsed.newMemories.slice(0, 6) : [];
+  const patterns = Array.isArray(parsed.patterns) ? parsed.patterns.slice(0, 5).map((p) => sanitizeText(p, 220)) : [];
+  const optimizations = Array.isArray(parsed.optimizations) ? parsed.optimizations.slice(0, 5).map((o) => sanitizeText(o, 220)) : [];
+
+  // Deduplicate existing unpinned memories (exact/near-identical Jaccard >= 0.82)
+  const working = [];
+  let mergedCount = 0;
+  for (const m of existing) {
+    if (!m || !m.fact) continue;
+    if (m.pinned) { working.push(m); continue; }
+    const dup = working.find((w) => !w.pinned && jaccardScore(w.fact, m.fact) >= 0.82);
+    if (dup) { mergedCount++; continue; }
+    working.push(m);
+  }
+
+  const mode = opts.mode || settings.dreamingMode || "auto";
+  const added = [];
+  const pending = [];
+  const blocked = [];
+
+  for (const cand of rawNew) {
+    const fact = sanitizeText(cand?.fact || cand, 360);
+    if (!fact || fact.length < 6) continue;
+    const guard = checkSensitiveMemory(fact, settings);
+    if (guard.blocked) { blocked.push({ fact: "[redacted]", category: guard.category, reason: guard.reason }); continue; }
+    const dup = [...working, ...added].some((w) => jaccardScore(w.fact, fact) >= 0.72);
+    if (dup) { mergedCount++; continue; }
+    const entry = {
+      id: uid("drm"),
+      fact,
+      category: sanitizeText(cand?.category || inferMemoryCategory(fact), 32),
+      confidence: Math.min(Math.max(Number(cand?.confidence) || 0.75, 0.1), 1),
+      source: "dreaming",
+      pinned: false,
+      paused: false,
+      savedAt: nowIso(),
+      updatedAt: nowIso()
+    };
+    if (mode === "review") pending.push(entry);
+    else added.push(entry);
+  }
+
+  if (mode !== "review" && (added.length || mergedCount > 0)) {
+    const nextList = [...working, ...added].slice(-200);
+    await env.KV.put(memKey(userId), JSON.stringify(nextList));
+  } else if (mode === "review" && pending.length) {
+    const prevPend = await readIndex(env.KV, dreamPendingKey(userId));
+    await env.KV.put(dreamPendingKey(userId), JSON.stringify([...pending, ...prevPend].slice(0, 30)));
+  }
+
+  const report = {
+    id: uid("dr"),
+    userId,
+    mode,
+    addedCount: added.length,
+    pendingCount: pending.length,
+    mergedCount,
+    blockedCount: blocked.length,
+    addedMemories: added.map((m) => ({ id: m.id, fact: m.fact, category: m.category })),
+    pendingMemories: pending.map((m) => ({ id: m.id, fact: m.fact, category: m.category })),
+    patterns,
+    optimizations,
+    model: aiOut?.model || "auto",
+    createdAt: nowIso()
+  };
+
+  await upsertIndex(env.KV, dreamReportsKey(userId), report, "id", 14);
+  await env.KV.put(`dream_last:${userId}`, String(Date.now()));
+  if (added.length || pending.length || optimizations.length) {
+    await env.KV.put(`pending_notification:${userId}`, `Dreaming complete: +${added.length} learned, ${pending.length} pending review, ${mergedCount} merged.`);
+  }
+  return { skipped: false, report };
+}
+
+export async function handleDreamRun(env, auth, body, deps) {
+  if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const out = await executeDreamCycle(env, auth.userId, deps, { force: true, mode: body.mode });
+  return jsonRes({ success: true, action: "dream_run", ...out, schemaVersion: 2 });
+}
+
+export async function handleDreamStatus(env, auth) {
+  if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const settings = await getMemorySettings(env, auth.userId);
+  const lastRun = Number(await env.KV.get(`dream_last:${auth.userId}`).catch(() => 0)) || null;
+  const pending = await readIndex(env.KV, dreamPendingKey(auth.userId));
+  const reports = await readIndex(env.KV, dreamReportsKey(auth.userId));
+  return jsonRes({
+    success: true, action: "dream_status",
+    enabled: settings.enabled && settings.dreamingEnabled,
+    mode: settings.dreamingMode,
+    intervalHours: settings.dreamIntervalHours,
+    lastRunAt: lastRun ? new Date(lastRun).toISOString() : null,
+    pendingCount: pending.length,
+    pending,
+    latestReport: reports[0] || null,
+    schemaVersion: 2
+  });
+}
+
+export async function handleDreamReports(env, auth) {
+  if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const reports = await readIndex(env.KV, dreamReportsKey(auth.userId));
+  return jsonRes({ success: true, action: "dream_reports", reports, total: reports.length, schemaVersion: 2 });
+}
+
+export async function handleDreamReview(env, auth, body) {
+  if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const id = String(body.candidateId || body.id || "").trim();
+  const decision = String(body.decision || "").toLowerCase();
+  if (!id || !["approve", "dismiss"].includes(decision)) {
+    return errRes("INVALID_REVIEW", "candidateId and decision ('approve'|'dismiss') required", 400);
+  }
+  const pending = await readIndex(env.KV, dreamPendingKey(auth.userId));
+  const item = pending.find((p) => p && p.id === id);
+  if (!item) return errRes("CANDIDATE_NOT_FOUND", "Pending dreamed memory not found", 404);
+  const nextPending = pending.filter((p) => p && p.id !== id);
+  await env.KV.put(dreamPendingKey(auth.userId), JSON.stringify(nextPending));
+
+  if (decision === "approve") {
+    const existing = (await env.KV.get(memKey(auth.userId), { type: "json" }).catch(() => [])) || [];
+    await env.KV.put(memKey(auth.userId), JSON.stringify([...existing, item].slice(-200)));
+  }
+  return jsonRes({ success: true, action: "dream_review", decision, id, remainingPending: nextPending.length, schemaVersion: 2 });
+}
+
+export async function runDueDreaming(env, deps) {
+  try {
+    const users = await readIndex(env.KV, DREAM_USERS_IDX);
+    if (!users.length) return { ran: 0 };
+    const now = Date.now();
+    let ran = 0;
+    for (const u of users) {
+      if (ran >= 1) break;
+      if (!u || !u.id) continue;
+      const settings = await getMemorySettings(env, u.id);
+      if (!settings.enabled || !settings.dreamingEnabled) continue;
+      const last = Number(await env.KV.get(`dream_last:${u.id}`).catch(() => 0)) || 0;
+      const intervalMs = Math.max(Number(settings.dreamIntervalHours || 12), 1) * 3600000;
+      if (last && now - last < intervalMs) continue;
+      const res = await executeDreamCycle(env, u.id, deps, { force: false });
+      if (!res.skipped) ran++;
+    }
+    return { ran };
+  } catch {
+    return { ran: 0 };
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// #10 SKILLS 2.0 — VERSIONED REUSABLE SKILLS + DIFF & ROLLBACK
+// ═══════════════════════════════════════════════════════════════════════════
+
+function skillKey(userId, id) { return `skill:${userId}:${id}`; }
+function skillsIdxKey(userId) { return `skills:${userId}`; }
+function skillHistKey(userId, id) { return `skill_hist:${userId}:${id}`; }
+
+export async function saveSkillV2(env, auth, body) {
+  if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const name = sanitizeText(body.name || "", 80);
+  const instructions = sanitizeText(body.instructions || body.prompt || body.content || "", 12000);
+  if (!name || !instructions) return errRes("SKILL_REQUIRED", "name and instructions are required", 400);
+
+  const id = slugify(body.id || body.skillId || name, 48);
+  const existing = await env.KV.get(skillKey(auth.userId, id), { type: "json" }).catch(() => null);
+  const version = existing ? (Number(existing.version) || 1) + 1 : 1;
+  const now = nowIso();
+  const slashCommand = slugify(String(body.slashCommand || existing?.slashCommand || id).replace(/^\//, ""), 28);
+
+  const skill = {
+    id,
+    name,
+    description: sanitizeText(body.description !== undefined ? body.description : (existing?.description || ""), 400),
+    instructions,
+    triggers: Array.isArray(body.triggers)
+      ? body.triggers.slice(0, 12).map((t) => sanitizeText(t, 40)).filter(Boolean)
+      : (existing?.triggers || []),
+    steps: Array.isArray(body.steps)
+      ? body.steps.slice(0, 12).map((s) => sanitizeText(typeof s === "string" ? s : s?.title || s?.step || "", 200)).filter(Boolean)
+      : (existing?.steps || []),
+    toolScope: Array.isArray(body.toolScope)
+      ? body.toolScope.slice(0, 16).map((t) => sanitizeText(t, 40)).filter(Boolean)
+      : (existing?.toolScope || []),
+    outputSchema: body.outputSchema !== undefined ? sanitizeText(body.outputSchema, 1000) : (existing?.outputSchema || ""),
+    tags: Array.isArray(body.tags) ? body.tags.slice(0, 10).map((t) => sanitizeText(t, 24)).filter(Boolean) : (existing?.tags || []),
+    slashCommand,
+    enabled: body.enabled !== undefined ? !!body.enabled : (existing ? existing.enabled !== false : true),
+    version,
+    editedBy: sanitizeText(body.editedBy || "user", 32),
+    usageCount: Number(existing?.usageCount || 0),
+    lastUsedAt: existing?.lastUsedAt || null,
+    createdAt: existing?.createdAt || now,
+    updatedAt: now
+  };
+
+  const diff = existing
+    ? computeLineDiff(existing.instructions || "", skill.instructions || "")
+    : { diff: "", additions: skill.instructions.split("\n").length, deletions: 0, summary: "initial version" };
+
+  const hist = await readIndex(env.KV, skillHistKey(auth.userId, id));
+  await env.KV.put(skillHistKey(auth.userId, id), JSON.stringify([
+    {
+      version, editedBy: skill.editedBy, diffSummary: diff.summary, diff: diff.diff,
+      snapshot: { name: skill.name, description: skill.description, instructions: skill.instructions, triggers: skill.triggers, steps: skill.steps, toolScope: skill.toolScope, outputSchema: skill.outputSchema, slashCommand: skill.slashCommand },
+      savedAt: now
+    },
+    ...hist
+  ].slice(0, 15)));
+
+  await env.KV.put(skillKey(auth.userId, id), JSON.stringify(skill));
+  await upsertIndex(env.KV, skillsIdxKey(auth.userId), {
+    id, name: skill.name, description: skill.description, slashCommand, version, enabled: skill.enabled, tags: skill.tags, updatedAt: now
+  }, "id", 40);
+
+  return jsonRes({ success: true, skill, diff, schemaVersion: 2 });
+}
+
+export async function handleSkillHistory(env, auth, body) {
+  if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const id = slugify(body.id || body.skillId || body.name, 48);
+  const skill = await env.KV.get(skillKey(auth.userId, id), { type: "json" }).catch(() => null);
+  if (!skill) return errRes("SKILL_NOT_FOUND", "No skill with that id", 404);
+  const hist = await readIndex(env.KV, skillHistKey(auth.userId, id));
+  return jsonRes({
+    success: true, action: "skill_history", skillId: id, currentVersion: skill.version || 1,
+    history: hist.map(({ snapshot, ...h }) => h), schemaVersion: 2
+  });
+}
+
+export async function handleSkillDiff(env, auth, body) {
+  if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const id = slugify(body.id || body.skillId || body.name, 48);
+  const fromV = Number(body.fromVersion);
+  const toV = Number(body.toVersion);
+  const hist = await readIndex(env.KV, skillHistKey(auth.userId, id));
+  const a = hist.find((h) => Number(h.version) === fromV);
+  const b = hist.find((h) => Number(h.version) === toV);
+  if (!a || !b) return errRes("VERSION_NOT_FOUND", "Requested versions not found in history", 404);
+  const diff = computeLineDiff(a.snapshot?.instructions || "", b.snapshot?.instructions || "");
+  return jsonRes({ success: true, action: "skill_diff", skillId: id, fromVersion: fromV, toVersion: toV, diff, schemaVersion: 2 });
+}
+
+export async function handleSkillRollback(env, auth, body) {
+  if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const id = slugify(body.id || body.skillId || body.name, 48);
+  const targetV = Number(body.version);
+  const hist = await readIndex(env.KV, skillHistKey(auth.userId, id));
+  const snap = hist.find((h) => Number(h.version) === targetV)?.snapshot;
+  if (!snap) return errRes("VERSION_NOT_FOUND", `Version ${targetV} not found`, 404);
+  return await saveSkillV2(env, auth, { id, ...snap, editedBy: `rollback:v${targetV}` });
+}
+
+export async function handleSkillExport(env, auth, body) {
+  if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const id = slugify(body.id || body.skillId || body.name, 48);
+  const skill = await env.KV.get(skillKey(auth.userId, id), { type: "json" }).catch(() => null);
+  if (!skill) return errRes("SKILL_NOT_FOUND", "No skill with that id", 404);
+  return jsonRes({
+    success: true, action: "skill_export",
+    bundle: {
+      format: "nexus-skill-v2",
+      name: skill.name, description: skill.description, instructions: skill.instructions,
+      triggers: skill.triggers || [], steps: skill.steps || [], toolScope: skill.toolScope || [],
+      outputSchema: skill.outputSchema || "", tags: skill.tags || [], slashCommand: skill.slashCommand || id
+    },
+    schemaVersion: 2
+  });
+}
+
+export async function handleSkillImport(env, auth, body) {
+  const b = body.bundle && typeof body.bundle === "object" ? body.bundle : body;
+  return await saveSkillV2(env, auth, { ...b, editedBy: "import" });
+}
+
+export async function matchUserSkillV2(env, userId, message, explicitSkillId = null) {
+  const index = await readIndex(env.KV, skillsIdxKey(userId));
+  const msg = String(message || "").trim();
+  if (!index.length && !explicitSkillId) return null;
+
+  let chosen = null;
+  let stripped = msg;
+  if (explicitSkillId) {
+    chosen = await env.KV.get(skillKey(userId, slugify(explicitSkillId, 48)), { type: "json" }).catch(() => null);
+  } else {
+    const slashMatch = msg.match(/^\/([a-z0-9_-]{2,28})\b\s*([\s\S]*)$/i);
+    if (slashMatch) {
+      const cmd = slugify(slashMatch[1], 28);
+      const hitMeta = index.find((s) => s && (slugify(s.slashCommand || s.id, 28) === cmd || slugify(s.id, 28) === cmd));
+      if (hitMeta) {
+        chosen = await env.KV.get(skillKey(userId, hitMeta.id), { type: "json" }).catch(() => null);
+        stripped = slashMatch[2].trim() || msg;
+      }
+    }
+    if (!chosen) {
+      const lower = msg.toLowerCase();
+      for (const item of index) {
+        if (!item || item.enabled === false) continue;
+        const full = await env.KV.get(skillKey(userId, item.id), { type: "json" }).catch(() => null);
+        if (!full || full.enabled === false) continue;
+        if ((full.triggers || []).some((t) => t && lower.includes(String(t).toLowerCase()))) {
+          chosen = full;
+          break;
+        }
+      }
+    }
+  }
+  if (!chosen || chosen.enabled === false) return null;
+  // Best-effort usage bump
+  try {
+    chosen.usageCount = Number(chosen.usageCount || 0) + 1;
+    chosen.lastUsedAt = nowIso();
+    await env.KV.put(skillKey(userId, chosen.id), JSON.stringify(chosen));
+  } catch {}
+
+  const stepsBlock = Array.isArray(chosen.steps) && chosen.steps.length
+    ? `\nSteps:\n${chosen.steps.map((s, i) => `${i + 1}. ${s}`).join("\n")}`
+    : "";
+  const schemaBlock = chosen.outputSchema ? `\nExpected output format:\n${chosen.outputSchema}` : "";
+  return {
+    skill: { id: chosen.id, name: chosen.name, version: chosen.version || 1, slashCommand: chosen.slashCommand || chosen.id },
+    prompt: `[Skill ${chosen.name} v${chosen.version || 1}]\nFollow these rules for this turn. Do not announce the skill.\n${chosen.instructions}${stepsBlock}${schemaBlock}\n\nUser:\n${stripped}`
+  };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// #13 DOMAIN AGENT PACKS (Claude Finance style — 8 Packs w/ Sub-Agents)
+// ═══════════════════════════════════════════════════════════════════════════
+
+export const DOMAIN_AGENT_PACKS = [
+  {
+    id: "coding_architect", name: "Coding Architect Pack", category: "engineering", emoji: "🛠️",
+    description: "Staff-level architecture, minimal diff reviews, security & performance audits.",
+    systemPrompt: "You are a principal software architect. Prioritize minimal safe diffs, edge cases, failure modes, security boundaries, and concrete runnable tests. Never hand-wave.",
+    outputTemplate: "## Design Summary\n## Tradeoffs Table\n## Concrete Changes / Diff\n## Risks & Tests",
+    toolScope: ["github", "cloudflare", "sentry", "linear"],
+    starterPrompts: ["Review this Worker endpoint for latency and security", "Design a D1 schema for multi-tenant workspaces"],
+    subAgents: [
+      { id: "diff_reviewer", name: "Diff Reviewer", focus: "Spots subtle bugs, race conditions, security flaws, and missing checks in diffs." },
+      { id: "perf_tuner", name: "Performance Tuner", focus: "Analyzes CPU, memory, DB queries, caching, and bundle bottlenecks." }
+    ]
+  },
+  {
+    id: "finance_analyst", name: "Finance Analyst Pack", category: "finance", emoji: "📊",
+    description: "Budgeting, unit economics, SaaS KPIs, India tax estimates, and risk modeling.",
+    systemPrompt: "You are a rigorous financial analyst. Show formulas explicitly, separate assumptions from verified facts, use markdown tables with INR/USD clarity, and state clearly that this is analysis, not licensed financial advice.",
+    outputTemplate: "## Key Numbers\n## Breakdown Table\n## Sensitivity & Risks\n## Actionable Next Steps",
+    toolScope: ["stripe", "airtable", "googleDrive"],
+    starterPrompts: ["Build a 12-month SaaS burn rate & runway model", "Audit my monthly expenses and flag savings"],
+    subAgents: [
+      { id: "budget_tracker", name: "Budget Tracker", focus: "Categorizes spend, finds leaks, builds 50/30/20 or zero-based budgets." },
+      { id: "tax_estimator_in", name: "India Tax Estimator", focus: "Compares Old vs New tax regime slabs with deductions cleanly marked as estimates." },
+      { id: "unit_economics", name: "Unit Economics Analyst", focus: "Calculates CAC, LTV, payback period, gross margin, and break-even." }
+    ]
+  },
+  {
+    id: "study_coach", name: "Study Coach Pack", category: "education", emoji: "🎓",
+    description: "Feynman explanations, exam drills, active recall, and SM-2 spaced repetition.",
+    systemPrompt: "You are a high-impact tutor. Break hard topics from first principles, quiz actively instead of lecturing endlessly, catch misconceptions directly, and finish with 2 recall prompts.",
+    outputTemplate: "## Intuitive Explanation\n## Formal Concept & Example\n## Common Traps\n## Quick Recall Check",
+    toolScope: ["notion", "googleDrive"],
+    starterPrompts: ["Teach dynamic programming from scratch with 3 drills", "Make an exam revision schedule for 14 days"],
+    subAgents: [
+      { id: "feynman_tutor", name: "Feynman Tutor", focus: "Simplifies complex topics using everyday analogies before formalizing." },
+      { id: "mock_examiner", name: "Mock Examiner", focus: "Writes realistic timed questions and grades answers strictly with rubrics." }
+    ]
+  },
+  {
+    id: "content_strategist", name: "Content Strategist Pack", category: "marketing", emoji: "🎬",
+    description: "Hooks, video scripts, X/LinkedIn threads, SEO outlines, and brand voice.",
+    systemPrompt: "You are a sharp content strategist. Lead with high-retention hooks, eliminate corporate fluff, tailor pacing to platform format, and offer 3 distinct angle variants.",
+    outputTemplate: "## 3 Hook Options\n## Full Outline / Script\n## Retention Tips\n## CTA Variants",
+    toolScope: ["notion", "canva", "figma", "twitter"],
+    starterPrompts: ["Write a 60-second YouTube Short script on AI agents", "Turn this changelog into a viral LinkedIn post"],
+    subAgents: [
+      { id: "hook_lab", name: "Hook Lab", focus: "Generates high-curiosity, zero-clickbait opening lines." },
+      { id: "repurposer", name: "Multi-Platform Repurposer", focus: "Adapts one core piece into X thread, carousel, and short video." }
+    ]
+  },
+  {
+    id: "career_coach", name: "Career Coach Pack", category: "career", emoji: "🚀",
+    description: "Resume impact audits, STAR interview drills, and salary negotiation scripts.",
+    systemPrompt: "You are an experienced hiring manager and career coach. Push for quantified outcomes (metrics), critique weak bullets bluntly and constructively, and provide ready-to-send scripts.",
+    outputTemplate: "## Diagnostic\n## Before → After Upgrades\n## Practice Drill / Script",
+    toolScope: ["linkedin", "googleDrive", "notion"],
+    starterPrompts: ["Rewrite my backend engineer resume bullets for impact", "Run a tough system-design mock interview"],
+    subAgents: [
+      { id: "resume_auditor", name: "Resume Auditor", focus: "Flags fluff, ATS gaps, and rewrites bullets with measurable impact." },
+      { id: "negotiation_coach", name: "Offer Negotiator", focus: "Prepares anchored counter-offer emails and objection handling." }
+    ]
+  },
+  {
+    id: "research_analyst", name: "Research Analyst Pack", category: "research", emoji: "🔬",
+    description: "Evidence matrices, contrarian checks, claim verification, and executive briefs.",
+    systemPrompt: "You are an investigative analyst. Distinguish verified primary sources from commentary, highlight conflicting evidence explicitly, avoid fabricated citations, and present balanced conclusions.",
+    outputTemplate: "## Executive Brief\n## Evidence Matrix\n## Counter-Arguments & Gaps\n## Verdict & Confidence",
+    toolScope: ["notion", "googleDrive"],
+    starterPrompts: ["Compare Postgres vs D1 vs Turso for edge apps", "Build a bear vs bull thesis for this market"],
+    subAgents: [
+      { id: "fact_auditor", name: "Fact Auditor", focus: "Challenges claims, flags missing evidence, and isolates unverified numbers." }
+    ]
+  },
+  {
+    id: "product_manager", name: "Product Manager Pack", category: "product", emoji: "🧭",
+    description: "Crisp PRDs, RICE scoring, user stories, edge cases, and launch checklists.",
+    systemPrompt: "You are a senior product manager. Anchor every proposal in user problem, measurable success metrics, explicit non-goals, edge cases, and phased rollout.",
+    outputTemplate: "## Problem & Target User\n## Metrics & Non-Goals\n## Spec & Edge Cases\n## Rollout Plan",
+    toolScope: ["linear", "asana", "notion", "figma", "slack"],
+    starterPrompts: ["Write a 1-page PRD for shared project workspaces", "Prioritize these 8 roadmap ideas using RICE"],
+    subAgents: [
+      { id: "prd_writer", name: "PRD Writer", focus: "Produces tightly scoped, engineering-ready product specs." }
+    ]
+  },
+  {
+    id: "legal_contract_reviewer", name: "Contract Reviewer Pack", category: "legal", emoji: "⚖️",
+    description: "Clause risk flags, redline wording, liability checks, and plain-English summaries.",
+    systemPrompt: "You assist with contract reading and risk spotting. Summarize clauses in plain English, flag asymmetric risks (IP, indemnity, lock-in, termination, payment terms), suggest balanced redlines, and include a brief note that this is not formal legal advice.",
+    outputTemplate: "## Plain-English Summary\n## Risk Table (High/Medium/Low)\n## Suggested Redlines\n## Questions to Confirm",
+    toolScope: ["googleDrive", "notion"],
+    starterPrompts: ["Review this freelance MSA for hidden IP traps", "Compare these two SaaS vendor DPAs"],
+    subAgents: [
+      { id: "clause_flagger", name: "Clause Risk Flagger", focus: "Extracts liability, IP, renewal, and non-compete clauses with risk ratings." }
+    ]
+  }
+];
+
+export function handleAgentPacksList() {
+  return jsonRes({
+    success: true,
+    action: "agent_packs_list",
+    packs: DOMAIN_AGENT_PACKS.map(({ systemPrompt, ...rest }) => rest),
+    total: DOMAIN_AGENT_PACKS.length,
+    schemaVersion: 2
+  });
+}
+
+export function handleAgentPackGet(body) {
+  const id = slugify(body.packId || body.id || "", 40).replace(/-/g, "_");
+  const pack = DOMAIN_AGENT_PACKS.find((p) => p.id === id || p.id.replace(/_/g, "-") === slugify(body.packId || body.id || "", 40));
+  if (!pack) return errRes("PACK_NOT_FOUND", "Domain agent pack not found", 404);
+  return jsonRes({ success: true, action: "agent_pack_get", pack, schemaVersion: 2 });
+}
+
+export async function handleAgentPackRun(env, auth, body, deps) {
+  const raw = String(body.packId || body.id || "").trim();
+  const pack = DOMAIN_AGENT_PACKS.find((p) => p.id === raw || p.id === slugify(raw, 40).replace(/-/g, "_"));
+  if (!pack) return errRes("PACK_NOT_FOUND", "Domain agent pack not found", 404);
+  const message = sanitizeText(body.message || body.prompt || body.input || "", 8000);
+  if (!message) return errRes("MESSAGE_REQUIRED", "message is required", 400);
+
+  const subId = body.subAgent || body.subAgentId || null;
+  const sub = subId ? (pack.subAgents || []).find((s) => s.id === subId) : null;
+  let extraCtx = "";
+  if (body.useWebSearch === true && deps.search) {
+    try {
+      const sr = await deps.search(message.slice(0, 120));
+      if (sr?.content) extraCtx += `\n\nLive web research:\n${String(sr.content).slice(0, 4000)}`;
+    } catch {}
+  }
+  if (body.useRag === true && userOk(auth) && deps.ragSearch) {
+    try {
+      const hits = await deps.ragSearch(env, auth.userId, message, 4, body.ragDocIds || null);
+      if (hits?.length) extraCtx += `\n\nRAG document context:\n${hits.map((h) => `${h.citation}: ${h.text}`).join("\n\n")}`;
+    } catch {}
+  }
+
+  const sys = `${pack.systemPrompt}${sub ? `\n\nActive Sub-Agent: ${sub.name} — ${sub.focus}` : ""}\n\nPreferred structure:\n${pack.outputTemplate}`;
+  const out = await deps.runLLM(`${sys}${extraCtx}\n\nUser request:\n${message}`, [
+    { role: "system", content: sys },
+    { role: "user", content: `${message}${extraCtx}` }
+  ], { webSearch: false, priority: "quality", taskType: pack.category === "engineering" ? "code" : "general" });
+
+  return jsonRes({
+    success: true,
+    action: "agent_pack_run",
+    pack: { id: pack.id, name: pack.name, category: pack.category, subAgent: sub ? sub.id : null },
+    response: String(out?.response || ""),
+    model: out?.model || "auto",
+    schemaVersion: 2
+  });
+}
+
+export async function handleAgentPackInstall(env, auth, body, installBotFn) {
+  if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const raw = String(body.packId || body.id || "").trim();
+  const pack = DOMAIN_AGENT_PACKS.find((p) => p.id === raw || p.id === slugify(raw, 40).replace(/-/g, "_"));
+  if (!pack) return errRes("PACK_NOT_FOUND", "Domain agent pack not found", 404);
+  const target = String(body.as || "bot").toLowerCase();
+  if (target === "skill") {
+    return await saveSkillV2(env, auth, {
+      id: `pack-${pack.id}`,
+      name: pack.name,
+      description: pack.description,
+      instructions: `${pack.systemPrompt}\n\nStructure:\n${pack.outputTemplate}`,
+      toolScope: pack.toolScope,
+      tags: [pack.category, "pack"],
+      slashCommand: pack.id.replace(/_/g, "-"),
+      editedBy: `pack:${pack.id}`
+    });
+  }
+  return await installBotFn(env, auth, {
+    name: pack.name.replace(/ Pack$/, ""),
+    handle: pack.id.replace(/_/g, "-"),
+    avatarEmoji: pack.emoji,
+    role: pack.category,
+    description: pack.description,
+    instructions: `${pack.systemPrompt}\n\nStructure:\n${pack.outputTemplate}`,
+    toolScope: pack.toolScope,
+    editedBy: `pack:${pack.id}`
+  }, false);
+}

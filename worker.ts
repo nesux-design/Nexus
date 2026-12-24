@@ -156,6 +156,116 @@ import {
   callCustomMcpTool,
   setCustomMcpCredentials
 } from "./mcp-client.js";
+import {
+  handleBotSave,
+  handleBotList,
+  handleBotGet,
+  handleBotDelete,
+  handleBotHistory,
+  handleBotRollback,
+  handleBotChat,
+  handleBotHandoff,
+  resolveBotFromMessage,
+  buildBotPromptPrefix,
+  recordBotMemoryTurn,
+  handleWikiCreate,
+  handleWikiUpdate,
+  handleWikiList,
+  handleWikiGet,
+  handleWikiRollback,
+  handleWikiShare,
+  handleWikiDelete,
+  handleWikiPublicRoute,
+  runDueWikiRefreshes,
+  buildStructuredActionCard,
+  handleActionCard,
+  handleCardReact,
+  handleCardSavedList,
+  handleTelegramBotConfig,
+  handleTelegramBotStatus,
+  processTelegramEvent,
+  handleTelegramWebhook,
+  runDueTelegramFollowUps,
+  handleImageEditV2
+} from "./features/grok-pack.js";
+import {
+  getMemorySettings,
+  checkSensitiveMemory,
+  inferMemoryCategory,
+  selectActiveMemories,
+  handleMemorySettingsGet,
+  handleMemorySettingsUpdate,
+  handleMemoryUpdate,
+  handleMemoryPin,
+  handleMemoryPause,
+  handleMemorySearch,
+  handleMemoryClear,
+  handleMemoryExport,
+  registerUserForDreaming,
+  handleDreamRun,
+  handleDreamStatus,
+  handleDreamReports,
+  handleDreamReview,
+  runDueDreaming,
+  saveSkillV2,
+  handleSkillHistory,
+  handleSkillDiff,
+  handleSkillRollback,
+  handleSkillExport,
+  handleSkillImport,
+  matchUserSkillV2,
+  handleAgentPacksList,
+  handleAgentPackGet,
+  handleAgentPackRun,
+  handleAgentPackInstall
+} from "./features/claude-memory-skills.js";
+import {
+  handleOutcomeRun,
+  handleOutcomeList,
+  handleOutcomeGet,
+  handleOutcomeRetry,
+  handleOutcomeDelete,
+  runDueOutcomes,
+  handleDispatchCreate,
+  handleDispatchList,
+  handleDispatchGet,
+  handleDispatchTick,
+  handleDispatchSteer,
+  handleDispatchControl,
+  handleDispatchDelete,
+  runDueDispatches,
+  handleLiveArtifactCreate,
+  handleLiveArtifactList,
+  handleLiveArtifactGet,
+  handleLiveArtifactUpdate,
+  handleLiveArtifactShare,
+  handleLiveArtifactDelete,
+  handleArtifactStateHttp
+} from "./features/claude-agent-ops.js";
+import {
+  handleProjectInviteCreate,
+  handleProjectInviteJoin,
+  handleProjectSharedList,
+  handleProjectMembersList,
+  handleProjectMemberRole,
+  handleProjectMemberRemove,
+  handleGroupThreadCreate,
+  handleGroupThreadList,
+  handleGroupThreadMessages,
+  handleGroupThreadSend,
+  handlePulseSettings,
+  handlePulseGenerate,
+  handlePulseFeed,
+  handlePulseFeedback,
+  runDuePulse,
+  discoverAppsForInput,
+  handleAppDiscover,
+  handleAppActionConfirm,
+  parseStructuredDocument,
+  buildStructuredRagChunks,
+  handleRagParsePreview,
+  handleRagQueryTable
+} from "./features/chatgpt-collab-rag.js";
 var __defProp2 = Object.defineProperty;
 var __name2 = /* @__PURE__ */ __name((target, value) => __defProp2(target, "name", { value, configurable: true }), "__name");
 var __defProp22 = Object.defineProperty;
@@ -1882,9 +1992,18 @@ var MemorySystem = /* @__PURE__ */ __name2(class {
       return false;
     }
   }
-  async saveExplicitMemory(fact) {
+  async saveExplicitMemory(fact, opts) {
     if (!this.kv || !fact) return { success: false, error: "No KV or empty fact" };
     try {
+      const settings = await getMemorySettings(this.env, this.userId);
+      if (settings.enabled === false) {
+        return { success: false, error: "Memory is disabled in your settings", code: "MEMORY_DISABLED" };
+      }
+      const cleanFact = String(fact).substring(0, 500);
+      const guard = checkSensitiveMemory(cleanFact, settings);
+      if (guard.blocked) {
+        return { success: false, error: guard.reason, code: "SENSITIVE_MEMORY_BLOCKED", category: guard.category, hardBlock: guard.hardBlock };
+      }
       const key = "explicit_memory:" + this.userId;
       const existing = await this.kv.get(key, { type: "json" }) || [];
       let userRow = { plan: "free", isPremium: false };
@@ -1893,7 +2012,17 @@ var MemorySystem = /* @__PURE__ */ __name2(class {
       if (maxMem !== Infinity && existing.length >= maxMem) {
         return { success: false, error: "Explicit memory limit reached for your plan", code: "MEMORY_LIMIT", limit: maxMem, used: existing.length, plan: userRow.plan || "free" };
       }
-      const newEntry = { id: crypto.randomUUID(), fact: String(fact).substring(0, 500), savedAt: (/* @__PURE__ */ new Date()).toISOString() };
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const newEntry = {
+        id: crypto.randomUUID(),
+        fact: cleanFact,
+        category: (opts && opts.category) || inferMemoryCategory(cleanFact),
+        pinned: !!(opts && opts.pinned),
+        paused: !!(opts && opts.paused),
+        source: (opts && opts.source) || "explicit",
+        savedAt: now,
+        updatedAt: now
+      };
       const keep = maxMem === Infinity ? 5000 : maxMem;
       const updated = [...existing, newEntry].slice(-keep);
       await this.kv.put(key, JSON.stringify(updated));
@@ -1927,7 +2056,10 @@ var MemorySystem = /* @__PURE__ */ __name2(class {
   async getExplicitMemoriesText() {
     const memories = await this.listExplicitMemories();
     if (!memories || memories.length === 0) return "";
-    const lines = memories.map((m) => "- " + m.fact).join("\n");
+    const settings = await getMemorySettings(this.env, this.userId);
+    const active = selectActiveMemories(memories, settings, 50);
+    if (!active.length) return "";
+    const lines = active.map((m) => "- " + m.fact).join("\n");
     return "## \u{1F9E0} What you know about this user (explicitly saved, always trust this):\n" + lines + "\n";
   }
   async searchVector(query, limit) {
@@ -1937,8 +2069,11 @@ var MemorySystem = /* @__PURE__ */ __name2(class {
       const embedding = await generateEmbedding(this.env, query);
       if (!embedding)
         return [];
-      const results = await this.vector.query(embedding, { topK: limit || 5, filter: { userId: this.userId } });
-      return results.matches || [];
+      const vals = Array.isArray(embedding) ? embedding : Object.values(embedding);
+      const results = await this.vector.query(vals, { topK: Math.max((limit || 5) * 4, 20), returnMetadata: "all" });
+      return ((results && results.matches) || [])
+        .filter((m) => m && m.metadata && m.metadata.userId === this.userId)
+        .slice(0, limit || 5);
     } catch (e) {
       return [];
     }
@@ -8941,8 +9076,14 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
         });
       }
       const memSystem = new MemorySystem(env2, auth.userId, auth.supabase);
-      const saveResult = await memSystem.saveExplicitMemory(body.fact);
+      const saveResult = await memSystem.saveExplicitMemory(body.fact, {
+        category: body.category,
+        pinned: body.pinned,
+        paused: body.paused,
+        source: "explicit"
+      });
       return new Response(JSON.stringify(saveResult), {
+        status: saveResult && saveResult.code === "SENSITIVE_MEMORY_BLOCKED" ? 422 : 200,
         headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
       });
     }
@@ -9194,6 +9335,186 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       return await handleApprovalDecide(env2, auth, body);
     case "verify_citations":
       return await handleVerifyCitationsAction(env2, auth, body);
+    // ── Frontier v2 (2026-12): Grok #2-#6, Claude #7-#13, ChatGPT #14-#17 ──
+    case "bot_create":
+      return await handleBotSave(env2, auth, body, false);
+    case "bot_update":
+      return await handleBotSave(env2, auth, body, true);
+    case "bot_list":
+      return await handleBotList(env2, auth);
+    case "bot_get":
+      return await handleBotGet(env2, auth, body);
+    case "bot_delete":
+      return await handleBotDelete(env2, auth, body);
+    case "bot_history":
+      return await handleBotHistory(env2, auth, body);
+    case "bot_rollback":
+      return await handleBotRollback(env2, auth, body);
+    case "bot_chat":
+      return await handleBotChat(env2, auth, body, buildFrontierV2Deps(env2));
+    case "bot_handoff":
+      return await handleBotHandoff(env2, auth, body, buildFrontierV2Deps(env2));
+    case "wiki_create":
+      return await handleWikiCreate(env2, auth, body, buildFrontierV2Deps(env2));
+    case "wiki_update":
+    case "wiki_refresh":
+      return await handleWikiUpdate(env2, auth, action === "wiki_refresh" ? { ...body, useResearch: true, reason: "Manual refresh" } : body, buildFrontierV2Deps(env2));
+    case "wiki_list":
+      return await handleWikiList(env2, auth);
+    case "wiki_get":
+      return await handleWikiGet(env2, auth, body);
+    case "wiki_rollback":
+      return await handleWikiRollback(env2, auth, body);
+    case "wiki_share":
+      return await handleWikiShare(env2, auth, body, CONFIG.WORKER_URL);
+    case "wiki_delete":
+      return await handleWikiDelete(env2, auth, body);
+    case "action_card":
+      return await handleActionCard(env2, auth, body, buildFrontierV2Deps(env2));
+    case "card_react":
+      return await handleCardReact(env2, auth, body);
+    case "card_saved_list":
+      return await handleCardSavedList(env2, auth);
+    case "telegram_bot_config":
+      return await handleTelegramBotConfig(env2, auth, body);
+    case "telegram_bot_status":
+      return await handleTelegramBotStatus(env2, auth);
+    case "telegram_process_event": {
+      if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+      const out = await processTelegramEvent(env2, auth.userId, body.update || body, buildFrontierV2Deps(env2));
+      return jsonResponse({ success: true, action: "telegram_process_event", ...out, schemaVersion: 2 });
+    }
+    case "telegram_followups_run": {
+      if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+      const out = await runDueTelegramFollowUps(env2);
+      return jsonResponse({ success: true, action: "telegram_followups_run", ...out, schemaVersion: 2 });
+    }
+    case "image_edit_v2":
+      return await handleImageEditV2(env2, auth, body, buildFrontierV2Deps(env2));
+    case "memory_settings_get":
+      return await handleMemorySettingsGet(env2, auth);
+    case "memory_settings_update":
+      return await handleMemorySettingsUpdate(env2, auth, body);
+    case "memory_update":
+      return await handleMemoryUpdate(env2, auth, body);
+    case "memory_pin":
+      return await handleMemoryPin(env2, auth, body);
+    case "memory_pause":
+      return await handleMemoryPause(env2, auth, body);
+    case "memory_search":
+      return await handleMemorySearch(env2, auth, body);
+    case "memory_clear":
+      return await handleMemoryClear(env2, auth, body);
+    case "memory_export":
+      return await handleMemoryExport(env2, auth);
+    case "dream_run":
+      return await handleDreamRun(env2, auth, body, buildFrontierV2Deps(env2));
+    case "dream_status":
+      return await handleDreamStatus(env2, auth);
+    case "dream_reports":
+      return await handleDreamReports(env2, auth);
+    case "dream_review":
+      return await handleDreamReview(env2, auth, body);
+    case "skill_history":
+      return await handleSkillHistory(env2, auth, body);
+    case "skill_diff":
+      return await handleSkillDiff(env2, auth, body);
+    case "skill_rollback":
+      return await handleSkillRollback(env2, auth, body);
+    case "skill_export":
+      return await handleSkillExport(env2, auth, body);
+    case "skill_import":
+      return await handleSkillImport(env2, auth, body);
+    case "skill_match": {
+      if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+      const hit = await matchUserSkillV2(env2, auth.userId, body.message || body.input || "", body.skillId || null);
+      return jsonResponse({ success: true, action: "skill_match", matched: !!hit, skill: hit ? hit.skill : null, schemaVersion: 2 });
+    }
+    case "agent_packs_list":
+      return handleAgentPacksList();
+    case "agent_pack_get":
+      return handleAgentPackGet(body);
+    case "agent_pack_run":
+      return await handleAgentPackRun(env2, auth, body, buildFrontierV2Deps(env2));
+    case "agent_pack_install":
+      return await handleAgentPackInstall(env2, auth, body, handleBotSave);
+    case "outcome_run":
+    case "outcome_create":
+      return await handleOutcomeRun(env2, auth, action === "outcome_create" ? { ...body, async: body.async !== false } : body, buildFrontierV2Deps(env2));
+    case "outcome_list":
+      return await handleOutcomeList(env2, auth);
+    case "outcome_get":
+      return await handleOutcomeGet(env2, auth, body);
+    case "outcome_retry":
+      return await handleOutcomeRetry(env2, auth, body, buildFrontierV2Deps(env2));
+    case "outcome_delete":
+      return await handleOutcomeDelete(env2, auth, body);
+    case "dispatch_create":
+      return await handleDispatchCreate(env2, auth, body, buildFrontierV2Deps(env2));
+    case "dispatch_list":
+      return await handleDispatchList(env2, auth);
+    case "dispatch_get":
+      return await handleDispatchGet(env2, auth, body);
+    case "dispatch_tick":
+      return await handleDispatchTick(env2, auth, body, buildFrontierV2Deps(env2));
+    case "dispatch_steer":
+      return await handleDispatchSteer(env2, auth, body);
+    case "dispatch_pause":
+      return await handleDispatchControl(env2, auth, body, "paused");
+    case "dispatch_resume":
+      return await handleDispatchControl(env2, auth, body, "running");
+    case "dispatch_cancel":
+      return await handleDispatchControl(env2, auth, body, "cancelled");
+    case "dispatch_delete":
+      return await handleDispatchDelete(env2, auth, body);
+    case "artifact_live_create":
+      return await handleLiveArtifactCreate(env2, auth, body, CONFIG.WORKER_URL);
+    case "artifact_live_list":
+      return await handleLiveArtifactList(env2, auth);
+    case "artifact_live_get":
+      return await handleLiveArtifactGet(env2, auth, body);
+    case "artifact_live_update":
+      return await handleLiveArtifactUpdate(env2, auth, body);
+    case "artifact_live_share":
+      return await handleLiveArtifactShare(env2, auth, body, CONFIG.WORKER_URL);
+    case "artifact_live_delete":
+      return await handleLiveArtifactDelete(env2, auth, body);
+    case "project_invite_create":
+      return await handleProjectInviteCreate(env2, auth, body);
+    case "project_invite_join":
+      return await handleProjectInviteJoin(env2, auth, body);
+    case "project_shared_list":
+      return await handleProjectSharedList(env2, auth);
+    case "project_members_list":
+      return await handleProjectMembersList(env2, auth, body);
+    case "project_member_role":
+      return await handleProjectMemberRole(env2, auth, body);
+    case "project_member_remove":
+      return await handleProjectMemberRemove(env2, auth, body);
+    case "group_thread_create":
+      return await handleGroupThreadCreate(env2, auth, body);
+    case "group_thread_list":
+      return await handleGroupThreadList(env2, auth, body);
+    case "group_thread_messages":
+      return await handleGroupThreadMessages(env2, auth, body);
+    case "group_thread_send":
+      return await handleGroupThreadSend(env2, auth, body, buildFrontierV2Deps(env2));
+    case "pulse_settings":
+      return await handlePulseSettings(env2, auth, body);
+    case "pulse_generate":
+      return await handlePulseGenerate(env2, auth, body, buildFrontierV2Deps(env2));
+    case "pulse_feed":
+      return await handlePulseFeed(env2, auth);
+    case "pulse_feedback":
+      return await handlePulseFeedback(env2, auth, body);
+    case "app_discover":
+      return await handleAppDiscover(env2, auth, body, buildFrontierV2Deps(env2));
+    case "app_action_confirm":
+      return await handleAppActionConfirm(env2, auth, body, buildFrontierV2Deps(env2));
+    case "rag_parse_preview":
+      return await handleRagParsePreview(body);
+    case "rag_query_table":
+      return await handleRagQueryTable(env2, auth, body);
         case "mcp_connectors": {
       let remote = [];
       try { remote = await listMcpConnectors(env2, auth.userId); } catch (_) {}
@@ -9520,11 +9841,26 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   if (!message || !String(message).trim()) {
     return apiError("EMPTY_MESSAGE", "message is required", 400);
   }
+  let _activeBotMeta = null;
+  let _botPrefix = "";
   if (auth.userId && auth.userId !== "anonymous") {
     try {
       const skilled = await applyUserSkills(env2, auth.userId, message, body.skillId || body.skill || null);
       if (skilled) message = skilled;
     } catch (_) {}
+    if (!(body.temporary === true || body.incognito === true)) {
+      if (ctx && ctx.waitUntil) ctx.waitUntil(registerUserForDreaming(env2, auth.userId).catch(() => {}));
+      try {
+        const botMatch = body.botId
+          ? await resolveBotFromMessage(env2, auth.userId, "@" + String(body.botId).replace(/^@/, "") + " " + String(message))
+          : await resolveBotFromMessage(env2, auth.userId, message);
+        if (botMatch && botMatch.bot) {
+          _botPrefix = await buildBotPromptPrefix(env2, auth.userId, botMatch.bot, true);
+          _activeBotMeta = { id: botMatch.bot.id, handle: botMatch.bot.handle, name: botMatch.bot.name, avatarEmoji: botMatch.bot.avatarEmoji, role: botMatch.bot.role, version: botMatch.bot.version };
+          message = botMatch.strippedMessage;
+        }
+      } catch (_) {}
+    }
   }
   // Pure current-time — never search
   const pureTimeRe = /^(what('?s| is)? (the )?(current )?time( now)?|current time|abhi (kitna|kya) (baja|time)|time (kya|kitna) (hai|hua)|what time is it( now)?|kitna baja hai|abhi ka time)[?.!\s]*$/i;
@@ -9587,6 +9923,9 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
       }
     } catch (_) {}
   }
+  if (_botPrefix) {
+    _projectContext = _botPrefix + (_projectContext ? "\n\n" + _projectContext : "");
+  }
   const effectiveStyle = responseStyle !== "normal" ? responseStyle : (_projectStyle || "normal");
   // PHASE4_MEMORY_SHIP — extract fact text, not whole utterance (skip in temporary/incognito chat)
   if (!isTemporaryChat && message && /\b(remember|yaad\s*rakh|yaad rakhna)/i.test(message) && auth.userId && auth.userId !== "anonymous") {
@@ -9647,7 +9986,9 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
             if (hist) context = context + "\n\n**Conversation history:**\n" + hist;
           }
         }
-        const facts = await streamMem.listExplicitMemories();
+        const factsRaw = await streamMem.listExplicitMemories();
+        const memSettingsStream = await getMemorySettings(env2, auth.userId);
+        const facts = selectActiveMemories(factsRaw, memSettingsStream, 50);
         if (Array.isArray(facts) && facts.length) {
           let userRowMem = { plan: "free", isPremium: false };
           try { userRowMem = await getUser(env2, auth.userId); } catch (_) {}
@@ -9722,7 +10063,9 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   try {
     if (!isTemporaryChat && auth.userId && auth.userId !== "anonymous") {
       const memInject = new MemorySystem(env2, auth.userId, auth.supabase);
-      const facts = await memInject.listExplicitMemories();
+      const factsRaw = await memInject.listExplicitMemories();
+      const memSettingsChat = await getMemorySettings(env2, auth.userId);
+      const facts = selectActiveMemories(factsRaw, memSettingsChat, 50);
       if (Array.isArray(facts) && facts.length) {
         let userRowMem = { plan: "free", isPremium: false };
         try { userRowMem = await getUser(env2, auth.userId); } catch (_) {}
@@ -10139,7 +10482,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   const modelPreference = allowedModelPreferences.includes(body.model) ? body.model : "auto";
   const _autoRoute = pickAutoModelRoute(message, responseEffort, "general", body.deepResearch === true || body.mode === "deep_research");
   const _isLiveQuery = /\b(news|latest|today|aaj|breaking|headline|weather|temperature|mausam|score|match|price|stock|current time|kitna baja|right now|2026)\b/i.test(String(message || ""));
-  const _cacheEligible = !isTemporaryChat && !body.projectId && !_ragSources.length && !image && !body.conversationId && !conversationMessages.length && !_hasInjectedMemories && !/## (?:Previous Conversation|Last Code|Last Image)|\*\*Conversation history:|\*\*PROJECT WORKSPACE:|\*\*RAG DOCUMENT SOURCES/.test(sessionContext) && !_isLiveQuery && !body.noCache && !body.deepResearch && body.mode !== "deep_research" && !body.response_format && !body.clarifyAnswers && modelPreference === "auto" && String(message || "").length >= 3 && String(message || "").length <= 500;
+  const _cacheEligible = !isTemporaryChat && !_activeBotMeta && !body.projectId && !_ragSources.length && !image && !body.conversationId && !conversationMessages.length && !_hasInjectedMemories && !/## (?:Previous Conversation|Last Code|Last Image)|\*\*Conversation history:|\*\*PROJECT WORKSPACE:|\*\*RAG DOCUMENT SOURCES/.test(sessionContext) && !_isLiveQuery && !body.noCache && !body.deepResearch && body.mode !== "deep_research" && !body.response_format && !body.clarifyAnswers && modelPreference === "auto" && String(message || "").length >= 3 && String(message || "").length <= 500;
   let _cacheKey = null;
   let response = null;
   let _fromCache = false;
@@ -10278,6 +10621,20 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
 ` + response.response;
     await env2.KV.delete(`pending_notification:${auth.userId}`);
   }
+  let _appDiscovery = null;
+  if (!isTemporaryChat && /@[a-zA-Z0-9_-]{2,30}/.test(String(body.message || ""))) {
+    try {
+      _appDiscovery = await discoverAppsForInput({
+        env: env2, userId: auth.userId, query: String(body.message || ""),
+        pluginRegistry: PLUGIN_TOOL_REGISTRY, mcpConnectors: MCP_GATEWAY_CONNECTORS,
+        listIntegrations, listCustomMcps, workerBase: CONFIG.WORKER_URL
+      });
+      if (!_appDiscovery.connected.length && !_appDiscovery.unconnected.length) _appDiscovery = null;
+    } catch (_) {}
+  }
+  if (_activeBotMeta && auth.userId && auth.userId !== "anonymous" && response && response.response) {
+    try { await recordBotMemoryTurn(env2, auth.userId, _activeBotMeta.id, message, response.response); } catch (_) {}
+  }
   return new Response(JSON.stringify({
     response: response.response,
     ...response.json !== void 0 ? { json: response.json, jsonValid: response.jsonValid } : {},
@@ -10300,6 +10657,8 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     autoRoute: _autoRoute,
     ...(_ragSources.length ? { ragSources: _ragSources } : {}),
     ...(_recalledChats.length ? { recalledChats: _recalledChats } : {}),
+    ...(_activeBotMeta ? { activeBot: _activeBotMeta } : {}),
+    ...(_appDiscovery ? { appDiscovery: _appDiscovery } : {}),
     ...(body.verifyCitations === true && Array.isArray(response.sources) && response.sources.length ? { citations: verifyClaimsAgainstSources(response.response, response.sources) } : {}),
     ...(body.projectId ? { projectId: String(body.projectId) } : {}),
     ...(response.researchPlan ? { researchPlan: response.researchPlan } : {}),
@@ -10376,7 +10735,10 @@ __name(handleRealPhotoAction, "handleRealPhotoAction");
 __name2(handleRealPhotoAction, "handleRealPhotoAction");
 __name22(handleRealPhotoAction, "handleRealPhotoAction");
 async function handleImageEditAction(env2, auth, body) {
-  // PHASE17_IMAGE_DX — image | imageId | base64; optional format json
+  // PHASE17_IMAGE_DX — image | imageId | base64; optional format json; Frontier v2 multi-ref/mask/region/mode
+  if (body.referenceImages || body.referenceImageIds || body.mask || body.region || (body.mode && body.mode !== "edit")) {
+    return await handleImageEditV2(env2, auth, body, buildFrontierV2Deps(env2));
+  }
   const instruction = body.instruction || body.prompt || body.edit;
   let imageData = body.image || body.imageBase64 || body.base64 || null;
   const imageIdIn = body.imageId || body.image_id || null;
@@ -10486,6 +10848,20 @@ async function handleShoppingAction(env2, auth, body) {
   if (!product) return apiError("PRODUCT_REQUIRED", "Product name required", 400);
   const result = await quantumShopping(product, budget);
   const response = (result.analysis || "") + "\n\n🔗 [View on Amazon](" + (result.searchLink || "") + ")";
+  let card = null;
+  if (body.includeCard !== false) {
+    try {
+      const built = await buildStructuredActionCard({
+        type: "shopping",
+        query: product,
+        budget,
+        researchText: result.analysis || "",
+        sources: [{ title: "Amazon India Search", url: result.searchLink }],
+        runLLM: buildFrontierV2Deps(env2).runLLM
+      });
+      card = built.card;
+    } catch (_) {}
+  }
   return jsonResponse({
     success: true,
     response,
@@ -10493,6 +10869,7 @@ async function handleShoppingAction(env2, auth, body) {
     searchLink: result.searchLink,
     product: result.product || product,
     budget: result.budget || budget,
+    ...(card ? { card, cards: [card] } : {}),
     schemaVersion: 2
   });
 }
@@ -12276,6 +12653,18 @@ var worker_default = {
     }
     if (path === "/slack/events" && request.method === "POST")
       return await handleSlackCommandCenter2026(request, env2);
+    if (path.startsWith("/wiki/") && request.method === "GET") {
+      const shareToken = decodeURIComponent(path.slice("/wiki/".length).split("/")[0] || "").trim();
+      if (shareToken) return await handleWikiPublicRoute(env2, shareToken, url.searchParams.get("format") === "json");
+    }
+    if (path.startsWith("/artifact-state/")) {
+      const rest = path.slice("/artifact-state/".length).split("/");
+      const artId = decodeURIComponent(rest[0] || "").trim();
+      const isEvents = rest[1] === "events";
+      if (artId) return await handleArtifactStateHttp(request, env2, artId, isEvents);
+    }
+    if (path === "/telegram/events" && request.method === "POST")
+      return await handleTelegramWebhook(request, env2, buildFrontierV2Deps(env2));
     const auth = await enhancedAuthenticate(request, env2);
     const rateLimit = await checkRateLimit(env2, ip, auth.userId);
     // RATE_LIMIT_RESPONSE_WRAP_V1
@@ -12465,6 +12854,17 @@ var worker_default = {
     }
     if (typeof runDueBriefings === "function") {
       await runDueBriefings(env2);
+    }
+    try {
+      const _v2Deps = buildFrontierV2Deps(env2);
+      await runDueDispatches(env2, _v2Deps);
+      await runDueOutcomes(env2, _v2Deps);
+      await runDueTelegramFollowUps(env2);
+      await runDueWikiRefreshes(env2, _v2Deps);
+      await runDuePulse(env2, _v2Deps);
+      await runDueDreaming(env2, _v2Deps);
+    } catch (eV2Cron) {
+      console.error("Frontier v2 cron error:", eV2Cron && eV2Cron.message);
     }
     await sendDailyStats2026(env2);
     console.log("\xF0\u0178\u201C\u0160 NEXUS Monster Daily Report sent at " + (/* @__PURE__ */ new Date()).toISOString());
@@ -12730,30 +13130,7 @@ async function skillIndex(env2, userId) {
   return (await env2.KV.get("skills:" + userId, { type: "json" })) || [];
 }
 async function handleSkillSave(env2, auth, body) {
-  if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
-  const name = String(body.name || "").trim();
-  const instructions = String(body.instructions || body.prompt || body.content || "").trim();
-  if (!name || !instructions) return apiError("SKILL_REQUIRED", "name and instructions are required", 400);
-  if (instructions.length > 12000) return apiError("SKILL_TOO_LARGE", "instructions max 12000 characters", 400);
-  const id = devSlug(body.id || name);
-  const skill = {
-    id,
-    name: name.slice(0, 80),
-    description: String(body.description || "").slice(0, 400),
-    instructions,
-    triggers: Array.isArray(body.triggers) ? body.triggers.slice(0, 12).map(function(t) { return String(t).slice(0, 40); }) : [],
-    updatedAt: new Date().toISOString()
-  };
-  await env2.KV.put("skill:" + auth.userId + ":" + id, JSON.stringify(skill));
-  const index = await skillIndex(env2, auth.userId);
-  const next = [{ id, name: skill.name, description: skill.description }].concat(index.filter(function(s) { return s.id !== id; })).slice(0, 40);
-  await env2.KV.put("skills:" + auth.userId, JSON.stringify(next));
-  return jsonResponse({
-    success: true,
-    skill,
-    schemaVersion: 2,
-    thinking_steps: devSteps([["Store the skill on the worker", id], ["It will apply in chat", "Matched by id or trigger, not by the frontend guessing."]])
-  });
+  return await saveSkillV2(env2, auth, body);
 }
 async function handleSkillList(env2, auth) {
   if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
@@ -12816,22 +13193,8 @@ async function handleSkillRun(env2, auth, body) {
   });
 }
 async function applyUserSkills(env2, userId, message, skillId) {
-  const index = await skillIndex(env2, userId);
-  if (!index.length && !skillId) return null;
-  let chosen = null;
-  if (skillId) {
-    chosen = await env2.KV.get("skill:" + userId + ":" + devSlug(skillId), { type: "json" });
-  } else {
-    const lower = String(message).toLowerCase();
-    for (const item of index) {
-      const full = await env2.KV.get("skill:" + userId + ":" + item.id, { type: "json" });
-      if (!full) continue;
-      const hit = (full.triggers || []).some(function(t) { return t && lower.indexOf(String(t).toLowerCase()) >= 0; });
-      if (hit) { chosen = full; break; }
-    }
-  }
-  if (!chosen) return null;
-  return "[Skill " + chosen.name + "]\nFollow these rules for this turn. Do not announce the skill.\n" + chosen.instructions + "\n\nUser:\n" + message;
+  const hit = await matchUserSkillV2(env2, userId, message, skillId);
+  return hit ? hit.prompt : null;
 }
 async function handleUserPluginSave(env2, auth, body) {
   if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
@@ -13366,28 +13729,51 @@ function lexicalRagScore(query, text) {
 
 async function handleRagIndex(env2, auth, body) {
   if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
-  let title = String(body.title || "Untitled Document").trim().slice(0, 120);
+  let title = String(body.title || body.filename || "Untitled Document").trim().slice(0, 120);
   let content = String(body.content || body.text || "").trim();
-  if (!content && body.fileId) {
+  const base64 = String(body.base64 || body.fileBase64 || "").trim();
+  if (!content && !base64 && body.fileId) {
     const f = await env2.KV.get("file:" + auth.userId + ":" + String(body.fileId), { type: "json" });
     if (f) {
       if (!body.title && f.name) title = String(f.name).slice(0, 120);
       content = String(f.text || f.content || "").trim();
     }
   }
-  if (!content) return apiError("CONTENT_REQUIRED", "content or text (or text fileId) is required", 400);
-  if (content.length > 60000) content = content.slice(0, 60000);
+  if (!content && !base64) return apiError("CONTENT_REQUIRED", "content, text, base64 (or text fileId) is required", 400);
+  if (content.length > 120000) content = content.slice(0, 120000);
   const docId = String(body.docId || (devSlug(title) + "-" + Math.random().toString(36).slice(2, 7)));
-  const rawChunks = chunkDocumentText(content, 900, 120, 20);
-  if (!rawChunks.length) return apiError("CONTENT_EMPTY", "No indexable chunks", 400);
+
+  let parsed = { format: "text", tables: [], pages: [{ page: 1, text: content }] };
+  let rawChunkObjs = [];
+  try {
+    parsed = await parseStructuredDocument({
+      content, base64, filename: body.filename || title,
+      mimeType: body.mimeType || "", format: body.format || ""
+    });
+    rawChunkObjs = buildStructuredRagChunks(title, parsed, 24);
+  } catch (parseErr) {
+    if (base64 && !content) return apiError("DOC_PARSE_FAILED", parseErr && parseErr.message ? parseErr.message : "Failed to parse document", 400);
+  }
+  if (!rawChunkObjs.length) {
+    const fallback = chunkDocumentText(content, 900, 120, 20);
+    rawChunkObjs = fallback.map((text, i) => ({ index: i, kind: "text", page: 1, citation: "[doc:" + title + "#" + i + "]", text }));
+  }
+  if (!rawChunkObjs.length) return apiError("CONTENT_EMPTY", "No indexable chunks", 400);
 
   const vectorIds = [];
   const storedChunks = [];
   let embeddedCount = 0;
-  for (let i = 0; i < rawChunks.length; i++) {
-    const chunkText = rawChunks[i];
+  for (let i = 0; i < rawChunkObjs.length; i++) {
+    const ch = rawChunkObjs[i];
+    const chunkText = ch.text;
     const vid = "rag:" + auth.userId + ":" + docId + ":" + i;
-    storedChunks.push({ index: i, vectorId: vid, text: chunkText });
+    storedChunks.push({
+      index: i, vectorId: vid, kind: ch.kind || "text",
+      ...(ch.sheet ? { sheet: ch.sheet, rowStart: ch.rowStart, rowEnd: ch.rowEnd } : {}),
+      ...(ch.page ? { page: ch.page } : {}),
+      citation: ch.citation || ("[doc:" + title + "#" + i + "]"),
+      text: chunkText
+    });
     if (env2.VECTOR && embeddedCount < 12) {
       try {
         const emb = await generateEmbedding(env2, chunkText);
@@ -13402,6 +13788,9 @@ async function handleRagIndex(env2, auth, body) {
               docId,
               title,
               chunkIndex: i,
+              citation: ch.citation || ("[doc:" + title + "#" + i + "]"),
+              ...(ch.sheet ? { sheet: ch.sheet, rowStart: ch.rowStart, rowEnd: ch.rowEnd } : {}),
+              ...(ch.page ? { page: ch.page } : {}),
               text: chunkText.slice(0, 800),
               timestamp: Date.now()
             }
@@ -13415,13 +13804,31 @@ async function handleRagIndex(env2, auth, body) {
     }
   }
 
-  const docRecord = { id: docId, title, bytes: content.length, chunkCount: storedChunks.length, embeddedCount, vectorIds, chunks: storedChunks, updatedAt: new Date().toISOString() };
+  const boundedTables = (Array.isArray(parsed.tables) ? parsed.tables : []).slice(0, 6).map((t) => ({
+    name: t.name, headers: (t.headers || []).slice(0, 30), rows: (t.rows || []).slice(0, 200)
+  }));
+  const docRecord = {
+    id: docId, title, format: parsed.format || "text",
+    bytes: content ? content.length : base64.length,
+    tableCount: boundedTables.length, pageCount: Array.isArray(parsed.pages) ? parsed.pages.length : 1,
+    tables: boundedTables,
+    chunkCount: storedChunks.length, embeddedCount, vectorIds, chunks: storedChunks, updatedAt: new Date().toISOString()
+  };
   await env2.KV.put("rag_doc:" + auth.userId + ":" + docId, JSON.stringify(docRecord));
   const idxKey = "rag:user:" + auth.userId;
   const idx = (await env2.KV.get(idxKey, { type: "json" })) || [];
-  const next = [{ id: docId, title, bytes: content.length, chunkCount: storedChunks.length, embeddedCount, updatedAt: docRecord.updatedAt }].concat((Array.isArray(idx) ? idx : []).filter((d) => d && d.id !== docId)).slice(0, 50);
+  const next = [{ id: docId, title, format: docRecord.format, tableCount: docRecord.tableCount, pageCount: docRecord.pageCount, bytes: docRecord.bytes, chunkCount: storedChunks.length, embeddedCount, updatedAt: docRecord.updatedAt }].concat((Array.isArray(idx) ? idx : []).filter((d) => d && d.id !== docId)).slice(0, 50);
   await env2.KV.put(idxKey, JSON.stringify(next));
-  return jsonResponse({ success: true, doc: { id: docId, title, chunkCount: storedChunks.length, embeddedCount, backend: embeddedCount > 0 ? "vectorize+kv" : "kv_lexical" }, schemaVersion: 2 });
+  return jsonResponse({
+    success: true,
+    doc: {
+      id: docId, title, format: docRecord.format,
+      tableCount: docRecord.tableCount, pageCount: docRecord.pageCount,
+      chunkCount: storedChunks.length, embeddedCount,
+      backend: embeddedCount > 0 ? "vectorize+kv" : "kv_lexical"
+    },
+    schemaVersion: 2
+  });
 }
 
 async function queryRagForUser(env2, userId, query, topK = 4, docIds = null) {
@@ -13446,9 +13853,11 @@ async function queryRagForUser(env2, userId, query, topK = 4, docIds = null) {
             docId: String(md.docId),
             title: String(md.title || "Doc"),
             chunkIndex: Number(md.chunkIndex || 0),
+            ...(md.sheet ? { sheet: md.sheet, rowStart: md.rowStart, rowEnd: md.rowEnd } : {}),
+            ...(md.page ? { page: md.page } : {}),
             score: Number((m.score || 0).toFixed(4)),
             source: "vectorize",
-            citation: "[doc:" + String(md.title || md.docId) + "#" + Number(md.chunkIndex || 0) + "]",
+            citation: md.citation || ("[doc:" + String(md.title || md.docId) + "#" + Number(md.chunkIndex || 0) + "]"),
             text: String(md.text || "")
           });
         }
@@ -13476,9 +13885,11 @@ async function queryRagForUser(env2, userId, query, topK = 4, docIds = null) {
               docId: String(doc.id),
               title: String(doc.title || "Doc"),
               chunkIndex: Number(ch.index || 0),
+              ...(ch.sheet ? { sheet: ch.sheet, rowStart: ch.rowStart, rowEnd: ch.rowEnd } : {}),
+              ...(ch.page ? { page: ch.page } : {}),
               score: Number(sc.toFixed(4)),
               source: "lexical",
-              citation: "[doc:" + String(doc.title || doc.id) + "#" + Number(ch.index || 0) + "]",
+              citation: ch.citation || ("[doc:" + String(doc.title || doc.id) + "#" + Number(ch.index || 0) + "]"),
               text: String(ch.text || "").slice(0, 800)
             });
           }
@@ -14461,9 +14872,13 @@ function defaultStudioData(template, prompt) {
 
 async function handleArtifactStudioAction(env2, auth, body) {
   const template = String(body.template || body.kind || "slides").toLowerCase().trim();
+  const liveTemplates = ["habit_tracker", "budget_sheet", "kanban", "scoreboard", "checklist", "custom_stateful"];
+  if (body.stateful === true || liveTemplates.includes(template)) {
+    return await handleLiveArtifactCreate(env2, auth, { ...body, template: liveTemplates.includes(template) ? template : "checklist" }, CONFIG.WORKER_URL);
+  }
   const allowed = ["slides", "dashboard", "sheet", "three3d"];
   if (!allowed.includes(template)) {
-    return apiError("INVALID_TEMPLATE", "template must be one of: " + allowed.join(", "), 400);
+    return apiError("INVALID_TEMPLATE", "template must be one of: " + allowed.concat(liveTemplates).join(", "), 400);
   }
   const prompt = String(body.prompt || body.message || body.topic || body.title || "").trim();
   if (!prompt && !body.data) {
@@ -14767,6 +15182,30 @@ async function handleWorkflowDelete(env2, auth, body) {
   const aIdx = (await env2.KV.get("approvals:user:" + auth.userId, { type: "json" })) || [];
   await env2.KV.put("approvals:user:" + auth.userId, JSON.stringify((Array.isArray(aIdx) ? aIdx : []).filter((a) => a && a.workflowId !== id)));
   return jsonResponse({ success: true, action: "workflow_delete", deleted: id, schemaVersion: 2 });
+}
+
+function buildFrontierV2Deps(env2) {
+  return {
+    runLLM: (prompt, messages, opts) => quantumAIOrchestrator(prompt, messages, { ...(opts || {}), env2 }),
+    search: (q) => performWebSearch(q),
+    ragSearch: (e, userId, query, topK, docIds) => queryRagForUser(e, userId, query, topK, docIds),
+    saveApproval: (e, userId, appr) => saveApprovalRecord(e, userId, appr),
+    sendTelegram: (sessionString, chatId, text) => telegramSendMessage(sessionString, chatId, text),
+    getImageFromKV: (e, id) => getImageFromKV(e, id),
+    saveImageToKV: (e, id, blob) => saveImageToKV(e, id, blob),
+    saveImageMeta: (e, id, userId, prompt, provider) => saveImageMetadata(e, id, userId, prompt, provider),
+    checkImageLimit: (e, userId) => checkUsageLimit2026(e, userId, "images"),
+    incImageStat: (e) => updateDailyStat(e, "images"),
+    singleImageTransform: (e, dataUrl, prompt) => quantumImageTransform(e, dataUrl, prompt),
+    analyzeImage: (dataUrl, prompt) => quantumVisionAnalyze(dataUrl, prompt),
+    getNextKey: (provider) => getNextKey(provider),
+    generateId: () => generateId(),
+    pluginRegistry: PLUGIN_TOOL_REGISTRY,
+    mcpConnectors: MCP_GATEWAY_CONNECTORS,
+    listIntegrations: (e, userId) => listIntegrations(e, userId),
+    listCustomMcps: (e, userId) => listCustomMcps(e, userId),
+    workerUrl: CONFIG.WORKER_URL
+  };
 }
 
 export {
