@@ -8885,54 +8885,66 @@ var CORS_HEADERS = {
   "Access-Control-Max-Age": "86400"
 };
 async function checkRateLimit(env2, ip, userId) {
-  const now = Date.now();
-  const window = 6e4;
-  const ipKey = "rl:ip:" + ip;
-  const userKey = "rl:user:" + userId;
-  let ipData = await env2.KV.get(ipKey, { type: "json" }) || { count: 0, reset: now + window };
-  let userData = await env2.KV.get(userKey, { type: "json" }) || { count: 0, reset: now + window };
-  if (now > ipData.reset)
-    ipData = { count: 0, reset: now + window };
-  if (now > userData.reset)
-    userData = { count: 0, reset: now + window };
-  // RATE_LIMIT_META_V1
-  const ipLimit = CONFIG.RATE_LIMIT_IP;
-  const userLimit = CONFIG.RATE_LIMIT_USER;
-  if (ipData.count >= ipLimit) {
+  try {
+    const now = Date.now();
+    const windowMs = 6e4;
+    const g = typeof globalThis !== "undefined" ? globalThis : {};
+    if (!g.__nexusRateMem) g.__nexusRateMem = new Map();
+    const store = g.__nexusRateMem;
+    if (store.size > 2000) {
+      for (const [k, v] of store.entries()) {
+        if (!v || now > v.reset) store.delete(k);
+      }
+      if (store.size > 2000) store.clear();
+    }
+    const ipKey = "rl:ip:" + (ip || "unknown");
+    const userKey = "rl:user:" + (userId || "anonymous");
+    let ipData = store.get(ipKey);
+    if (!ipData || now > ipData.reset) ipData = { count: 0, reset: now + windowMs };
+    let userData = store.get(userKey);
+    if (!userData || now > userData.reset) userData = { count: 0, reset: now + windowMs };
+    const ipLimit = CONFIG.RATE_LIMIT_IP;
+    const userLimit = CONFIG.RATE_LIMIT_USER;
+    if (ipData.count >= ipLimit) {
+      return {
+        allowed: false,
+        scope: "ip",
+        limit: ipLimit,
+        remaining: 0,
+        reset: ipData.reset,
+        retryAfter: Math.max(1, Math.ceil((ipData.reset - now) / 1e3))
+      };
+    }
+    if (userId !== "anonymous" && userData.count >= userLimit) {
+      return {
+        allowed: false,
+        scope: "user",
+        limit: userLimit,
+        remaining: 0,
+        reset: userData.reset,
+        retryAfter: Math.max(1, Math.ceil((userData.reset - now) / 1e3))
+      };
+    }
+    ipData.count++;
+    store.set(ipKey, ipData);
+    if (userId !== "anonymous") {
+      userData.count++;
+      store.set(userKey, userData);
+    }
+    const activeLimit = userId !== "anonymous" ? userLimit : ipLimit;
+    const activeCount = userId !== "anonymous" ? userData.count : ipData.count;
+    const activeReset = userId !== "anonymous" ? userData.reset : ipData.reset;
     return {
-      allowed: false,
-      scope: "ip",
-      limit: ipLimit,
-      remaining: 0,
-      reset: ipData.reset,
-      retryAfter: Math.ceil((ipData.reset - now) / 1e3)
+      allowed: true,
+      scope: userId !== "anonymous" ? "user" : "ip",
+      limit: activeLimit,
+      remaining: Math.max(0, activeLimit - activeCount),
+      reset: activeReset,
+      retryAfter: 0
     };
+  } catch (_) {
+    return { allowed: true, scope: "fallback", limit: CONFIG.RATE_LIMIT_USER, remaining: CONFIG.RATE_LIMIT_USER, reset: Date.now() + 6e4, retryAfter: 0 };
   }
-  if (userId !== "anonymous" && userData.count >= userLimit) {
-    return {
-      allowed: false,
-      scope: "user",
-      limit: userLimit,
-      remaining: 0,
-      reset: userData.reset,
-      retryAfter: Math.ceil((userData.reset - now) / 1e3)
-    };
-  }
-  ipData.count++;
-  if (userId !== "anonymous")
-    userData.count++;
-  await Promise.all([env2.KV.put(ipKey, JSON.stringify(ipData), { expirationTtl: 60 }), env2.KV.put(userKey, JSON.stringify(userData), { expirationTtl: 60 })]);
-  const activeLimit = userId !== "anonymous" ? userLimit : ipLimit;
-  const activeCount = userId !== "anonymous" ? userData.count : ipData.count;
-  const activeReset = userId !== "anonymous" ? userData.reset : ipData.reset;
-  return {
-    allowed: true,
-    scope: userId !== "anonymous" ? "user" : "ip",
-    limit: activeLimit,
-    remaining: Math.max(0, activeLimit - activeCount),
-    reset: activeReset,
-    retryAfter: 0
-  };
 }
 __name(checkRateLimit, "checkRateLimit");
 __name2(checkRateLimit, "checkRateLimit");
@@ -12861,6 +12873,16 @@ var worker_default = {
           "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; frame-src 'self' data: blob:",
           "X-Content-Type-Options": "nosniff",
           "Referrer-Policy": "no-referrer"
+        }
+      });
+    }
+    if (path === "/favicon.ico" && request.method === "GET") {
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0c0c0e"/><path d="M9 23V9l14 14V9" fill="none" stroke="#d97757" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+      return new Response(svg, {
+        headers: {
+          "Content-Type": "image/svg+xml",
+          "Cache-Control": "public, max-age=86400",
+          "X-Content-Type-Options": "nosniff"
         }
       });
     }

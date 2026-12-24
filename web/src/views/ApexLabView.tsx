@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { BarChart3, Calculator, Code2, Layers, Search, Sparkles, Timer, Wrench } from "lucide-react";
 import { api } from "../lib/api";
 import type { CapabilityItem, ToastFn } from "../lib/types";
@@ -49,9 +49,18 @@ export function ApexLabView({ onRunInChat, toast }: { onRunInChat: (prompt: stri
 
   const searchCaps = async (query?: string) => {
     const d = await api({ action: "capabilities_search", query: (query ?? capQ).trim() || "all", limit: 80 });
+    if (d && d.success === false && !d.matches) {
+      toast(d.error || "Failed to load capabilities", "err");
+      return;
+    }
     setCaps(d.matches || []);
     if (d.totalCatalogFeatures) setCapTotal(d.totalCatalogFeatures);
   };
+
+  useEffect(() => {
+    void searchCaps("all");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const loadTemplates = async () => {
     const d = await api({ action: "prompt_templates" });

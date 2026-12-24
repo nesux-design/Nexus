@@ -225,7 +225,12 @@ export function ChatView({
               flashcards: Array.isArray(data?.cards) && data?.intent === "flashcards" ? data.cards : undefined,
               quiz: Array.isArray(data?.questions) && data?.intent === "quiz" ? data.questions : undefined,
               artifact: art,
-              downloadUrl: data?.downloadUrl,
+              downloadUrl: data?.downloadUrl || (data?.base64 && data?.action === "doc_export" ? (() => {
+                try {
+                  const bin = Uint8Array.from(atob(data.base64), (c) => c.charCodeAt(0));
+                  return URL.createObjectURL(new Blob([bin], { type: data.mimeType || "application/octet-stream" }));
+                } catch { return undefined; }
+              })() : undefined),
               fileName: data?.fileName,
               sizeBytes: data?.sizeBytes,
               mediaUrl: data?.url || data?.audioUrl,
@@ -305,9 +310,16 @@ export function ChatView({
     if (action === "doc_export") {
       toast(`Exporting ${(format || "pdf").toUpperCase()}…`);
       const d = await api({ action: "chat_export", format: format || "pdf", title: prompt.slice(0, 48), content: msg.content });
-      if (d.downloadUrl) {
-        setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, downloadUrl: d.downloadUrl, fileName: d.fileName, sizeBytes: d.sizeBytes } : m)));
-        toast(`Ready: ${d.fileName}`, "ok");
+      let dlUrl = d.downloadUrl;
+      if (!dlUrl && d.base64) {
+        try {
+          const bin = Uint8Array.from(atob(d.base64), (c) => c.charCodeAt(0));
+          dlUrl = URL.createObjectURL(new Blob([bin], { type: d.mimeType || "application/octet-stream" }));
+        } catch {}
+      }
+      if (dlUrl) {
+        setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, downloadUrl: dlUrl, fileName: d.fileName, sizeBytes: d.sizeBytes } : m)));
+        toast(`Ready: ${d.fileName || "file"}`, "ok");
       } else toast(d.error || "Export failed", "err");
       return;
     }
@@ -335,8 +347,14 @@ export function ChatView({
 
   const sendFeedback = async (msg: ChatMessage, rating: "up" | "down") => {
     setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, feedback: rating } : m)));
-    await api({ action: "answer_feedback", rating, model: msg.model || "auto", taskType: msg.intent || "chat", latencyMs: msg.latencyMs, messagePreview: (msg.userPrompt || "").slice(0, 80) });
-    toast(rating === "up" ? "Feedback saved (+1)" : "Noted for router tuning", "ok");
+    const d = await api({ action: "answer_feedback", rating, model: msg.model || "auto", taskType: msg.intent || "chat", latencyMs: msg.latencyMs, messagePreview: (msg.userPrompt || "").slice(0, 80) });
+    if (d && d.success === false) {
+      toast(d.error || "Feedback could not be saved", "err");
+    } else if (d?.persisted === false) {
+      toast("Feedback noted locally (KV quota full today)", "info");
+    } else {
+      toast(rating === "up" ? "Feedback saved (+1)" : "Noted for router tuning", "ok");
+    }
   };
 
   const handleAttach = async (file?: File) => {

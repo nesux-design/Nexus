@@ -67,9 +67,16 @@ export function StudioView({ toast }: { toast: ToastFn }) {
                 setBusy(true);
                 const d = await api({ action: "doc_export", format: docFmt, title: docTitle, content: docContent });
                 setBusy(false);
-                if (d.downloadUrl) {
-                  setDocOut({ url: d.downloadUrl, fileName: d.fileName, sizeBytes: d.sizeBytes });
-                  toast(`Exported ${d.fileName}`, "ok");
+                let dlUrl = d.downloadUrl;
+                if (!dlUrl && d.base64) {
+                  try {
+                    const bin = Uint8Array.from(atob(d.base64), (c) => c.charCodeAt(0));
+                    dlUrl = URL.createObjectURL(new Blob([bin], { type: d.mimeType || "application/octet-stream" }));
+                  } catch {}
+                }
+                if (dlUrl) {
+                  setDocOut({ url: dlUrl, fileName: d.fileName, sizeBytes: d.sizeBytes });
+                  toast(`Exported ${d.fileName || "file"}${d.kvStored === false ? " (local download)" : ""}`, "ok");
                 } else toast(d.error || "Export failed", "err");
               }}>{busy ? "Building…" : "Export File"}</button>
             </div>

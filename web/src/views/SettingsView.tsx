@@ -32,11 +32,18 @@ export function SettingsView({ quota, onRefreshQuota, serifProse, setSerifProse,
 
   const runSelfTest = async () => {
     setBusy(true);
-    const [h, st] = await Promise.all([getJson("/health"), api({ action: "self_test" })]);
+    const [h, st] = await Promise.all([
+      getJson("/health").catch((e) => ({ success: false, error: e?.message || "Health check failed" })),
+      api({ action: "self_test" })
+    ]);
     setHealth(h);
     setSelfTest(st);
     setBusy(false);
-    toast("Live diagnostics complete", "ok");
+    if (st && st.success === false) {
+      toast(st.error || "Self-test failed", "err");
+    } else {
+      toast("Live diagnostics complete", "ok");
+    }
   };
 
   const meterPct = (used = 0, limit = 1) => (limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0);

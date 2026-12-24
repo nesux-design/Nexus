@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { BookOpen, Brain, Database, FolderKanban, LayoutGrid, Plus, RefreshCw, Share2, Trash2 } from "lucide-react";
+import { BookOpen, Brain, Database, FolderKanban, LayoutGrid, Plus, RefreshCw, Share2, Sparkles, Trash2 } from "lucide-react";
 import { api } from "../lib/api";
 import type { ArtifactPayload, ToastFn } from "../lib/types";
 import { Markdown } from "../components/Markdown";
@@ -231,7 +231,7 @@ export function LibraryView({ onOpenArtifact, toast }: Props) {
             </div>
 
             <div className="nx-panel">
-              <h3>Interactive Artifact Studio</h3>
+              <h3><Sparkles size={15} color="var(--accent)" /> Interactive Artifact Studio</h3>
               <div className="nx-row">
                 {(["slides", "dashboard", "sheet", "three3d"] as const).map((t) => (
                   <button key={t} className={`nx-chip${studioTpl === t ? " active" : ""}`} onClick={() => setStudioTpl(t)}>{t}</button>

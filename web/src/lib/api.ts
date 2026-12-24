@@ -10,18 +10,18 @@ const LS_CHATS = "nx_local_chats_v3";
 export function loadCredentials(): ClientCredentials {
   try {
     return {
-      userId: localStorage.getItem(LS_UID) || "web-studio-user",
+      userId: localStorage.getItem(LS_UID) || "studio-user",
       apiKey: localStorage.getItem(LS_KEY) || "nexus-web",
       adminToken: localStorage.getItem(LS_ADM) || ""
     };
   } catch {
-    return { userId: "web-studio-user", apiKey: "nexus-web", adminToken: "" };
+    return { userId: "studio-user", apiKey: "nexus-web", adminToken: "" };
   }
 }
 
 export function saveCredentials(c: ClientCredentials) {
   try {
-    localStorage.setItem(LS_UID, c.userId.trim() || "web-studio-user");
+    localStorage.setItem(LS_UID, c.userId.trim() || "studio-user");
     localStorage.setItem(LS_KEY, c.apiKey.trim() || "nexus-web");
     if (c.adminToken.trim()) localStorage.setItem(LS_ADM, c.adminToken.trim());
     else localStorage.removeItem(LS_ADM);
@@ -85,24 +85,41 @@ export function buildHeaders(extra: Record<string, string> = {}): Record<string,
   return h;
 }
 
+export function cleanErrorText(raw: string, status: number): string {
+  const s = String(raw || "").trim();
+  if (!s) return `Server returned HTTP ${status}`;
+  if (/<!doctype|<html|error code:\s*1101/i.test(s)) {
+    return status === 500
+      ? "Backend quota/runtime error (HTTP 500) — check Live Diagnostics"
+      : `Temporary server error (HTTP ${status})`;
+  }
+  return s.slice(0, 260);
+}
+
 export async function api<T = any>(payload: Record<string, any>, signal?: AbortSignal): Promise<T> {
-  const res = await fetch("/api", {
-    method: "POST",
-    headers: buildHeaders(),
-    body: JSON.stringify(payload),
-    signal
-  });
-  const text = await res.text();
-  let data: any = null;
   try {
-    data = JSON.parse(text);
-  } catch {
-    data = { success: false, error: text.slice(0, 300) || `HTTP ${res.status}` };
+    const res = await fetch("/api", {
+      method: "POST",
+      headers: buildHeaders(),
+      body: JSON.stringify(payload),
+      signal
+    });
+    const text = await res.text();
+    let data: any = null;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = { success: false, error: cleanErrorText(text, res.status), status: res.status };
+    }
+    if (!res.ok && data && typeof data === "object" && data.error === undefined) {
+      data.error = `HTTP ${res.status}`;
+      data.success = false;
+    }
+    return data as T;
+  } catch (e: any) {
+    if (e?.name === "AbortError") throw e;
+    return { success: false, error: e?.message || "Network error" } as T;
   }
-  if (!res.ok && data && typeof data === "object" && data.error === undefined) {
-    data.error = `HTTP ${res.status}`;
-  }
-  return data as T;
 }
 
 export async function getJson<T = any>(path: string): Promise<T> {

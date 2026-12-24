@@ -316,7 +316,12 @@ export async function handleDocExport(env, auth, body, workerBase = "https://nex
   const docToken = uid("doc");
   const fileName = `${slug}.${ext}`;
   const b64 = textHtml ? null : bytesToB64(bytes);
-  await env.KV.put(`export_doc:${docToken}`, JSON.stringify({ fileName, mime, b64, html: textHtml }), { expirationTtl: 86400 });
+  let kvStored = true;
+  try {
+    await env.KV.put(`export_doc:${docToken}`, JSON.stringify({ fileName, mime, b64, html: textHtml }), { expirationTtl: 86400 });
+  } catch {
+    kvStored = false;
+  }
   return jsonRes({
     success: true,
     action: "doc_export",
@@ -324,8 +329,9 @@ export async function handleDocExport(env, auth, body, workerBase = "https://nex
     fileName,
     mimeType: mime,
     sizeBytes: textHtml ? textHtml.length : bytes.length,
-    downloadUrl: `${workerBase}/doc/${docToken}`,
-    ...(b64 && b64.length < 200000 ? { base64: b64 } : {}),
+    downloadUrl: kvStored ? `${workerBase}/doc/${docToken}` : null,
+    kvStored,
+    ...(b64 && (b64.length < 200000 || !kvStored) ? { base64: b64 } : {}),
     unicodeSafe: format !== "pdf",
     schemaVersion: 2
   });

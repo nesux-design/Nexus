@@ -16,23 +16,28 @@ const NAV_COMMANDS: Array<{ id: NavSection; title: string; desc: string }> = [
   { id: "library", title: "Library", desc: "Projects, shared threads, Living Wikis, RAG docs, live apps, memory" },
   { id: "automate", title: "Automate", desc: "@Bots, Skills 2.0, 8 Agent Packs, Outcomes, Dispatch, Workflows, Approvals" },
   { id: "studio", title: "Voice & Studio", desc: "DOCX/XLSX/PDF export, 2-host podcast, TTS, SFX, image studio, QR, YouTube" },
-  { id: "lab", title: "Apex Lab", desc: "72 capabilities, Prompt Studio, India EMI/SIP/GST/Tax, Dev Belt, SM-2, Diff, Sandbox" },
-  { id: "connect", title: "Connect", desc: "MCP Gateway connectors, OAuth plugins, custom MCPs, Telegram bot" },
-  { id: "settings", title: "Plans, Diagnostics & Admin", desc: "Rolling 5h quotas, credentials, 14/14 self-test, admin console" }
+  { id: "lab", title: "Apex Lab", desc: "72 tools, Prompt Studio, Finance Calc, Dev Belt, SM-2" },
+  { id: "connect", title: "Connect", desc: "MCP Gateway, OAuth plugins, custom MCPs, Telegram" },
+  { id: "settings", title: "Plans, Diagnostics & Admin", desc: "Rolling 5h quotas, credentials, self-test, admin" }
 ];
 
 export function CommandPalette({ open, onClose, onNavigate, onPrompt }: Props) {
   const [q, setQ] = useState("");
   const [caps, setCaps] = useState<CapabilityItem[]>([]);
   const [loading, setLoading] = useState(false);
+  const [errMsg, setErrMsg] = useState("");
 
   useEffect(() => {
     if (!open) return;
     setQ("");
+    setErrMsg("");
     setLoading(true);
     api({ action: "capabilities_search", query: "all", limit: 80 })
-      .then((d) => setCaps(d.matches || []))
-      .catch(() => {})
+      .then((d) => {
+        if (d && d.success === false && !d.matches) setErrMsg(d.error || "Failed to load capabilities");
+        setCaps(d?.matches || []);
+      })
+      .catch((e) => setErrMsg(e?.message || "Failed to load"))
       .finally(() => setLoading(false));
   }, [open]);
 
@@ -93,8 +98,13 @@ export function CommandPalette({ open, onClose, onNavigate, onPrompt }: Props) {
           )}
 
           <div className="nx-nav-label" style={{ marginTop: 8 }}>
-            Live Superpowers {loading ? "(loading…)" : `(${caps.length})`}
+            Live Superpowers {loading ? "(loading…)" : errMsg ? "(unavailable)" : `(${caps.length})`}
           </div>
+          {errMsg && (
+            <div className="nx-muted" style={{ padding: "6px 10px", color: "var(--err)", fontSize: 12 }}>
+              {errMsg}
+            </div>
+          )}
           {capMatches.map((c) => (
             <button
               key={c.id}

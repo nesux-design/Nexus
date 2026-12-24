@@ -623,6 +623,8 @@
   border: none;
   background: transparent;
   resize: none;
+  appearance: none;
+  overflow-y: hidden;
   outline: none;
   font-size: 15px;
   line-height: 1.5;
@@ -640,14 +642,17 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  flex-wrap: wrap;
+  width: 100%;
+  min-width: 0;
 }
 
 .nx-composer-tools {
   display: flex;
   align-items: center;
   gap: 4px;
-  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
 }
 
 .nx-mode-pills {
@@ -658,6 +663,13 @@
   border-radius: var(--radius-full);
   background: var(--bg-elevated);
   border: 1px solid var(--border);
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.nx-mode-pills::-webkit-scrollbar {
+  display: none;
 }
 .nx-mode-pill {
   padding: 4px 10px;
@@ -671,6 +683,8 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background 130ms var(--ease), color 130ms var(--ease);
 }
 .nx-mode-pill:hover {
@@ -1258,5 +1272,20 @@
   }
   .nx-page {
     padding: 14px 12px 44px;
+  }
+}
+
+@media (max-width: 640px) {
+  .nx-composer-bar {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+  .nx-composer-tools {
+    width: 100%;
+    flex: 1 1 100%;
+  }
+  .nx-mode-pills {
+    flex: 1;
+    min-width: 0;
   }
 }

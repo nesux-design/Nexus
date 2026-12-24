@@ -59,7 +59,12 @@ export async function handleAnswerFeedback(env, auth, body) {
   const tStat = stats.byTask[taskType] || { up: 0, down: 0 };
   tStat[rating] += 1;
   stats.byTask[taskType] = tStat;
-  await env.KV.put(statsKey, JSON.stringify(stats), { expirationTtl: 86400 * 35 });
+  let persisted = true;
+  try {
+    await env.KV.put(statsKey, JSON.stringify(stats), { expirationTtl: 86400 * 35 });
+  } catch {
+    persisted = false;
+  }
 
   const entry = {
     id: uid("fb"),
@@ -72,11 +77,12 @@ export async function handleAnswerFeedback(env, auth, body) {
     messagePreview: sanitizeText(body.messagePreview || "", 120),
     createdAt: nowIso()
   };
-  await upsertIndex(env.KV, `feedback_idx:${auth.userId}`, entry, "id", 50);
+  await upsertIndex(env.KV, `feedback_idx:${auth.userId}`, entry, "id", 50).catch(() => { persisted = false; });
 
   return jsonRes({
     success: true,
     action: "answer_feedback",
+    persisted,
     feedback: entry,
     daySummary: { totalUp: stats.totalUp, totalDown: stats.totalDown },
     schemaVersion: 2
@@ -584,7 +590,7 @@ export async function handleFocusSession(env, auth, body) {
     const minutes = Math.min(Math.max(Number(body.minutes) || 25, 5), 180);
     const label = sanitizeText(body.label || body.task || "Deep Work", 100);
     state.active = { id: uid("foc"), label, minutes, startedAt: nowIso(), endsAtMs: Date.now() + minutes * 60000 };
-    await env.KV.put(key, JSON.stringify(state));
+    await env.KV.put(key, JSON.stringify(state)).catch(() => {});
     return jsonRes({ success: true, action: "focus_session", op: "start", active: state.active, response: `Focus timer started: **${label}** (${minutes} min).`, schemaVersion: 2 });
   }
   if (op === "complete") {
@@ -598,7 +604,7 @@ export async function handleFocusSession(env, auth, body) {
     state.totalSessions += 1;
     state.history = [{ label, minutes: mins, completedAt: nowIso() }, ...(state.history || [])].slice(0, 30);
     state.active = null;
-    await env.KV.put(key, JSON.stringify(state));
+    await env.KV.put(key, JSON.stringify(state)).catch(() => {});
     return jsonRes({ success: true, action: "focus_session", op: "complete", stats: state, response: `Session logged (**${mins} min**)! Streak: **${state.streakDays} day(s)** · Total: **${state.totalMinutes} min**.`, schemaVersion: 2 });
   }
   return jsonRes({ success: true, action: "focus_session", op: "stats", stats: state, response: `Focus Stats: **${state.totalSessions}** sessions · **${state.totalMinutes}** min · Streak: **${state.streakDays}** day(s).`, schemaVersion: 2 });

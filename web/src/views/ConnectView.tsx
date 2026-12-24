@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ExternalLink, Plug, Plus, RefreshCw, Send, Trash2 } from "lucide-react";
 import { api } from "../lib/api";
 import type { ToastFn } from "../lib/types";
@@ -14,15 +14,31 @@ export function ConnectView({ toast }: { toast: ToastFn }) {
 
   const loadMcp = async () => {
     const d = await api({ action: "mcp_connectors" });
+    if (d && d.success === false && !d.connectors) {
+      toast(d.error || "Failed to load MCP connectors", "err");
+      return;
+    }
     setMcpList(d.connectors || d.items || []);
   };
+  useEffect(() => {
+    void loadMcp();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const loadPlugins = async () => {
     const d = await api({ action: "integration_status" });
+    if (d && d.success === false && !d.integrations) {
+      toast(d.error || "Failed to load plugins", "err");
+      return;
+    }
     const raw = d.integrations || d.providers || d.status || {};
     setPlugins(Array.isArray(raw) ? raw : Object.entries(raw).map(([k, v]: any) => ({ id: k, ...(typeof v === "object" ? v : { connected: !!v }) })));
   };
   const loadCustoms = async () => {
     const d = await api({ action: "mcp_custom_list" });
+    if (d && d.success === false) {
+      toast(d.error || "Failed to load custom MCPs", "err");
+      return;
+    }
     setCustoms(d.servers || d.connectors || d.items || []);
   };
 

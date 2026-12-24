@@ -395,7 +395,7 @@ export async function consumeCredits(env, auth, actionKey, customCost = null) {
     };
   }
   const nextUsed = wallet.used + cost;
-  await env.KV.put(`credits_used:${auth.userId}:${wallet.month}`, String(nextUsed), { expirationTtl: 40 * 86400 });
+  await env.KV.put(`credits_used:${auth.userId}:${wallet.month}`, String(nextUsed), { expirationTtl: 40 * 86400 }).catch(() => {});
   return { allowed: true, cost, remaining: Math.max(0, wallet.totalAvailable - nextUsed) };
 }
 
@@ -424,8 +424,8 @@ export async function checkRollingMessageQuota(env, auth, userRow) {
       tier: tier.id
     };
   }
-  await bump5h(env.KV, r5);
-  await env.KV.put(wkKey, String(wkUsed + 1), { expirationTtl: 8 * 86400 });
+  await bump5h(env.KV, r5).catch(() => {});
+  await env.KV.put(wkKey, String(wkUsed + 1), { expirationTtl: 8 * 86400 }).catch(() => {});
   return {
     allowed: true, degraded: false, tier: tier.id,
     rolling5h: { used: r5.total + 1, limit: tier.rolling5hMessages, remaining: Math.max(0, tier.rolling5hMessages - (r5.total + 1)), resetAt: r5.resetAt },

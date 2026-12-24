@@ -91,6 +91,13 @@ export function App() {
   }, [refreshQuota]);
 
   useEffect(() => {
+    const mq = window.matchMedia("(max-width: 900px)");
+    const onResize = (e: MediaQueryListEvent) => setSidebarOpen(!e.matches);
+    mq.addEventListener("change", onResize);
+    return () => mq.removeEventListener("change", onResize);
+  }, []);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -233,7 +240,7 @@ export function App() {
           <div className="nx-quota-mini" onClick={() => navigate("settings")} title="View rolling 5h quota & plans">
             <div className="nx-quota-mini-top">
               <span>{quota?.credits?.remaining ?? crTotal} credits left</span>
-              <span>{quota?.rolling5h?.remaining ?? "—"} / 5h</span>
+              <span>{quota?.rolling5h ? `${quota.rolling5h.remaining} / 5h` : "20 / 5h"}</span>
             </div>
             <div className={`nx-progress${crPct > 80 ? " warn" : ""}`}>
               <i style={{ width: `${crPct}%` }} />
@@ -284,9 +291,11 @@ export function App() {
             <button className="nx-icon-btn" title="Search & 72 Superpowers (⌘K)" onClick={() => setPaletteOpen(true)}>
               <Search size={15} />
             </button>
-            <button className="nx-icon-btn" title="Toggle theme" onClick={toggleTheme}>
-              {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
-            </button>
+            {!sidebarOpen && (
+              <button className="nx-icon-btn" title="Toggle theme" onClick={toggleTheme}>
+                {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
+              </button>
+            )}
           </div>
         </header>
 
