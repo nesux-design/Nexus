@@ -266,6 +266,38 @@ import {
   handleRagParsePreview,
   handleRagQueryTable
 } from "./features/chatgpt-collab-rag.js";
+import {
+  PREMIUM_TIERS_V2,
+  CREDIT_COSTS,
+  listCanonicalPlans,
+  resolveVerifiedAdmin,
+  isVerifiedAdminAuth,
+  handleAdminTokenIssue,
+  handleAdminTokenRevoke,
+  handleAdminSecurityEvents,
+  handleAdminGrantCredits,
+  checkRollingMessageQuota,
+  getRollingQuotaSnapshot,
+  consumeCredits,
+  handleCreditsBalance,
+  verifyRazorpaySignature,
+  verifyRazorpayWebhookSignature
+} from "./features/premium-admin-security.js";
+import {
+  handleDocExport,
+  handleDocRoute,
+  handleImageEditPro,
+  handleTtsSpeak,
+  handleAudioOverview,
+  handleAudioSfx,
+  handleAudioRoute
+} from "./features/media-doc-pro.js";
+import {
+  handleCouncilAction,
+  handleActionCardV2,
+  buildFeaturesManifest,
+  renderWebConsoleHtml
+} from "./features/council-cards-app.js";
 var __defProp2 = Object.defineProperty;
 var __name2 = /* @__PURE__ */ __name((target, value) => __defProp2(target, "name", { value, configurable: true }), "__name");
 var __defProp22 = Object.defineProperty;
@@ -1272,7 +1304,7 @@ function buildSchemaV2Meta(auth, usageToday) {
   const userId = auth && auth.userId ? auth.userId : null;
   const isPremium = !!(auth && auth.isPremium);
   const plan = (auth && auth.plan) || "free";
-  const role = userId && isAdmin(userId) ? "admin" : (isPremium ? "premium" : "free");
+  const role = isVerifiedAdminAuth(auth) ? "admin" : (isPremium ? "premium" : "free");
   const meta = {
     schemaVersion: 2,
     requestId: newRequestId(),
@@ -1780,20 +1812,25 @@ async function enhancedAuthenticate(request, env2) {
     if (decoded && decoded.userId) {
       const userData = await supabase.getUser(decoded.userId, token);
       const premiumStatus = await supabase.getPremiumStatus(decoded.userId, token);
-      return { authenticated: true, method: "supabase_jwt", userId: decoded.userId, email: decoded.email || (userData ? userData.email : null), userData, isPremium: premiumStatus.isPremium, plan: premiumStatus.plan, premiumExpiry: premiumStatus.premiumExpiry, supabase, token };
+      const baseAuth = { authenticated: true, method: "supabase_jwt", userId: decoded.userId, email: decoded.email || (userData ? userData.email : null), userData, isPremium: premiumStatus.isPremium, plan: premiumStatus.plan, premiumExpiry: premiumStatus.premiumExpiry, supabase, token };
+      const adm = await resolveVerifiedAdmin(request, env2, baseAuth, CONFIG.ADMIN_IDS);
+      return { ...baseAuth, isVerifiedAdmin: adm.isVerifiedAdmin, adminMethod: adm.method || null, tokenJti: adm.tokenJti || null, isPremium: baseAuth.isPremium || adm.isVerifiedAdmin };
     }
   }
   // API key gate: if NEXUS_LEGACY_API_KEY is set it must match; if unset, any non-empty X-API-Key is accepted for worker/dev clients.
+  // Admin privileges NEVER derive from X-User-ID alone; they require X-Admin-Secret, X-Admin-Token, or a Supabase-verified admin JWT.
   const legacyKeyOk = env2.NEXUS_LEGACY_API_KEY ? apiKey === env2.NEXUS_LEGACY_API_KEY : !!apiKey;
   if (legacyKeyOk && legacyUserId && legacyUserId !== "anonymous") {
     let premiumStatus = { isPremium: false, plan: "free", premiumExpiry: null };
     try { premiumStatus = await supabase.getPremiumStatus(legacyUserId); } catch (_) {}
-    return { authenticated: true, method: "legacy_api_key", userId: legacyUserId, email: null, userData: null, isPremium: premiumStatus.isPremium || isAdmin(legacyUserId), plan: premiumStatus.plan || "free", premiumExpiry: premiumStatus.premiumExpiry || null, supabase, token: null };
+    const baseAuth = { authenticated: true, method: "legacy_api_key", userId: legacyUserId, email: null, userData: null, isPremium: !!premiumStatus.isPremium, plan: premiumStatus.plan || "free", premiumExpiry: premiumStatus.premiumExpiry || null, supabase, token: null };
+    const adm = await resolveVerifiedAdmin(request, env2, baseAuth, CONFIG.ADMIN_IDS);
+    return { ...baseAuth, isVerifiedAdmin: adm.isVerifiedAdmin, adminMethod: adm.method || null, tokenJti: adm.tokenJti || null, adminLocked: !!adm.locked, adminRetryAfter: adm.retryAfter || null, isPremium: baseAuth.isPremium || adm.isVerifiedAdmin };
   }
   if (legacyKeyOk) {
-    return { authenticated: false, method: "anonymous", userId: "anonymous", email: null, userData: null, isPremium: false, plan: "free", premiumExpiry: null, supabase, token: null };
+    return { authenticated: false, method: "anonymous", userId: "anonymous", email: null, userData: null, isPremium: false, isVerifiedAdmin: false, plan: "free", premiumExpiry: null, supabase, token: null };
   }
-  return { authenticated: false, method: "unauthorized", userId: null, email: null, userData: null, isPremium: false, plan: "free", premiumExpiry: null, supabase, token: null };
+  return { authenticated: false, method: "unauthorized", userId: null, email: null, userData: null, isPremium: false, isVerifiedAdmin: false, plan: "free", premiumExpiry: null, supabase, token: null };
 }
 __name(enhancedAuthenticate, "enhancedAuthenticate");
 __name2(enhancedAuthenticate, "enhancedAuthenticate");
@@ -2177,7 +2214,7 @@ async function getUser(env2, userId) {
     return {
       id: userId,
       isPremium: false,
-      isAdmin: isAdmin(userId),
+      isAdmin: false,
       plan: "free",
       premiumExpiry: null,
       paidFeatures: {},
@@ -2190,14 +2227,14 @@ async function getUser(env2, userId) {
     const result = await env2.DB.prepare("SELECT data FROM users WHERE id = ?").bind(userId).first();
     if (result && result.data) {
       const user = JSON.parse(result.data);
-      user.isAdmin = isAdmin(user.id);
+      user.isAdmin = false;
       return user;
     }
   } catch (error) {
     console.error("Get User Error:", error);
     await logError(env2, userId, "database", error.message, "getUser");
   }
-  const newUser = { id: userId, isPremium: false, isAdmin: isAdmin(userId), plan: "free", premiumExpiry: null, paidFeatures: {}, dailyUsage: { chat: 0, image: 0, voice: 0, search: 0 }, preferences: { language: "en", theme: "dark", notifications: true }, createdAt: Date.now() };
+  const newUser = { id: userId, isPremium: false, isAdmin: false, plan: "free", premiumExpiry: null, paidFeatures: {}, dailyUsage: { chat: 0, image: 0, voice: 0, search: 0 }, preferences: { language: "en", theme: "dark", notifications: true }, createdAt: Date.now() };
   try {
     await env2.DB.prepare("INSERT INTO users (id, data, updated_at) VALUES (?, ?, ?)").bind(userId, JSON.stringify(newUser), Date.now()).run();
   } catch (error) {
@@ -5629,9 +5666,9 @@ function getPdfGenerationLimit(plan) {
   return limits[plan] !== void 0 ? limits[plan] : 3;
 }
 __name(getPdfGenerationLimit, "getPdfGenerationLimit");
-async function checkPdfLimit(env2, userId) {
-  if (isAdmin(userId)) {
-    return { allowed: true, limit: Infinity, used: 0, remaining: Infinity, plan: "enterprise" };
+async function checkPdfLimit(env2, userId, verifiedAdminFlag) {
+  if (verifiedAdminFlag === true) {
+    return { allowed: true, limit: Infinity, used: 0, remaining: Infinity, plan: "ultra" };
   }
   const user = await getUser(env2, userId);
   const plan = user.plan || "free";
@@ -5645,8 +5682,8 @@ async function checkPdfLimit(env2, userId) {
   return { allowed: used < limit, limit, used, remaining: Math.max(0, limit - used), plan };
 }
 __name(checkPdfLimit, "checkPdfLimit");
-async function incrementPdfUsage(env2, userId) {
-  if (isAdmin(userId)) return;
+async function incrementPdfUsage(env2, userId, verifiedAdminFlag) {
+  if (verifiedAdminFlag === true) return;
   const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
   const key = "pdf_usage:" + userId + ":" + today;
   const current = parseInt(await env2.KV.get(key)) || 0;
@@ -7869,9 +7906,9 @@ function getPremiumReminderLimit(plan) {
 }
 __name(getPremiumReminderLimit, "getPremiumReminderLimit");
 __name2(getPremiumReminderLimit, "getPremiumReminderLimit");
-async function checkPremiumReminderLimit(env2, userId) {
-  if (isAdmin(userId)) {
-    return { allowed: true, limit: Infinity, used: 0, remaining: Infinity, plan: "enterprise" };
+async function checkPremiumReminderLimit(env2, userId, verifiedAdminFlag) {
+  if (verifiedAdminFlag === true) {
+    return { allowed: true, limit: Infinity, used: 0, remaining: Infinity, plan: "ultra" };
   }
   const user = await getUser(env2, userId);
   const plan = user.plan || "free";
@@ -7883,8 +7920,8 @@ async function checkPremiumReminderLimit(env2, userId) {
 }
 __name(checkPremiumReminderLimit, "checkPremiumReminderLimit");
 __name2(checkPremiumReminderLimit, "checkPremiumReminderLimit");
-async function incrementPremiumReminderUsage(env2, userId) {
-  if (isAdmin(userId))
+async function incrementPremiumReminderUsage(env2, userId, verifiedAdminFlag) {
+  if (verifiedAdminFlag === true)
     return;
   const currentMonth = (/* @__PURE__ */ new Date()).toISOString().slice(0, 7);
   await env2.DB.prepare(`INSERT INTO premium_reminder_usage (id, user_id, usage_month, count) VALUES (?, ?, ?, 1) ON CONFLICT(user_id, usage_month) DO UPDATE SET count = count + 1`).bind(generateId(), userId, currentMonth).run();
@@ -7919,92 +7956,7 @@ async function setChatGPTReminder(env2, userId, message, timeText) {
 __name(setChatGPTReminder, "setChatGPTReminder");
 __name2(setChatGPTReminder, "setChatGPTReminder");
 __name22(setQuantumReminder, "setQuantumReminder");
-var PREMIUM_TIERS_2026 = {
-  free: {
-    name: "Free Tier",
-    price: 0,
-    messages: 50,
-    images: 10,
-    vision: 5,
-    voice: 5,
-    search: 20,
-    fileAnalysis: 3,
-    contextWindows: {
-      gemini: 32e3,
-      groq: 16e3,
-      mimo: 16e3,
-      cerebras: 8e3,
-      sambanova: 16e3,
-      glm: 8e3
-    },
-    availableModels: ["gemini", "groq", "mimo", "cerebras", "sambanova", "glm"],
-    history: "24 hours",
-    support: "community"
-  },
-  plus: {
-    name: "NEXUS Plus",
-    price: 299,
-    messages: 500,
-    images: 100,
-    vision: 50,
-    voice: 50,
-    search: 200,
-    fileAnalysis: 30,
-    contextWindows: {
-      gemini: 1e5,
-      groq: 65536,
-      mimo: 35e3,
-      cerebras: 32e3,
-      sambanova: 65536,
-      glm: 32e3
-    },
-    availableModels: ["gemini", "groq", "mimo", "cerebras", "sambanova", "glm"],
-    history: "30 days",
-    support: "priority"
-  },
-  pro: {
-    name: "NEXUS Pro",
-    price: 1499,
-    messages: 2e3,
-    images: 500,
-    vision: 200,
-    voice: 200,
-    search: 1e3,
-    fileAnalysis: 100,
-    contextWindows: {
-      gemini: 5e5,
-      groq: 1e5,
-      mimo: 65e3,
-      cerebras: 65536,
-      sambanova: 1e5,
-      glm: 64e3
-    },
-    availableModels: ["gemini", "groq", "mimo", "cerebras", "sambanova", "glm"],
-    history: "90 days",
-    support: "priority-24x7"
-  },
-  enterprise: {
-    name: "NEXUS Enterprise",
-    price: 2999,
-    messages: Infinity,
-    images: Infinity,
-    vision: Infinity,
-    voice: Infinity,
-    search: Infinity,
-    fileAnalysis: Infinity,
-    contextWindows: {
-      gemini: 1e6,
-      groq: 131072,
-      mimo: 1e5,
-      cerebras: 131072,
-      sambanova: 128e3,
-      glm: 64e3
-    },
-    availableModels: ["gemini", "groq", "mimo", "cerebras", "sambanova", "glm"],
-    history: "unlimited",
-    support: "dedicated-24x7"
-  }
-};
+var PREMIUM_TIERS_2026 = PREMIUM_TIERS_V2;
 
 
 
@@ -8063,37 +8015,38 @@ async function setFeatureFlag(env2, scope, key, value) {
   return { success: true, scope, key, value: !!value, flags: current };
 }
 
-function getConversationLimit(userId, user) {
-  if (isAdmin(userId) || userId === "akhil" || userId === "8681361916") return Infinity;
+function getConversationLimit(userId, user, verifiedAdminFlag) {
+  if (verifiedAdminFlag === true) return Infinity;
   const plan = (user && user.plan) || "free";
-  if (plan === "enterprise" || plan === "pro") return 200;
-  if (plan === "plus" || (user && user.isPremium)) return 50;
-  return 10; // free
+  if (plan === "ultra" || plan === "enterprise") return 1000;
+  if (plan === "pro") return 300;
+  if (plan === "go" || plan === "plus" || (user && user.isPremium)) return 100;
+  return 25; // free
 }
-function getMessagesPerConversationLimit(userId, user) {
-  if (isAdmin(userId) || userId === "akhil" || userId === "8681361916") return Infinity;
+function getMessagesPerConversationLimit(userId, user, verifiedAdminFlag) {
+  if (verifiedAdminFlag === true) return Infinity;
   const plan = (user && user.plan) || "free";
-  if (plan === "enterprise" || plan === "pro") return 500;
-  if (plan === "plus" || (user && user.isPremium)) return 200;
-  return 40; // free
-}
-
-function getExplicitMemoryLimit(userId, user) {
-  if (isAdmin(userId) || userId === "akhil" || userId === "8681361916") return Infinity;
-  const plan = (user && user.plan) || "free";
-  if (plan === "enterprise" || plan === "pro") return 500;
-  if (plan === "plus" || (user && user.isPremium)) return 100;
-  return 20; // free
+  if (plan === "ultra" || plan === "enterprise") return 1000;
+  if (plan === "pro") return 500;
+  if (plan === "go" || plan === "plus" || (user && user.isPremium)) return 250;
+  return 60; // free
 }
 
-async function getUsageSnapshot2026(env2, userId) {
+function getExplicitMemoryLimit(userId, user, verifiedAdminFlag) {
+  if (verifiedAdminFlag === true) return Infinity;
+  const plan = (user && user.plan) || "free";
+  const tier = PREMIUM_TIERS_2026[plan] || PREMIUM_TIERS_2026.free;
+  return (tier.entitlements && tier.entitlements.memories) || 30;
+}
+
+async function getUsageSnapshot2026(env2, userId, verifiedAdminFlag) {
   const types = ["messages", "images", "voice", "search", "fileAnalysis", "vision"];
-  if (isAdmin(userId) || userId === "akhil" || userId === "8681361916") {
+  if (verifiedAdminFlag === true) {
     const usage = {};
     for (const type of types) {
       usage[type] = { used: 0, limit: Infinity, remaining: Infinity };
     }
-    return { plan: "enterprise", usage, date: new Date().toISOString().split("T")[0] };
+    return { plan: "ultra", usage, date: new Date().toISOString().split("T")[0], isVerifiedAdmin: true };
   }
   const user = await getUser(env2, userId);
   const plan = user.plan || "free";
@@ -8115,14 +8068,17 @@ async function getUsageSnapshot2026(env2, userId) {
     }
     usage[type] = { used, limit: lim, remaining: Math.max(0, lim - used) };
   }
-  return { plan, usage, date: today, isPremium: !!user.isPremium };
+  return { plan, usage, date: today, isPremium: !!user.isPremium, isVerifiedAdmin: false };
 }
 
-async function checkUsageLimit2026(env2, userId, type) {
-  if (isAdmin(userId)) {
-    return { allowed: true, remaining: Infinity, tier: "enterprise" };
+async function checkUsageLimit2026(env2, userId, type, authObj) {
+  if (authObj && authObj.isVerifiedAdmin === true) {
+    return { allowed: true, remaining: Infinity, tier: "ultra", degraded: false };
   }
   const user = await getUser(env2, userId);
+  if (type === "messages" && env2 && env2.KV) {
+    return await checkRollingMessageQuota(env2, authObj || { userId, plan: user.plan || "free", isVerifiedAdmin: false }, user);
+  }
   const tierName = user.plan || "free";
   const tier = PREMIUM_TIERS_2026[tierName] || PREMIUM_TIERS_2026.free;
   const limit = tier[type] || 5;
@@ -8134,14 +8090,14 @@ async function checkUsageLimit2026(env2, userId, type) {
   let currentUsage = await env2.KV.get(usageKey);
   currentUsage = currentUsage ? parseInt(currentUsage) : 0;
   if (currentUsage >= limit) {
-    const nextTier = tierName === "free" ? "NEXUS Plus (\u20B9299/yr)" : tierName === "plus" ? "NEXUS Pro (\u20B91499/yr)" : "NEXUS Enterprise (\u20B92999/yr)";
+    const nextTier = tierName === "free" ? "NEXUS Go (₹319/mo)" : (tierName === "go" || tierName === "plus") ? "NEXUS Pro (₹1,599/mo)" : "NEXUS Ultra (₹4,999/mo)";
     return {
       allowed: false,
       remaining: 0,
       limit,
       tier: tierName,
       resetAt: new Date(Date.now() + 864e5).toISOString(),
-      upgradeMessage: "\u{1F6AB} Daily " + type + " limit reached (" + limit + "/day). Upgrade to " + nextTier + "!"
+      upgradeMessage: "Daily " + type + " limit reached (" + limit + "/day). Upgrade to " + nextTier + "!"
     };
   }
   await env2.KV.put(usageKey, String(currentUsage + 1), { expirationTtl: 86400 });
@@ -8157,8 +8113,8 @@ __name(checkUsageLimit2026, "checkUsageLimit2026");
 __name2(checkUsageLimit2026, "checkUsageLimit2026");
 __name22(checkUsageLimit2026, "checkUsageLimit2026");
 async function premiumRequest2026(env2, userId, transactionId, plan, upiId) {
-  if (!["plus", "pro", "enterprise"].includes(plan)) {
-    return { success: false, error: "Invalid plan. Choose: plus, pro, or enterprise." };
+  if (!["go", "plus", "pro", "ultra", "enterprise"].includes(plan)) {
+    return { success: false, error: "Invalid plan. Choose: go, pro, or ultra (aliases: plus, enterprise)." };
   }
   const existing = await env2.DB.prepare("SELECT * FROM premium_requests WHERE transaction_id = ?").bind(transactionId).first();
   if (existing) {
@@ -8170,7 +8126,7 @@ async function premiumRequest2026(env2, userId, transactionId, plan, upiId) {
   await sendPremiumAlert2026(env2, userId, transactionId, plan, planDetails.price, upiId);
   return {
     success: true,
-    message: "\u2705 " + planDetails.name + " request submitted! \u20B9" + planDetails.price + "/yr",
+    message: "✅ " + planDetails.name + " request submitted! ₹" + planDetails.price + "/mo",
     plan: planDetails,
     status: "pending"
   };
@@ -8183,15 +8139,21 @@ async function verifyPremium2026(env2, userId, transactionId, plan) {
   if (!request) {
     return { success: false, error: "No pending request found" };
   }
+  if (String(request.plan || "").toLowerCase() !== String(plan || "").toLowerCase()) {
+    return { success: false, error: "Plan mismatch: request was for '" + request.plan + "', cannot activate '" + plan + "'." };
+  }
   const planDetails = PREMIUM_TIERS_2026[plan];
-  const expiryDate = Date.now() + 365 * 864e5;
+  if (!planDetails) {
+    return { success: false, error: "Invalid plan" };
+  }
+  const expiryDate = Date.now() + 30 * 864e5;
   await updateUser(env2, userId, { isPremium: true, plan, premiumExpiry: expiryDate, tier: planDetails });
   await env2.DB.prepare("UPDATE premium_requests SET status = ?, verified_at = ? WHERE user_id = ? AND transaction_id = ?").bind("verified", Date.now(), userId, transactionId).run();
   await env2.DB.prepare("INSERT INTO payments (id, transaction_id, user_id, amount, plan, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(generateId(), transactionId, userId, planDetails.price, plan, "verified", Date.now()).run();
   await updateDailyStat(env2, "premium_activations");
   return {
     success: true,
-    message: "\u{1F389} " + planDetails.name + " activated! Welcome to NEXUS Premium!",
+    message: "🎉 " + planDetails.name + " activated! Welcome to NEXUS Premium!",
     plan: planDetails.name,
     expiresAt: new Date(expiryDate).toISOString(),
     features: planDetails
@@ -9020,13 +8982,13 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       return new Response(JSON.stringify({
         success: true,
         flags,
-        role: isAdmin(auth.userId) ? "admin" : (auth.isPremium ? "premium" : "free"),
+        role: isVerifiedAdminAuth(auth) ? "admin" : (auth.isPremium ? "premium" : "free"),
         userId: auth.userId
       }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
     }
     case "admin_set_feature_flag": {
-      if (!isAdmin(auth.userId) && auth.userId !== "akhil" && auth.userId !== "8681361916") {
-        return new Response(JSON.stringify({ error: "Admin only", code: "ADMIN_REQUIRED" }), { status: 403, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+      if (!isVerifiedAdminAuth(auth)) {
+        return new Response(JSON.stringify({ error: "Verified admin access required (X-Admin-Secret, X-Admin-Token, or Supabase admin JWT).", code: "ADMIN_REQUIRED" }), { status: 403, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
       }
       const flagKey = body.key || body.flag;
       const flagValue = body.value;
@@ -9048,8 +9010,8 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       return new Response(JSON.stringify({ ...setResult, schemaVersion: 2, requestId: newRequestId(), created: (/* @__PURE__ */ new Date()).toISOString() }), { status: setResult.success ? 200 : 400, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
     }
     case "admin_audit_list": {
-      if (!isAdmin(auth.userId) && auth.userId !== "akhil" && auth.userId !== "8681361916") {
-        return apiError("ADMIN_REQUIRED", "Admin only", 403);
+      if (!isVerifiedAdminAuth(auth)) {
+        return apiError("ADMIN_REQUIRED", "Verified admin access required", 403);
       }
       const logs = await listAuditLogs(env2, body.limit || 50);
       return new Response(JSON.stringify({
@@ -9095,8 +9057,8 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       const memories = await memSystem2.listExplicitMemories();
       let userRow2 = { plan: "free", isPremium: false };
       try { userRow2 = await getUser(env2, auth.userId); } catch (_) {}
-      const memLimit = getExplicitMemoryLimit(auth.userId, userRow2);
-      return new Response(JSON.stringify({ success: true, memories, total: (memories || []).length, limit: memLimit, plan: userRow2.plan || "free", role: isAdmin(auth.userId) ? "admin" : (userRow2.isPremium ? "premium" : "free"), schemaVersion: 2, requestId: newRequestId(), created: (/* @__PURE__ */ new Date()).toISOString(), userId: auth.userId || null }), {
+      const memLimit = getExplicitMemoryLimit(auth.userId, userRow2, isVerifiedAdminAuth(auth));
+      return new Response(JSON.stringify({ success: true, memories, total: (memories || []).length, limit: memLimit, plan: userRow2.plan || "free", role: isVerifiedAdminAuth(auth) ? "admin" : (userRow2.isPremium ? "premium" : "free"), schemaVersion: 2, requestId: newRequestId(), created: (/* @__PURE__ */ new Date()).toISOString(), userId: auth.userId || null }), {
         headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
       });
     }
@@ -9370,7 +9332,7 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
     case "wiki_delete":
       return await handleWikiDelete(env2, auth, body);
     case "action_card":
-      return await handleActionCard(env2, auth, body, buildFrontierV2Deps(env2));
+      return await handleActionCardV2(env2, auth, body, buildFrontierV2Deps(env2));
     case "card_react":
       return await handleCardReact(env2, auth, body);
     case "card_saved_list":
@@ -9389,8 +9351,47 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       const out = await runDueTelegramFollowUps(env2);
       return jsonResponse({ success: true, action: "telegram_followups_run", ...out, schemaVersion: 2 });
     }
-    case "image_edit_v2":
-      return await handleImageEditV2(env2, auth, body, buildFrontierV2Deps(env2));
+    case "image_edit_v2": {
+      const cr = await consumeCredits(env2, auth, "image_edit_v2");
+      if (!cr.allowed) return apiError("CREDITS_EXHAUSTED", cr.upgradeMessage, 402, cr);
+      return await handleImageEditPro(env2, auth, body, buildFrontierV2Deps(env2));
+    }
+    case "council": {
+      const cr = await consumeCredits(env2, auth, "council");
+      if (!cr.allowed) return apiError("CREDITS_EXHAUSTED", cr.upgradeMessage, 402, cr);
+      return await handleCouncilAction(env2, auth, body, buildFrontierV2Deps(env2));
+    }
+    case "doc_export": {
+      const cr = await consumeCredits(env2, auth, "doc_export");
+      if (!cr.allowed) return apiError("CREDITS_EXHAUSTED", cr.upgradeMessage, 402, cr);
+      return await handleDocExport(env2, auth, body, CONFIG.WORKER_URL);
+    }
+    case "tts_speak": {
+      const cr = await consumeCredits(env2, auth, "tts_speak");
+      if (!cr.allowed) return apiError("CREDITS_EXHAUSTED", cr.upgradeMessage, 402, cr);
+      return await handleTtsSpeak(env2, auth, body, CONFIG.WORKER_URL);
+    }
+    case "audio_overview": {
+      const cr = await consumeCredits(env2, auth, "audio_overview");
+      if (!cr.allowed) return apiError("CREDITS_EXHAUSTED", cr.upgradeMessage, 402, cr);
+      return await handleAudioOverview(env2, auth, body, buildFrontierV2Deps(env2));
+    }
+    case "audio_sfx":
+      return await handleAudioSfx(env2, auth, body, CONFIG.WORKER_URL);
+    case "features_manifest":
+      return jsonResponse({ success: true, ...buildFeaturesManifest(CONFIG.WORKER_URL), schemaVersion: 2 });
+    case "credits_balance": {
+      const uRowBal = devUserOk(auth) ? await getUser(env2, auth.userId).catch(() => ({})) : {};
+      return await handleCreditsBalance(env2, auth, uRowBal);
+    }
+    case "admin_token_issue":
+      return await handleAdminTokenIssue(request, env2, auth, body);
+    case "admin_token_revoke":
+      return await handleAdminTokenRevoke(env2, auth, body);
+    case "admin_security_events":
+      return await handleAdminSecurityEvents(env2, auth);
+    case "admin_grant_credits":
+      return await handleAdminGrantCredits(env2, auth, body);
     case "memory_settings_get":
       return await handleMemorySettingsGet(env2, auth);
     case "memory_settings_update":
@@ -9966,7 +9967,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
       return new Response(result.blob, { headers: { "Content-Type": "image/png", "X-Provider": result.provider, "X-Image-Id": result.imageId, ...CORS_HEADERS } });
     }
   }
-  const usageCheck = await checkUsageLimit2026(env2, auth.userId, "messages");
+  const usageCheck = await checkUsageLimit2026(env2, auth.userId, "messages", auth);
   if (!usageCheck.allowed)
     return apiError("USAGE_LIMIT", usageCheck.upgradeMessage || "Daily limit reached", 403, { limitType: "messages" });
   if (!message && !image)
@@ -10599,7 +10600,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
         latency: Date.now() - startTime,
         isPremium: auth.isPremium,
         plan: auth.plan || "free",
-        role: isAdmin(auth.userId) ? "admin" : (auth.isPremium ? "premium" : "free"),
+        role: isVerifiedAdminAuth(auth) ? "admin" : (auth.isPremium ? "premium" : "free"),
         usageToday: (await getUsageSnapshot2026(env2, auth.userId)).usage,
         ttsError: ttsResult.error || "TTS failed",
         streamingAvailable: true,
@@ -10665,8 +10666,9 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     latency: Date.now() - startTime,
     isPremium: auth.isPremium,
     plan: auth.plan || "free",
-    role: isAdmin(auth.userId) ? "admin" : (auth.isPremium ? "premium" : "free"),
-    usageToday: (await getUsageSnapshot2026(env2, auth.userId)).usage,
+    role: isVerifiedAdminAuth(auth) ? "admin" : (auth.isPremium ? "premium" : "free"),
+    usageToday: (await getUsageSnapshot2026(env2, auth.userId, isVerifiedAdminAuth(auth))).usage,
+    quota: usageCheck ? { degraded: !!usageCheck.degraded, fallbackModel: usageCheck.fallbackModel || null, rolling5h: usageCheck.rolling5h || null, weekly: usageCheck.weekly || null, tier: usageCheck.tier || auth.plan || "free" } : null,
     streamingAvailable: true,
     schemaVersion: 2,
     requestId: newRequestId(),
@@ -10737,7 +10739,7 @@ __name22(handleRealPhotoAction, "handleRealPhotoAction");
 async function handleImageEditAction(env2, auth, body) {
   // PHASE17_IMAGE_DX — image | imageId | base64; optional format json; Frontier v2 multi-ref/mask/region/mode
   if (body.referenceImages || body.referenceImageIds || body.mask || body.region || (body.mode && body.mode !== "edit")) {
-    return await handleImageEditV2(env2, auth, body, buildFrontierV2Deps(env2));
+    return await handleImageEditPro(env2, auth, body, buildFrontierV2Deps(env2));
   }
   const instruction = body.instruction || body.prompt || body.edit;
   let imageData = body.image || body.imageBase64 || body.base64 || null;
@@ -11230,20 +11232,33 @@ async function handleBillingConfirmAction(env2, auth, body) {
     }), { status: 501, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   }
   if (method === "razorpay") {
-    return new Response(JSON.stringify({
-      success: false,
-      code: "USE_WEBHOOK",
-      error: "Prefer Razorpay webhook for payment.captured. Optional: pass payment_id for future server verify."
-    }), { status: 501, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+    const orderId = String(body.orderId || body.razorpay_order_id || "").trim();
+    const paymentId = String(body.paymentId || body.razorpay_payment_id || "").trim();
+    const signature = String(body.signature || body.razorpay_signature || "").trim();
+    const plan = String(body.plan || "").trim();
+    if (!env2.RAZORPAY_KEY_SECRET) {
+      return new Response(JSON.stringify({ success: false, code: "NOT_CONFIGURED", error: "RAZORPAY_KEY_SECRET not set." }), { status: 503, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+    }
+    if (!orderId || !paymentId || !signature || !plan) {
+      return new Response(JSON.stringify({ success: false, code: "MISSING_FIELDS", error: "orderId, paymentId, signature, and plan are required." }), { status: 400, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+    }
+    const ok = await verifyRazorpaySignature(env2.RAZORPAY_KEY_SECRET, orderId, paymentId, signature);
+    if (!ok) {
+      return new Response(JSON.stringify({ success: false, code: "INVALID_SIGNATURE", error: "Razorpay signature verification failed." }), { status: 403, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+    }
+    const planDetails = PREMIUM_TIERS_2026[plan];
+    if (!planDetails) return new Response(JSON.stringify({ success: false, error: "Invalid plan" }), { status: 400, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+    const expiryDate = Date.now() + 30 * 864e5;
+    await updateUser(env2, auth.userId, { isPremium: true, plan, premiumExpiry: expiryDate, tier: planDetails });
+    return new Response(JSON.stringify({ success: true, verified: true, plan: planDetails.name, expiresAt: new Date(expiryDate).toISOString(), schemaVersion: 2 }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   }
   return new Response(JSON.stringify({ success: false, error: "method must be play_billing or razorpay; manual_upi uses premium_verify (admin)" }), { status: 400, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
 }
 __name(handleBillingConfirmAction, "handleBillingConfirmAction");
 
 async function handlePremiumStatusAction(env2, auth) {
-  // PHASE18_USAGE_DX — richer usage panel for clients
-  const isUserAdmin = isAdmin(auth.userId) || auth.userId === "akhil" || auth.userId === "8681361916";
-  const snap = await getUsageSnapshot2026(env2, auth.userId);
+  const isUserAdmin = isVerifiedAdminAuth(auth);
+  const snap = await getUsageSnapshot2026(env2, auth.userId, isUserAdmin);
   const usageToday = snap.usage || {};
   const enriched = {};
   for (const key of Object.keys(usageToday)) {
@@ -11253,13 +11268,7 @@ async function handlePremiumStatusAction(env2, auth) {
     const infinite = limit === Infinity || limit == null;
     const remaining = infinite ? null : Math.max(0, Number(limit) - used);
     const percentUsed = infinite ? 0 : (Number(limit) > 0 ? Math.min(100, Math.round((used / Number(limit)) * 100)) : 0);
-    enriched[key] = {
-      used,
-      limit: infinite ? null : Number(limit),
-      remaining,
-      percentUsed,
-      unlimited: !!infinite
-    };
+    enriched[key] = { used, limit: infinite ? null : Number(limit), remaining, percentUsed, unlimited: !!infinite };
   }
   const now = new Date();
   const resetAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 0, 0, 0)).toISOString();
@@ -11267,56 +11276,22 @@ async function handlePremiumStatusAction(env2, auth) {
   try {
     if (typeof getBillingMethods === "function") {
       const bm = getBillingMethods(env2);
-      billingMethods = {
-        manual_upi: !!(bm.manual_upi && bm.manual_upi.enabled),
-        razorpay: !!(bm.razorpay && bm.razorpay.enabled),
-        play_billing: !!(bm.play_billing && bm.play_billing.enabled)
-      };
+      billingMethods = { manual_upi: !!(bm.manual_upi && bm.manual_upi.enabled), razorpay: !!(bm.razorpay && bm.razorpay.enabled), play_billing: !!(bm.play_billing && bm.play_billing.enabled) };
     }
   } catch (_) {}
-
+  const user = isUserAdmin ? { plan: "ultra", isPremium: true, premiumExpiry: null } : await getUser(env2, auth.userId);
+  const rollingSnap = await getRollingQuotaSnapshot(env2, auth, user);
   if (isUserAdmin) {
-    return jsonResponse({
-      userId: auth.userId,
-      isPremium: true,
-      plan: "enterprise",
-      premiumExpiry: null,
-      limits: { name: "Enterprise (Admin)", price: 0, days: 365, messages: null, images: null },
-      usageToday: enriched,
-      usageDate: snap.date,
-      resetAt,
-      role: "admin",
-      billingMethods,
-      upgradeHint: null,
-      schemaVersion: 2
-    });
+    return jsonResponse({ userId: auth.userId, isPremium: true, isVerifiedAdmin: true, plan: "ultra", premiumExpiry: null, limits: { name: "NEXUS Ultra (Verified Admin)", price: 0, messages: null, images: null }, usageToday: enriched, rolling5h: rollingSnap.rolling5h, weekly: rollingSnap.weekly, credits: rollingSnap.credits, entitlements: rollingSnap.entitlements, creditCosts: CREDIT_COSTS, plans: listCanonicalPlans(), usageDate: snap.date, resetAt, role: "admin", billingMethods, upgradeHint: null, schemaVersion: 2 });
   }
-
-  const user = await getUser(env2, auth.userId);
   const plan = user.plan || "free";
   const tier = PREMIUM_TIERS_2026[plan] || PREMIUM_TIERS_2026.free;
   let upgradeHint = null;
-  if (plan === "free") upgradeHint = "Upgrade to NEXUS Plus (₹299/yr) for more messages, images, and search.";
-  else if (plan === "plus") upgradeHint = "Upgrade to NEXUS Pro for higher limits and priority support.";
-  else if (plan === "pro") upgradeHint = "Upgrade to Enterprise for unlimited team usage.";
-
+  if (plan === "free") upgradeHint = "Upgrade to NEXUS Go (₹319/mo — 20% below market) for 65 msgs/5h & 450 credits.";
+  else if (plan === "go" || plan === "plus") upgradeHint = "Upgrade to NEXUS Pro (₹1,599/mo — 20% below market) for Council, Outcomes, Dispatch & 2,200 credits.";
+  else if (plan === "pro") upgradeHint = "Upgrade to NEXUS Ultra (₹4,999/mo — 23%+ below market) for 600 msgs/5h & 8,500 credits.";
   const nearLimit = Object.keys(enriched).filter((k) => !enriched[k].unlimited && enriched[k].percentUsed >= 80);
-
-  return jsonResponse({
-    userId: auth.userId,
-    isPremium: user.isPremium || false,
-    plan,
-    premiumExpiry: user.premiumExpiry || null,
-    limits: tier,
-    usageToday: enriched,
-    usageDate: snap.date,
-    resetAt,
-    nearLimit,
-    role: user.isPremium ? "premium" : "free",
-    billingMethods,
-    upgradeHint,
-    schemaVersion: 2
-  });
+  return jsonResponse({ userId: auth.userId, isPremium: user.isPremium || false, isVerifiedAdmin: false, plan, premiumExpiry: user.premiumExpiry || null, limits: tier, usageToday: enriched, rolling5h: rollingSnap.rolling5h, weekly: rollingSnap.weekly, credits: rollingSnap.credits, entitlements: rollingSnap.entitlements, creditCosts: CREDIT_COSTS, plans: listCanonicalPlans(), usageDate: snap.date, resetAt, nearLimit, role: user.isPremium ? "premium" : "free", billingMethods, upgradeHint, schemaVersion: 2 });
 }
 __name(handlePremiumStatusAction, "handlePremiumStatusAction");
 __name2(handlePremiumStatusAction, "handlePremiumStatusAction");
@@ -11334,8 +11309,8 @@ __name(handlePremiumRequestAction, "handlePremiumRequestAction");
 __name2(handlePremiumRequestAction, "handlePremiumRequestAction");
 __name22(handlePremiumRequestAction, "handlePremiumRequestAction");
 async function handlePremiumVerifyAction(env2, auth, body) {
-  if (!isAdmin(auth.userId))
-    return new Response(JSON.stringify({ error: "Admin access required" }), { status: 403, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+  if (!isVerifiedAdminAuth(auth))
+    return new Response(JSON.stringify({ error: "Verified admin access required (X-Admin-Secret, X-Admin-Token, or Supabase admin JWT).", code: "ADMIN_REQUIRED" }), { status: 403, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   const targetUserId = body.userId;
   const transactionId = body.transactionId;
   const plan = body.plan;
@@ -11348,16 +11323,8 @@ __name(handlePremiumVerifyAction, "handlePremiumVerifyAction");
 __name2(handlePremiumVerifyAction, "handlePremiumVerifyAction");
 __name22(handlePremiumVerifyAction, "handlePremiumVerifyAction");
 async function handlePremiumPlansAction(env2) {
-  // PHASE6_BILLING — include payment methods
   const methods = typeof getBillingMethods === "function" ? getBillingMethods(env2) : { manual_upi: { enabled: true, upiId: CONFIG.UPI_ID } };
-  return new Response(JSON.stringify({
-    plans: typeof listSellablePlans === "function" ? listSellablePlans() : PREMIUM_TIERS_2026,
-    tiers: PREMIUM_TIERS_2026,
-    paidFeatures: CONFIG.PAID_FEATURES,
-    methods,
-    upiId: CONFIG.UPI_ID,
-    schemaVersion: 2
-  }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+  return new Response(JSON.stringify({ plans: listCanonicalPlans(), tiers: PREMIUM_TIERS_2026, creditCosts: CREDIT_COSTS, paidFeatures: CONFIG.PAID_FEATURES, methods, upiId: CONFIG.UPI_ID, schemaVersion: 2 }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
 }
 __name(handlePremiumPlansAction, "handlePremiumPlansAction");
 __name2(handlePremiumPlansAction, "handlePremiumPlansAction");
@@ -11366,20 +11333,19 @@ async function handleConversationsListAction(env2, auth) {
   if (!auth.userId || auth.userId === "anonymous") {
     return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
   }
-
   const memorySystem = new MemorySystem(env2, auth.userId, auth.supabase);
   const conversations = await memorySystem.getChatFromSupabase();
   const list = Array.isArray(conversations) ? conversations : [];
   let userRow = { plan: "free", isPremium: false };
   try { userRow = await getUser(env2, auth.userId); } catch (_) {}
-  const convLimit = getConversationLimit(auth.userId, userRow);
+  const convLimit = getConversationLimit(auth.userId, userRow, isVerifiedAdminAuth(auth));
   return new Response(JSON.stringify({
     success: true,
     conversations: list,
     total: list.length,
     limit: convLimit,
     plan: userRow.plan || "free",
-    role: isAdmin(auth.userId) ? "admin" : (userRow.isPremium ? "premium" : "free"),
+    role: isVerifiedAdminAuth(auth) ? "admin" : (userRow.isPremium ? "premium" : "free"),
     schemaVersion: 2,
     requestId: newRequestId(),
     created: (/* @__PURE__ */ new Date()).toISOString(),
@@ -11745,7 +11711,7 @@ async function handleUserProfileAction(env2, auth) {
       premiumExpiry: (d1User && d1User.premiumExpiry) || premiumStatus.premiumExpiry || null,
       createdAt: (userData && userData.created_at) || null,
       lastLogin: (userData && userData.last_login) || null,
-      role: isAdmin(auth.userId) ? "admin" : (isPremium ? "premium" : "free")
+      role: isVerifiedAdminAuth(auth) ? "admin" : (isPremium ? "premium" : "free")
     },
     usageToday: usage,
     integrationsConnected: integrationsCount,
@@ -12141,7 +12107,7 @@ async function handleClearSessionAction(env2, auth, params) {
   const ip = params.ip || "unknown";
   const sessionId = params.sessionId || "default";
   const targetUserId = params.userId || auth.userId;
-  if (targetUserId !== auth.userId && !isAdmin(auth.userId))
+  if (targetUserId !== auth.userId && !isVerifiedAdminAuth(auth))
     return new Response(JSON.stringify({ error: "You can only clear your own session. Admin access required for other users." }), { status: 403, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   await env2.KV.delete("session:" + ip + "|" + targetUserId + "|" + sessionId);
   return new Response(JSON.stringify({ success: true, message: "Session cleared for user: " + targetUserId }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
@@ -12580,7 +12546,7 @@ var worker_default = {
     }
     if (path === "/api/test/plugins") {
       const testAuth = await enhancedAuthenticate(request, env2);
-      if (!testAuth.authenticated || !isAdmin(testAuth.userId)) {
+      if (!testAuth.authenticated || !isAdmin(testAuth.userId) || !isVerifiedAdminAuth(testAuth)) {
         return new Response(JSON.stringify({ error: "Not found" }), { status: 404, headers: { "Content-Type": "application/json", ...CORS_HEADERS } });
       }
       const targetUserId = url.searchParams.get("userId");
@@ -12632,7 +12598,7 @@ var worker_default = {
     }
     if (pathname === "/testplugin") {
       const testAuth = await enhancedAuthenticate(request, env2);
-      if (!testAuth.authenticated || !isAdmin(testAuth.userId)) {
+      if (!testAuth.authenticated || !isAdmin(testAuth.userId) || !isVerifiedAdminAuth(testAuth)) {
         return new Response(JSON.stringify({ error: "Not found" }), { status: 404, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
       }
       const testPhone = env2.NEXUS_TEST_TELEGRAM_PHONE;
@@ -12665,6 +12631,48 @@ var worker_default = {
     }
     if (path === "/telegram/events" && request.method === "POST")
       return await handleTelegramWebhook(request, env2, buildFrontierV2Deps(env2));
+    if (path === "/app" && request.method === "GET") {
+      return new Response(renderWebConsoleHtml(), {
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:",
+          "X-Content-Type-Options": "nosniff",
+          "Referrer-Policy": "no-referrer"
+        }
+      });
+    }
+    if (path === "/api/manifest" && request.method === "GET") {
+      return jsonResponse({ success: true, ...buildFeaturesManifest(CONFIG.WORKER_URL), schemaVersion: 2 });
+    }
+    if (path.startsWith("/doc/") && request.method === "GET") {
+      const docToken = decodeURIComponent(path.slice("/doc/".length).split("/")[0] || "").trim();
+      if (docToken) return await handleDocRoute(env2, docToken);
+    }
+    if (path.startsWith("/audio/") && request.method === "GET") {
+      const audToken = decodeURIComponent(path.slice("/audio/".length).split("/")[0] || "").trim();
+      if (audToken) return await handleAudioRoute(env2, audToken);
+    }
+    if (path === "/billing/razorpay/webhook" && request.method === "POST") {
+      const secret = env2.RAZORPAY_WEBHOOK_SECRET || "";
+      if (!secret) return apiError("WEBHOOK_NOT_CONFIGURED", "Configure RAZORPAY_WEBHOOK_SECRET", 503);
+      const rawBody = await request.text();
+      const sig = request.headers.get("X-Razorpay-Signature") || "";
+      if (!(await verifyRazorpayWebhookSignature(secret, rawBody, sig))) {
+        return apiError("INVALID_SIGNATURE", "Invalid Razorpay webhook signature", 401);
+      }
+      const evt = JSON.parse(rawBody || "{}");
+      if (evt && evt.event === "payment.captured") {
+        const notes = evt?.payload?.payment?.entity?.notes || {};
+        const targetUid = String(notes.userId || "").trim();
+        const plan = String(notes.plan || "").trim();
+        const tierObj = PREMIUM_TIERS_2026[plan];
+        if (targetUid && tierObj) {
+          const exp = Date.now() + 30 * 864e5;
+          await updateUser(env2, targetUid, { isPremium: true, plan, premiumExpiry: exp, tier: tierObj });
+        }
+      }
+      return jsonResponse({ success: true, received: true });
+    }
     const auth = await enhancedAuthenticate(request, env2);
     const rateLimit = await checkRateLimit(env2, ip, auth.userId);
     // RATE_LIMIT_RESPONSE_WRAP_V1
@@ -12801,7 +12809,7 @@ var worker_default = {
     if (path === "/oauth/disconnect") {
       const targetUserId = url.searchParams.get("userId");
       const targetProvider = url.searchParams.get("provider");
-      if (!auth.authenticated || !targetUserId || (targetUserId !== auth.userId && !isAdmin(auth.userId))) {
+      if (!auth.authenticated || !targetUserId || (targetUserId !== auth.userId && !isVerifiedAdminAuth(auth))) {
         return new Response(JSON.stringify({ error: "Not found" }), { status: 404, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
       }
       return await handlePluginDisconnect(env2, targetProvider, targetUserId);
