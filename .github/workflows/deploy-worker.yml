@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - 'worker.ts'
+      - 'features/**'
       - 'mcp-client.js'
       - 'mcp-gateway-connectors.js'
       - 'mcp-custom.js'
@@ -22,7 +23,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Refuse broken mcp-client / worker
         run: |
@@ -33,7 +34,6 @@ jobs:
           test $(wc -c < mcp-client.js) -gt 15000
           if grep -qx 'PLACEHOLDER' mcp-client.js; then echo 'ABORT: mcp-client is PLACEHOLDER'; exit 1; fi
           if grep -q 'PLACEHOLDER_WILL_FAIL' worker.ts; then echo 'ABORT: worker PLACEHOLDER'; exit 1; fi
-          grep -q 'PHASE_B_DAY44' mcp-client.js || echo 'WARN: DAY44 marker missing (ok if older)'
           grep -q 'extractMcpSourcesFromResult' mcp-client.js
           grep -q 'extractMcpToolArgs' mcp-client.js
           echo "OK worker=$(wc -c < worker.ts) mcp-client=$(wc -c < mcp-client.js)"
@@ -44,7 +44,7 @@ jobs:
           npm i -g wrangler@4
 
       - name: esbuild smoke
-        run: npx --yes esbuild worker.ts --bundle --platform=neutral --external:cloudflare:workers --outfile=/tmp/w.js
+        run: npx --yes esbuild worker.ts --bundle --platform=neutral --format=esm --external:cloudflare:workers --outfile=.build/w.js
 
       - name: Deploy to Cloudflare
         env:
@@ -53,7 +53,7 @@ jobs:
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
             echo "CLOUDFLARE_API_TOKEN secret missing — skip GH Actions deploy"
-            echo "CF Git integration / Dashboard may still deploy. Add secrets for Actions deploy."
+            echo "Cloudflare Workers Builds auto-deploys from main."
             exit 0
           fi
           wrangler deploy --name nexus-a1

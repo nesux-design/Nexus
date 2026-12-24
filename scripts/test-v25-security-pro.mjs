@@ -228,5 +228,5 @@ test("Council (#7) & Web Console / Manifest (#40)", async () => {
   assert.equal(manifest.plans.length, 4);
   assert.ok(manifest.actions.core.includes("council"));
   const html = renderWebConsoleHtml();
-  assert.match(html, /NEXUS AI Command Console/);
+  assert.match(html, /NEXUS AI Studio/);
 });

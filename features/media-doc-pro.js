@@ -522,21 +522,32 @@ export async function handleAudioOverview(env, auth, body, deps) {
       { speaker: "Meera", gender: "female", text: `Bilkul! Isko simple points mein samajhte hain.` }
     ];
   }
-  script = script.slice(0, 10);
+  const maxTurns = String(body.duration || "").toLowerCase() === "short" ? 4 : 6;
+  script = script.slice(0, maxTurns);
 
-  // Synthesize audio clips for up to 6 turns when TTS available
-  const clips = [];
-  let serverAudio = false;
-  for (let i = 0; i < Math.min(script.length, 6); i++) {
-    const turn = script[i];
-    const syn = await synthesizeSpeechBytes(env, turn.text, turn.gender === "male" ? "orion" : "asteria");
-    if (syn) {
-      serverAudio = true;
-      clips.push({ ...turn, audioDataUrl: `data:${syn.mime};base64,${bytesToB64(syn.bytes)}`, provider: syn.provider });
-    } else {
-      clips.push({ ...turn, audioDataUrl: null });
+  // Synthesize audio clips in parallel with bounded timeout so Cloudflare stays responsive
+  const synthWithTimeout = async (turn) => {
+    let timer;
+    try {
+      return await Promise.race([
+        synthesizeSpeechBytes(env, turn.text, turn.gender === "male" ? "orion" : "asteria"),
+        new Promise((resolve) => { timer = setTimeout(() => resolve(null), 12000); })
+      ]);
+    } catch {
+      return null;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
-  }
+  };
+  const clipResults = await Promise.all(script.map(async (turn) => {
+    const syn = await synthWithTimeout(turn);
+    if (syn) {
+      return { ...turn, audioDataUrl: `data:${syn.mime};base64,${bytesToB64(syn.bytes)}`, provider: syn.provider };
+    }
+    return { ...turn, audioDataUrl: null };
+  }));
+  const serverAudio = clipResults.some((c) => !!c.audioDataUrl);
+  const clips = clipResults;
   const token = uid("pod");
   const title = sanitizeText(body.title || `Audio Overview: ${topic.slice(0, 50)}`, 80);
   const ambient = ["rain", "lofi", "none"].includes(String(body.ambient || "none")) ? String(body.ambient || "none") : "none";

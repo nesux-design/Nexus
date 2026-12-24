@@ -2896,7 +2896,14 @@ __name2(getImageFromKV, "getImageFromKV");
 __name22(getImageFromKV, "getImageFromKV");
 async function saveImageMetadata(env2, imageId, userId, prompt, provider, source) {
   try {
-    await env2.KV.put("img_meta:" + imageId, JSON.stringify({ userId, prompt: prompt || "", provider: provider || "unknown", source: source || "ai", createdAt: Date.now() }), { expirationTtl: 86400 * 30 });
+    const meta = { userId, prompt: prompt || "", provider: provider || "unknown", source: source || "ai", createdAt: Date.now() };
+    await env2.KV.put("img_meta:" + imageId, JSON.stringify(meta), { expirationTtl: 86400 * 30 });
+    if (userId) {
+      const idxKey = "img_idx:" + userId;
+      const existing = await env2.KV.get(idxKey, { type: "json" }).catch(() => null);
+      const next = [imageId, ...(Array.isArray(existing) ? existing.filter((id) => id && id !== imageId) : [])].slice(0, 100);
+      await env2.KV.put(idxKey, JSON.stringify(next), { expirationTtl: 86400 * 90 });
+    }
     return true;
   } catch (e) {
     return false;
@@ -2907,16 +2914,21 @@ __name2(saveImageMetadata, "saveImageMetadata");
 __name22(saveImageMetadata, "saveImageMetadata");
 async function getUserImageGallery(env2, userId) {
   try {
-    const list = await env2.KV.list({ prefix: "img_meta:" });
-    const images = [];
-    for (const key of list.keys) {
-      const imageId = key.name.replace("img_meta:", "");
-      const meta = await env2.KV.get("img_meta:" + imageId, { type: "json" });
-      if (meta?.userId === userId) {
-        images.push({ imageId, url: CONFIG.WORKER_URL + "/image/" + imageId, prompt: meta.prompt, createdAt: meta.createdAt, provider: meta.provider, source: meta.source });
-      }
+    const idxKey = "img_idx:" + userId;
+    const ids = await env2.KV.get(idxKey, { type: "json" }).catch(() => null);
+    if (!Array.isArray(ids) || !ids.length) return [];
+    const metas = await Promise.all(ids.slice(0, 100).map(async (imageId) => {
+      const meta = await env2.KV.get("img_meta:" + imageId, { type: "json" }).catch(() => null);
+      return meta?.userId === userId
+        ? { imageId, url: CONFIG.WORKER_URL + "/image/" + imageId, prompt: meta.prompt, createdAt: meta.createdAt, provider: meta.provider, source: meta.source }
+        : null;
+    }));
+    const images = metas.filter(Boolean).sort((a, b) => b.createdAt - a.createdAt);
+    if (images.length < ids.length) {
+      const liveIds = images.map((i) => i.imageId);
+      await env2.KV.put(idxKey, JSON.stringify(liveIds), { expirationTtl: 86400 * 90 }).catch(() => {});
     }
-    return images.sort((a, b) => b.createdAt - a.createdAt);
+    return images;
   } catch (e) {
     return [];
   }
@@ -7825,6 +7837,12 @@ async function setQuantumReminder(env2, userId, message, minutes) {
     cleaned.sort((a, b) => (a.time || 0) - (b.time || 0));
     await env2.KV.put(idxKey, JSON.stringify(cleaned.slice(-100)));
   } catch (_) {}
+  try {
+    const globalKey = "reminders_pending_idx";
+    const gExisting = await env2.KV.get(globalKey, { type: "json" }).catch(() => null);
+    const next = [reminderId, ...(Array.isArray(gExisting) ? gExisting.filter((id) => id && id !== reminderId) : [])].slice(0, 500);
+    await env2.KV.put(globalKey, JSON.stringify(next), { expirationTtl: 86400 * 30 });
+  } catch (_) {}
   return {
     success: true,
     reminderId,
@@ -7837,14 +7855,24 @@ __name(setQuantumReminder, "setQuantumReminder");
 __name2(setQuantumReminder, "setQuantumReminder");
 async function checkReminders(env2) {
   const now = Date.now();
-  const list = await env2.KV.list({ prefix: "reminder:" });
-  for (const key of list.keys) {
-    const reminder = await env2.KV.get(key.name, { type: "json" });
-    if (reminder && reminder.time <= now) {
-      await env2.KV.put(`pending_notification:${reminder.userId}`, reminder.message);
-      await env2.KV.delete(key.name);
+  const globalKey = "reminders_pending_idx";
+  const ids = await env2.KV.get(globalKey, { type: "json" }).catch(() => null);
+  if (!Array.isArray(ids) || !ids.length) return;
+  const remaining = [];
+  for (const id of ids.slice(0, 500)) {
+    const keyName = "reminder:" + id;
+    const reminder = await env2.KV.get(keyName, { type: "json" }).catch(() => null);
+    if (!reminder) continue;
+    if (reminder.time <= now) {
+      await env2.KV.put(`pending_notification:${reminder.userId}`, reminder.message, { expirationTtl: 86400 * 7 });
+      await env2.KV.delete(keyName);
       console.log(`\u2705 Reminder triggered for user: ${reminder.userId}`);
+    } else {
+      remaining.push(id);
     }
+  }
+  if (remaining.length !== ids.length) {
+    await env2.KV.put(globalKey, JSON.stringify(remaining), { expirationTtl: 86400 * 30 }).catch(() => {});
   }
 }
 __name(checkReminders, "checkReminders");
@@ -8871,30 +8899,11 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       if (body.list === true || body.action === "reminders_list") {
         try {
           const idxKey = "reminders:user:" + auth.userId;
-          const indexed = await env2.KV.get(idxKey, { type: "json" });
-          if (Array.isArray(indexed)) {
-            const nowMs = Date.now();
-            const items = indexed.filter((r) => r && r.id && (!r.time || r.time > nowMs - 86400000));
-            items.sort((a, b) => (a.time || 0) - (b.time || 0));
-            return jsonResponse({ success: true, reminders: items, total: items.length, source: "index", schemaVersion: 2 });
-          }
-          try {
-            const list = await env2.KV.list({ prefix: "reminder:" });
-            const items = [];
-            for (const key of (list.keys || []).slice(0, 50)) {
-              const raw = await env2.KV.get(key.name, { type: "json" });
-              if (raw && raw.userId === auth.userId) items.push(raw);
-            }
-            items.sort((a, b) => (a.time || 0) - (b.time || 0));
-            await env2.KV.put(idxKey, JSON.stringify(items.slice(-100)));
-            return jsonResponse({ success: true, reminders: items, total: items.length, source: "kv_scan", schemaVersion: 2 });
-          } catch (listErr) {
-            const msg = String((listErr && listErr.message) || "");
-            if (/limit exceeded/i.test(msg)) {
-              return jsonResponse({ success: true, reminders: [], total: 0, source: "index_empty", warning: "KV daily list quota exceeded; newly created reminders are indexed without KV.list().", schemaVersion: 2 });
-            }
-            throw listErr;
-          }
+          const indexed = await env2.KV.get(idxKey, { type: "json" }).catch(() => null);
+          const nowMs = Date.now();
+          const items = (Array.isArray(indexed) ? indexed : []).filter((r) => r && r.id && (!r.time || r.time > nowMs - 86400000));
+          items.sort((a, b) => (a.time || 0) - (b.time || 0));
+          return jsonResponse({ success: true, reminders: items, total: items.length, source: "index", schemaVersion: 2 });
         } catch (e) {
           return apiError("REMINDER_LIST_FAILED", e && e.message ? e.message : "list failed", 500);
         }
@@ -11785,26 +11794,40 @@ async function scheduleAgentJob(env2, userId, agentId, task, runAtMs) {
     const next = [id, ...(Array.isArray(idx) ? idx : [])].slice(0, 50);
     await env2.KV.put(idxKey, JSON.stringify(next), { expirationTtl: 60 * 60 * 24 * 30 });
   } catch (_) {}
+  try {
+    const pendingKey = "agent_jobs_pending_idx";
+    const pIdx = await env2.KV.get(pendingKey, { type: "json" }).catch(() => null);
+    const pNext = [id, ...(Array.isArray(pIdx) ? pIdx.filter((x) => x && x !== id) : [])].slice(0, 200);
+    await env2.KV.put(pendingKey, JSON.stringify(pNext), { expirationTtl: 60 * 60 * 24 * 30 });
+  } catch (_) {}
   return job;
 }
 __name(scheduleAgentJob, "scheduleAgentJob");
 
 async function checkAgentJobs(env2) {
   try {
-    const list = await env2.KV.list({ prefix: "agent_job:" });
+    const pendingKey = "agent_jobs_pending_idx";
+    const ids = await env2.KV.get(pendingKey, { type: "json" }).catch(() => null);
+    if (!Array.isArray(ids) || !ids.length) return;
     const now = Date.now();
-    for (const key of list.keys || []) {
+    const stillPending = [];
+    for (const id of ids.slice(0, 200)) {
+      const keyName = "agent_job:" + id;
       try {
-        const job = await env2.KV.get(key.name, { type: "json" });
-        if (!job || job.status !== "scheduled" || !job.runAt || job.runAt > now) continue;
+        const job = await env2.KV.get(keyName, { type: "json" }).catch(() => null);
+        if (!job || job.status !== "scheduled") continue;
+        if (!job.runAt || job.runAt > now) {
+          stillPending.push(id);
+          continue;
+        }
         job.status = "running";
-        await env2.KV.put(key.name, JSON.stringify(job));
+        await env2.KV.put(keyName, JSON.stringify(job));
         const auth = { userId: job.userId, isPremium: false, plan: "free" };
         const out = await runAgentOnce(env2, auth, job.agentId, job.task, {});
         job.status = out.success ? "done" : "failed";
         job.finishedAt = Date.now();
         job.resultPreview = String(out.response || out.error || "").substring(0, 500);
-        await env2.KV.put(key.name, JSON.stringify(job), { expirationTtl: 60 * 60 * 24 * 14 });
+        await env2.KV.put(keyName, JSON.stringify(job), { expirationTtl: 60 * 60 * 24 * 14 });
         if (out.success && out.response) {
           await env2.KV.put(
             "pending_notification:" + job.userId,
@@ -11814,8 +11837,12 @@ async function checkAgentJobs(env2) {
         }
         console.log("PHASE8 agent job", job.id, job.status);
       } catch (eJob) {
+        stillPending.push(id);
         console.error("agent job fail", eJob && eJob.message);
       }
+    }
+    if (stillPending.length !== ids.length) {
+      await env2.KV.put(pendingKey, JSON.stringify(stillPending), { expirationTtl: 60 * 60 * 24 * 30 }).catch(() => {});
     }
   } catch (e) {
     console.error("checkAgentJobs", e && e.message);

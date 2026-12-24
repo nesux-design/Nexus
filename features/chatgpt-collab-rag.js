@@ -369,8 +369,7 @@ export async function generatePulseCardsForUser(env, userId, deps, opts = {}) {
   }
   topics = topics.filter((t) => t && t.topic && !muted.has(String(t.topic).toLowerCase())).slice(0, cfg.maxCards || 4);
 
-  const cards = [];
-  for (const tp of topics) {
+  const cardResults = await Promise.allSettled(topics.map(async (tp) => {
     let research = "";
     let sources = [];
     if (deps.search) {
@@ -383,7 +382,7 @@ export async function generatePulseCardsForUser(env, userId, deps, opts = {}) {
     const cardPrompt = `Write one crisp morning discovery card for "${tp.topic}".\n${research ? `Live sources:\n${research}\n` : ""}Return JSON only: {"headline":"max 70 chars","summary":"2-3 punchy sentences","category":"tech|project|learning|news|market","actionSuggestion":"1 short actionable follow-up prompt"}.`;
     const cOut = await deps.runLLM(cardPrompt, [{ role: "user", content: cardPrompt }], { webSearch: false, priority: "speed" });
     const parsed = safeParseJson(cOut?.response, null) || {};
-    cards.push({
+    return {
       id: uid("pls"),
       topic: sanitizeText(tp.topic, 80),
       category: sanitizeText(parsed.category || "tech", 24),
@@ -394,8 +393,9 @@ export async function generatePulseCardsForUser(env, userId, deps, opts = {}) {
       sources,
       feedback: null,
       createdAt: nowIso()
-    });
-  }
+    };
+  }));
+  const cards = cardResults.filter((r) => r.status === "fulfilled" && r.value).map((r) => r.value);
 
   const existing = await readIndex(env.KV, pulseFeedKey(userId));
   await env.KV.put(pulseFeedKey(userId), JSON.stringify([...cards, ...existing].slice(0, 40)));

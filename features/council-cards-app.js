@@ -91,28 +91,63 @@ export async function handleCouncilAction(env, auth, body, deps) {
 // ═══════════════════════════════════════════════════════════════════════════
 
 async function fetchRealPlacesOsm(query, location = "") {
-  try {
-    const q = location ? `${query} ${location}` : query;
-    const url = `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=5&q=${encodeURIComponent(q)}`;
-    const r = await fetch(url, { headers: { "User-Agent": "NEXUS-AI-Worker/2.0 (places-enrichment)" } });
-    if (!r.ok) return [];
-    const arr = await r.json().catch(() => []);
-    if (!Array.isArray(arr)) return [];
-    return arr.map((p, idx) => ({
-      id: `osm-${p.place_id || idx}`,
-      name: String(p.name || (p.display_name || "").split(",")[0] || query),
+  const q = location ? `${query} ${location}` : query;
+  const headers = { "User-Agent": "NEXUS-AI-Worker/2.5 (places-enrichment)" };
+  const [nomRes, phoRes] = await Promise.allSettled([
+    fetch(`https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=6&q=${encodeURIComponent(q)}`, { headers }).then((r) => r.ok ? r.json() : []).catch(() => []),
+    fetch(`https://photon.komoot.io/api/?limit=6&q=${encodeURIComponent(q)}`, { headers }).then((r) => r.ok ? r.json() : null).catch(() => null)
+  ]);
+
+  const results = [];
+  const seen = new Set();
+  const pushPlace = (place) => {
+    if (!place?.name || !Number.isFinite(place.lat) || !Number.isFinite(place.lon)) return;
+    const key = `${place.name.toLowerCase().trim()}:${place.lat.toFixed(3)}:${place.lon.toFixed(3)}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    results.push(place);
+  };
+
+  const nomArr = nomRes.status === "fulfilled" && Array.isArray(nomRes.value) ? nomRes.value : [];
+  for (let i = 0; i < nomArr.length; i++) {
+    const p = nomArr[i];
+    const lat = Number(p.lat), lon = Number(p.lon);
+    pushPlace({
+      id: `osm-${p.place_id || i}`,
+      name: String(p.name || (p.display_name || "").split(",")[0] || query).trim(),
       category: String(p.type || p.class || "place").replace(/_/g, " "),
       address: String(p.display_name || ""),
-      lat: Number(p.lat),
-      lon: Number(p.lon),
+      lat, lon,
       foundOn: "OpenStreetMap",
       verified: true,
-      mapsUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${p.lat},${p.lon}`)}`,
-      osmUrl: `https://www.openstreetmap.org/?mlat=${p.lat}&mlon=${p.lon}#map=16/${p.lat}/${p.lon}`
-    }));
-  } catch {
-    return [];
+      mapsUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${lat},${lon}`)}`,
+      osmUrl: `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=16/${lat}/${lon}`
+    });
   }
+
+  const phoFeats = phoRes.status === "fulfilled" && Array.isArray(phoRes.value?.features) ? phoRes.value.features : [];
+  for (let i = 0; i < phoFeats.length; i++) {
+    const f = phoFeats[i];
+    const coords = f?.geometry?.coordinates;
+    if (!Array.isArray(coords) || coords.length < 2) continue;
+    const lon = Number(coords[0]), lat = Number(coords[1]);
+    const pr = f.properties || {};
+    const name = String(pr.name || pr.street || query).trim();
+    const addrParts = [pr.street, pr.district, pr.city, pr.state, pr.country].filter(Boolean);
+    pushPlace({
+      id: `photon-${pr.osm_id || i}`,
+      name,
+      category: String(pr.osm_value || pr.osm_key || "place").replace(/_/g, " "),
+      address: addrParts.join(", ") || location || "",
+      lat, lon,
+      foundOn: "Photon (OSM)",
+      verified: true,
+      mapsUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${lat},${lon}`)}`,
+      osmUrl: `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=16/${lat}/${lon}`
+    });
+  }
+
+  return results.slice(0, 6);
 }
 
 async function fetchRealTravelWiki(destination) {
@@ -152,9 +187,8 @@ function buildMultiStoreLinks(productName) {
 export async function handleActionCardV2(env, auth, body, deps) {
   const query = sanitizeText(body.query || body.product || body.message || "", 300);
   if (!query) return errRes("QUERY_REQUIRED", "query is required", 400);
-  const type = ["shopping", "places", "travel", "compare"].includes(String(body.type || body.cardType || "shopping").toLowerCase())
-    ? String(body.type || body.cardType || "shopping").toLowerCase()
-    : "shopping";
+  const reqType = String(body.type || body.cardType || body.kind || "shopping").toLowerCase();
+  const type = ["shopping", "places", "travel", "compare"].includes(reqType) ? reqType : "shopping";
   const location = sanitizeText(body.location || "", 120);
   const budget = body.budget ? String(body.budget) : "";
   const cacheKey = `cardv2:${type}:${query.toLowerCase()}:${location.toLowerCase()}:${budget}`.slice(0, 180);
@@ -174,7 +208,10 @@ export async function handleActionCardV2(env, auth, body, deps) {
     (async () => {
       if (type === "places") {
         realPlaces = await fetchRealPlacesOsm(query, location);
-        if (realPlaces.length) dataSourcesUsed.push("OpenStreetMap Nominatim");
+        if (realPlaces.length) {
+          const srcs = [...new Set(realPlaces.map((p) => p.foundOn).filter(Boolean))];
+          dataSourcesUsed.push(...srcs);
+        }
       }
     })(),
     (async () => {
@@ -308,28 +345,45 @@ export function buildFeaturesManifest(workerBase = "https://nexus-a1.apikeyakhil
 
 export function renderWebConsoleHtml() {
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>NEXUS AI Command Console</title>
+<title>NEXUS AI Studio</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#060a14;color:#e2e8f0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;display:flex;flex-direction:column;min-height:100vh}
-header{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;background:#0b1120;border-bottom:1px solid #1e293b;gap:10px;flex-wrap:wrap}
-.brand{font-weight:800;letter-spacing:.04em;color:#a5b4fc;font-size:16px}
-.tabs{display:flex;gap:6px;flex-wrap:wrap}
-button,input,select,textarea{background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:10px;padding:8px 12px;font-size:13px}
-button{cursor:pointer;font-weight:600}button.pri{background:#4f46e5;border-color:#6366f1;color:#fff}button.tab.act{background:#1e293b;border-color:#818cf8;color:#fff}
-main{max-width:960px;width:100%;margin:0 auto;padding:16px;flex:1}
+*{box-sizing:border-box}
+:root{--bg:#060913;--surface:#0c1222;--card:#11192e;--border:#1e2b45;--text:#e6ecf8;--muted:#8da0c2;--pri:#6366f1;--pri2:#4f46e5;--ok:#10b981;--warn:#f59e0b;--err:#ef4444}
+body{margin:0;background:radial-gradient(circle at top right,#161d3a 0%,var(--bg) 48%);color:var(--text);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;display:flex;flex-direction:column;min-height:100vh}
+header{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;padding:10px 16px;background:rgba(8,12,24,.92);backdrop-filter:blur(12px);border-bottom:1px solid var(--border);gap:10px;flex-wrap:wrap}
+.brand{font-weight:800;letter-spacing:.05em;background:linear-gradient(90deg,#a5b4fc,#38bdf8);-webkit-background-clip:text;color:transparent;font-size:16px}
+.badge{font-size:10px;padding:2px 7px;border-radius:99px;background:#1e293b;color:#93c5fd;border:1px solid #334155;margin-left:6px;vertical-align:middle}
+.tabs{display:flex;gap:5px;flex-wrap:wrap}
+button,input,select,textarea{background:var(--surface);color:var(--text);border:1px solid #2b3a59;border-radius:10px;padding:9px 12px;font-size:13px;outline:none}
+input:focus,textarea:focus,select:focus{border-color:var(--pri)}
+button{cursor:pointer;font-weight:600;transition:.15s}
+button:hover{border-color:#4b608e}
+button.pri{background:linear-gradient(135deg,var(--pri),var(--pri2));border-color:transparent;color:#fff}
+button.tab{padding:7px 11px;font-size:12px;background:transparent;border-color:transparent;color:var(--muted)}
+button.tab.act{background:#18233d;border-color:#435580;color:#fff}
+main{max-width:1040px;width:100%;margin:0 auto;padding:16px;flex:1}
 .panel{display:none}.panel.act{display:block}
-.card{background:#0f172a;border:1px solid #1e293b;border-radius:14px;padding:14px;margin-bottom:12px}
+.card{background:rgba(17,25,46,.88);border:1px solid var(--border);border-radius:16px;padding:16px;margin-bottom:14px}
+.card h3{margin:0 0 10px;font-size:15px}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.out{white-space:pre-wrap;background:#070b14;border:1px solid #1e293b;border-radius:10px;padding:12px;margin-top:10px;font-size:13px;line-height:1.55;max-height:420px;overflow:auto}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px}
-.muted{color:#94a3b8;font-size:12px}
+.out{white-space:pre-wrap;background:#070c18;border:1px solid var(--border);border-radius:12px;padding:12px;margin-top:10px;font-size:13px;line-height:1.58;max-height:460px;overflow:auto}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+.mini{background:#0b1223;border:1px solid var(--border);border-radius:12px;padding:12px}
+.muted{color:var(--muted);font-size:12px}
+.bar{height:8px;background:#1e293b;border-radius:99px;overflow:hidden;margin-top:6px}
+.bar>i{display:block;height:100%;background:linear-gradient(90deg,#6366f1,#38bdf8);border-radius:99px}
+.bar.warn>i{background:linear-gradient(90deg,#f59e0b,#ef4444)}
+.pill{display:inline-block;padding:3px 8px;border-radius:99px;font-size:11px;background:#172544;color:#bfdbfe;margin:2px 4px 2px 0;text-decoration:none}
+.pill:hover{background:#243866}
+.toast{position:fixed;bottom:16px;right:16px;background:#111c36;border:1px solid var(--pri);color:#fff;padding:10px 14px;border-radius:10px;font-size:12px;display:none;z-index:50;box-shadow:0 8px 24px rgba(0,0,0,.4)}
 a{color:#7dd3fc}
 </style></head><body>
 <header>
-  <div class="brand">⚡ NEXUS AI Console</div>
+  <div><span class="brand">⚡ NEXUS AI</span><span class="badge">v2.5 Studio</span></div>
   <div class="tabs">
     <button class="tab act" onclick="tab('chat',this)">Chat / Council</button>
     <button class="tab" onclick="tab('cards',this)">Cards & Wiki</button>
+    <button class="tab" onclick="tab('agents',this)">Agents & Memory</button>
     <button class="tab" onclick="tab('studio',this)">Docs & Audio</button>
     <button class="tab" onclick="tab('plans',this)">Quotas & Plans</button>
     <button class="tab" onclick="tab('setup',this)">Auth</button>
@@ -339,75 +393,123 @@ a{color:#7dd3fc}
   <section id="p-chat" class="panel act">
     <div class="card">
       <div class="row">
-        <select id="chatMode"><option value="chat">Standard Chat</option><option value="council">4-Agent Council</option><option value="big_brain">Big Brain (xhigh)</option><option value="deeper_search">Deeper Search</option></select>
-        <input id="chatMsg" placeholder="Ask anything, use @bot or @app..." style="flex:1;min-width:200px">
+        <select id="chatMode">
+          <option value="chat">Standard Chat</option>
+          <option value="council">4-Agent Council</option>
+          <option value="big_brain">Big Brain (xhigh)</option>
+          <option value="deeper_search">Deeper Search</option>
+          <option value="deep_research">Deep Research</option>
+        </select>
+        <input id="chatMsg" placeholder="Ask anything, @bot, or @app..." style="flex:1;min-width:220px" onkeydown="if(event.key==='Enter')runChat()">
         <button class="pri" onclick="runChat()">Send</button>
       </div>
-      <div id="chatOut" class="out">Ready. Configure User ID in Auth tab for personal memory/quotas.</div>
+      <div id="chatOut" class="out">Ready. Set User ID in Auth for personal memory, Dreaming, and rolling 5h quotas.</div>
+      <div id="councilGrid" class="grid" style="margin-top:10px"></div>
     </div>
   </section>
+
   <section id="p-cards" class="panel">
     <div class="card">
-      <h3>Rich Action Cards (Live Data)</h3>
+      <h3>Rich Action Cards (Live OSM + Photon + Wikivoyage + Multi-Store)</h3>
       <div class="row">
-        <select id="cardType"><option value="places">Places (OSM)</option><option value="shopping">Shopping</option><option value="travel">Travel (Wikivoyage)</option><option value="compare">Compare</option></select>
-        <input id="cardQ" placeholder="e.g. best cafe" style="flex:1">
-        <input id="cardLoc" placeholder="City (optional)" style="width:140px">
+        <select id="cardType"><option value="places">Places (OSM/Photon)</option><option value="shopping">Shopping</option><option value="travel">Travel (Wikivoyage)</option><option value="compare">Compare</option></select>
+        <input id="cardQ" placeholder="e.g. cafe, wireless earbuds, Jaipur" style="flex:1;min-width:180px">
+        <input id="cardLoc" placeholder="City (optional)" style="width:150px">
         <button class="pri" onclick="runCard()">Generate</button>
       </div>
-      <div id="cardOut" class="out"></div>
+      <div id="cardGrid" class="grid" style="margin-top:10px"></div>
+      <div id="cardOut" class="out" style="display:none"></div>
     </div>
     <div class="card">
-      <h3>Living Wiki & Live Apps</h3>
+      <h3>Living Wiki & Live Stateful Apps</h3>
       <div class="row">
-        <input id="wikiTopic" placeholder="Wiki topic..." style="flex:1">
+        <input id="wikiTopic" placeholder="Living Wiki topic..." style="flex:1;min-width:180px">
         <button onclick="runWiki()">Build Wiki</button>
-        <select id="artTpl"><option value="habit_tracker">Habit Tracker</option><option value="budget_sheet">Budget Sheet</option><option value="kanban">Kanban</option></select>
+        <select id="artTpl"><option value="habit_tracker">Habit Tracker</option><option value="budget_sheet">Budget Sheet</option><option value="kanban">Kanban</option><option value="scoreboard">Scoreboard</option></select>
         <button class="pri" onclick="runLiveApp()">Launch Live App</button>
       </div>
       <div id="wikiOut" class="out"></div>
     </div>
   </section>
+
+  <section id="p-agents" class="panel">
+    <div class="card">
+      <h3>Outcomes & Multi-Day Dispatch</h3>
+      <div class="row">
+        <input id="outGoal" placeholder="Goal for self-verifying Outcome..." style="flex:1;min-width:200px">
+        <button class="pri" onclick="runOutcome()">Run Outcome</button>
+        <button onclick="loadPacks()">Load 8 Agent Packs</button>
+      </div>
+      <div id="agOut" class="out"></div>
+    </div>
+    <div class="card">
+      <h3>Memory Control, Dreaming & Pulse Feed</h3>
+      <div class="row">
+        <button onclick="runMem('memory_list')">Memories</button>
+        <button onclick="runMem('dream_run')">Run Dreaming</button>
+        <button onclick="runMem('pulse_feed')">Pulse Feed</button>
+        <button class="pri" onclick="runMem('pulse_generate')">Generate Pulse</button>
+        <button onclick="runMem('approvals_list')">Approvals</button>
+      </div>
+      <div id="memOut" class="out"></div>
+    </div>
+  </section>
+
   <section id="p-studio" class="panel">
     <div class="card">
-      <h3>Document Export (DOCX / XLSX / PDF / Hindi Print)</h3>
+      <h3>Document Export (DOCX / XLSX / PDF / Unicode Hindi Print)</h3>
       <div class="row">
-        <input id="docTitle" placeholder="Title" value="NEXUS Report">
+        <input id="docTitle" placeholder="Title" value="NEXUS Report" style="flex:1;min-width:160px">
         <select id="docFmt"><option value="docx">Word (.docx)</option><option value="xlsx">Excel (.xlsx)</option><option value="pdf">PDF (.pdf)</option><option value="html_print">Unicode Print (Hindi OK)</option><option value="csv">CSV</option><option value="md">Markdown</option></select>
         <button class="pri" onclick="runDoc()">Export</button>
       </div>
-      <textarea id="docBody" rows="4" style="width:100%;margin-top:8px" placeholder="Paste content or rows here..."></textarea>
+      <textarea id="docBody" rows="4" style="width:100%;margin-top:8px" placeholder="Paste markdown, prose, or CSV rows here..."></textarea>
       <div id="docOut" class="out"></div>
     </div>
     <div class="card">
-      <h3>Audio Overview Podcast & Ambient SFX</h3>
+      <h3>Audio Overview Podcast & Ambient Soundscapes</h3>
       <div class="row">
-        <input id="audTopic" placeholder="Podcast topic..." style="flex:1">
-        <button class="pri" onclick="runPodcast()">Generate 2-Host Podcast</button>
+        <input id="audTopic" placeholder="2-host podcast topic..." style="flex:1;min-width:180px">
+        <button class="pri" onclick="runPodcast()">Generate Podcast</button>
         <select id="sfxPre"><option value="rain">Rain</option><option value="ocean">Ocean</option><option value="brown_noise">Brown Noise</option><option value="lofi_pad">Lo-Fi Pad</option><option value="focus_binaural">Focus Binaural</option></select>
         <button onclick="runSfx()">Soundscape</button>
       </div>
       <div id="audOut" class="out"></div>
     </div>
   </section>
+
   <section id="p-plans" class="panel">
-    <div class="card"><div class="row"><button class="pri" onclick="loadQuota()">Refresh Rolling Quotas & Plans</button></div><div id="quotaOut" class="out">Tap refresh to view 5h rolling window, weekly allowance, credits & 15–20% lower India plans.</div></div>
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <h3 style="margin:0">Rolling 5h Window, Weekly Allowance & Credits</h3>
+        <button class="pri" onclick="loadQuota()">Refresh</button>
+      </div>
+      <div id="quotaBars" class="grid" style="margin-top:12px"></div>
+    </div>
     <div id="planGrid" class="grid"></div>
   </section>
+
   <section id="p-setup" class="panel">
     <div class="card">
       <h3>Client Credentials</h3>
-      <p class="muted">Stored only in your browser localStorage. Admin actions require cryptographic X-Admin-Token (never X-User-ID alone).</p>
-      <div class="row"><input id="cfgUid" placeholder="User ID" style="flex:1"><input id="cfgKey" placeholder="X-API-Key" style="flex:1"><input id="cfgAdm" placeholder="X-Admin-Token (optional)" style="flex:1"><button class="pri" onclick="saveCfg()">Save</button></div>
+      <p class="muted">Stored only in browser localStorage. Admin endpoints strictly require cryptographic X-Admin-Token (X-User-ID alone can never grant admin access).</p>
+      <div class="row">
+        <input id="cfgUid" placeholder="User ID" style="flex:1;min-width:160px">
+        <input id="cfgKey" placeholder="X-API-Key" style="flex:1;min-width:160px">
+        <input id="cfgAdm" type="password" placeholder="X-Admin-Token (optional)" style="flex:1;min-width:180px">
+        <button class="pri" onclick="saveCfg()">Save</button>
+      </div>
     </div>
   </section>
 </main>
+<div id="toast" class="toast"></div>
 <script>
 const $ = id => document.getElementById(id);
+const toast = m => { const t = $("toast"); t.textContent = m; t.style.display = "block"; clearTimeout(window._tt); window._tt = setTimeout(() => t.style.display = "none", 2600); };
 const cfg = () => ({ uid: localStorage.getItem("nx_uid") || "web-guest", key: localStorage.getItem("nx_key") || "nexus-web", adm: localStorage.getItem("nx_adm") || "" });
-const saveCfg = () => { localStorage.setItem("nx_uid", $("cfgUid").value.trim()); localStorage.setItem("nx_key", $("cfgKey").value.trim()); localStorage.setItem("nx_adm", $("cfgAdm").value.trim()); alert("Saved!"); };
+const saveCfg = () => { localStorage.setItem("nx_uid", $("cfgUid").value.trim()); localStorage.setItem("nx_key", $("cfgKey").value.trim()); localStorage.setItem("nx_adm", $("cfgAdm").value.trim()); toast("Credentials saved locally"); };
 window.addEventListener("load", () => { const c = cfg(); $("cfgUid").value = c.uid; $("cfgKey").value = c.key; $("cfgAdm").value = c.adm; });
-function tab(id, btn){ document.querySelectorAll(".panel").forEach(p=>p.classList.remove("act")); document.querySelectorAll(".tab").forEach(b=>b.classList.remove("act")); $("p-"+id).classList.add("act"); btn.classList.add("act"); }
+function tab(id, btn){ document.querySelectorAll(".panel").forEach(p=>p.classList.remove("act")); document.querySelectorAll(".tab").forEach(b=>b.classList.remove("act")); $("p-"+id).classList.add("act"); btn.classList.add("act"); if (id === "plans") loadQuota(); }
 async function api(body){
   const c = cfg();
   const h = { "Content-Type": "application/json", "X-API-Key": c.key, "X-User-ID": c.uid };
@@ -417,48 +519,99 @@ async function api(body){
 }
 async function runChat(){
   const mode = $("chatMode").value, msg = $("chatMsg").value.trim(); if(!msg) return;
-  $("chatOut").textContent = "Thinking...";
+  $("chatOut").textContent = "Thinking..."; $("councilGrid").innerHTML = "";
   const d = await api(mode === "chat" ? { action: "chat", message: msg } : { action: mode, message: msg, question: msg, query: msg });
-  $("chatOut").textContent = d.response || d.consensus || JSON.stringify(d, null, 2);
+  $("chatOut").textContent = d.response || d.consensus || d.error || JSON.stringify(d, null, 2);
+  if (Array.isArray(d.agents)) {
+    d.agents.forEach(a => {
+      const m = document.createElement("div"); m.className = "mini";
+      const h = document.createElement("strong"); h.textContent = a.label + " (" + a.model + ")";
+      const p = document.createElement("div"); p.className = "muted"; p.style.marginTop = "6px"; p.textContent = a.perspective || "";
+      m.append(h, p); $("councilGrid").appendChild(m);
+    });
+  }
 }
 async function runCard(){
-  $("cardOut").textContent = "Fetching live data...";
+  $("cardGrid").innerHTML = ""; $("cardOut").style.display = "block"; $("cardOut").textContent = "Fetching live data...";
   const d = await api({ action: "action_card", type: $("cardType").value, query: $("cardQ").value, location: $("cardLoc").value });
-  $("cardOut").textContent = (d.response || "") + "\\n\\nSources: " + (d.dataSourcesUsed || []).join(", ");
+  const items = d.card?.items || [];
+  if (items.length) {
+    $("cardOut").style.display = "none";
+    items.forEach(it => {
+      const m = document.createElement("div"); m.className = "mini";
+      const h = document.createElement("strong"); h.textContent = it.name || "Item";
+      const sub = document.createElement("div"); sub.className = "muted"; sub.style.margin = "4px 0 8px"; sub.textContent = [it.category, it.price, it.address, it.foundOn].filter(Boolean).join(" · ");
+      m.append(h, sub);
+      const links = document.createElement("div");
+      if (it.mapsUrl) { const a = document.createElement("a"); a.className = "pill"; a.href = it.mapsUrl; a.target = "_blank"; a.textContent = "Google Maps"; links.appendChild(a); }
+      if (it.osmUrl) { const a = document.createElement("a"); a.className = "pill"; a.href = it.osmUrl; a.target = "_blank"; a.textContent = "OSM"; links.appendChild(a); }
+      (it.stores || []).forEach(s => { const a = document.createElement("a"); a.className = "pill"; a.href = s.url; a.target = "_blank"; a.textContent = s.store; links.appendChild(a); });
+      if (!links.childNodes.length && it.url) { const a = document.createElement("a"); a.className = "pill"; a.href = it.url; a.target = "_blank"; a.textContent = "Open"; links.appendChild(a); }
+      m.appendChild(links); $("cardGrid").appendChild(m);
+    });
+  } else {
+    $("cardOut").textContent = d.response || d.error || JSON.stringify(d, null, 2);
+  }
 }
 async function runWiki(){
-  $("wikiOut").textContent = "Researching...";
+  $("wikiOut").textContent = "Researching & building wiki...";
   const d = await api({ action: "wiki_create", topic: $("wikiTopic").value });
-  $("wikiOut").textContent = d.response || JSON.stringify(d, null, 2);
+  $("wikiOut").textContent = d.response || d.error || JSON.stringify(d, null, 2);
 }
 async function runLiveApp(){
   const d = await api({ action: "artifact_live_create", template: $("artTpl").value, title: "My " + $("artTpl").value });
   $("wikiOut").innerHTML = "";
-  const a = document.createElement("a"); a.href = d.artifact?.url || "#"; a.target = "_blank"; a.textContent = "Open Live App: " + (d.artifact?.url || "error");
+  const a = document.createElement("a"); a.className = "pill"; a.href = d.artifact?.url || "#"; a.target = "_blank"; a.textContent = "Open Live App: " + (d.artifact?.url || d.error || "error");
   $("wikiOut").appendChild(a);
+}
+async function runOutcome(){
+  const g = $("outGoal").value.trim(); if (!g) return toast("Enter a goal first");
+  $("agOut").textContent = "Running self-verifying outcome loop...";
+  const d = await api({ action: "outcome_run", goal: g });
+  $("agOut").textContent = d.response || JSON.stringify(d, null, 2);
+}
+async function loadPacks(){
+  const d = await api({ action: "agent_packs_list" });
+  $("agOut").textContent = (d.packs || []).map(p => "• " + p.name + " (" + p.id + ") — " + (p.description || "")).join("\\n") || JSON.stringify(d, null, 2);
+}
+async function runMem(action){
+  $("memOut").textContent = "Loading " + action + "...";
+  const d = await api({ action });
+  $("memOut").textContent = JSON.stringify(d, null, 2);
 }
 async function runDoc(){
   const d = await api({ action: "doc_export", format: $("docFmt").value, title: $("docTitle").value, content: $("docBody").value });
   $("docOut").innerHTML = "";
-  const a = document.createElement("a"); a.href = d.downloadUrl || "#"; a.target = "_blank"; a.textContent = "Download / Open " + (d.fileName || "file") + " (" + (d.sizeBytes || 0) + " bytes)";
+  const a = document.createElement("a"); a.className = "pill"; a.href = d.downloadUrl || "#"; a.target = "_blank"; a.textContent = "Download " + (d.fileName || "file") + " (" + (d.sizeBytes || 0) + " bytes)";
   $("docOut").appendChild(a);
 }
 async function runPodcast(){
   $("audOut").textContent = "Generating 2-host podcast...";
   const d = await api({ action: "audio_overview", topic: $("audTopic").value });
   $("audOut").innerHTML = "";
-  const a = document.createElement("a"); a.href = d.url || "#"; a.target = "_blank"; a.textContent = "Open Podcast Player: " + (d.url || "error");
+  const a = document.createElement("a"); a.className = "pill"; a.href = d.url || "#"; a.target = "_blank"; a.textContent = "Open Podcast Player: " + (d.url || d.error || "error");
   $("audOut").appendChild(a);
 }
 async function runSfx(){
   const d = await api({ action: "audio_sfx", preset: $("sfxPre").value });
   $("audOut").innerHTML = "";
-  const a = document.createElement("a"); a.href = d.url || "#"; a.target = "_blank"; a.textContent = "Open Soundscape: " + (d.url || "error");
+  const a = document.createElement("a"); a.className = "pill"; a.href = d.url || "#"; a.target = "_blank"; a.textContent = "Open Soundscape: " + (d.url || d.error || "error");
   $("audOut").appendChild(a);
+}
+function meter(label, used, limit){
+  const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+  const w = document.createElement("div"); w.className = "mini";
+  const t = document.createElement("div"); t.style.fontSize = "12px"; t.textContent = label + ": " + used + " / " + limit + " (" + pct + "%)";
+  const b = document.createElement("div"); b.className = "bar" + (pct > 80 ? " warn" : "");
+  const fill = document.createElement("i"); fill.style.width = pct + "%"; b.appendChild(fill);
+  w.append(t, b); return w;
 }
 async function loadQuota(){
   const d = await api({ action: "credits_balance" });
-  $("quotaOut").textContent = JSON.stringify({ plan: d.plan, role: d.role, rolling5h: d.rolling5h, weekly: d.weekly, credits: d.credits }, null, 2);
+  const qb = $("quotaBars"); qb.innerHTML = "";
+  if (d.rolling5h) qb.appendChild(meter("Rolling 5h Messages", d.rolling5h.used || 0, d.rolling5h.limit || 20));
+  if (d.weekly) qb.appendChild(meter("Weekly Messages", d.weekly.used || 0, d.weekly.limit || 200));
+  if (d.credits) qb.appendChild(meter("Monthly Credits Used", d.credits.used || 0, d.credits.allowance || 60));
   $("planGrid").innerHTML = "";
   (d.plans || []).forEach(p => {
     const c = document.createElement("div"); c.className = "card";

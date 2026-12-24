@@ -3,6 +3,9 @@ main = "worker.ts"
 compatibility_date = "2024-12-01"
 compatibility_flags = ["nodejs_compat"]
 
+# Keep live cron trigger synced in repo config
+[triggers]
+crons = ["*/1 * * * *"]
 
 # ⭐ YAHAN BHI ADD KARO (For better performance)
 [env.production]
