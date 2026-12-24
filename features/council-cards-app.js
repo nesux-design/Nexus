@@ -611,7 +611,7 @@ async function loadQuota(){
   const qb = $("quotaBars"); qb.innerHTML = "";
   if (d.rolling5h) qb.appendChild(meter("Rolling 5h Messages", d.rolling5h.used || 0, d.rolling5h.limit || 20));
   if (d.weekly) qb.appendChild(meter("Weekly Messages", d.weekly.used || 0, d.weekly.limit || 200));
-  if (d.credits) qb.appendChild(meter("Monthly Credits Used", d.credits.used || 0, d.credits.allowance || 60));
+  if (d.credits) qb.appendChild(meter("Monthly Credits Used", d.credits.used || 0, d.credits.totalAvailable || d.credits.monthlyAllowance || d.credits.allowance || 60));
   $("planGrid").innerHTML = "";
   (d.plans || []).forEach(p => {
     const c = document.createElement("div"); c.className = "card";
