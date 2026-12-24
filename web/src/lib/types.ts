@@ -130,6 +130,10 @@ export interface ChatMessage {
   mediaUrl?: string;
   authorizeUrl?: string;
   imageUrl?: string;
+  imageMimeType?: string;
+  imageProvider?: string;
+  attachedImage?: string;
+  attachedFileName?: string;
   invokedTitle?: string;
   diff?: string;
   diffStats?: { additions: number; deletions: number };

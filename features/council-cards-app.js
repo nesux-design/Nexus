@@ -148,6 +148,15 @@ async function fetchRealPlacesOsm(query, location = "") {
     });
   }
 
+  const locToken = String(location || "").toLowerCase().trim().split(/[\s,]+/)[0];
+  if (locToken && locToken.length >= 3) {
+    const cityAliases = locToken === "bengaluru" ? ["bengaluru", "bangalore"] : locToken === "bangalore" ? ["bangalore", "bengaluru"] : locToken === "mumbai" ? ["mumbai", "bombay"] : locToken === "kolkata" ? ["kolkata", "calcutta"] : locToken === "chennai" ? ["chennai", "madras"] : locToken === "gurugram" ? ["gurugram", "gurgaon"] : [locToken];
+    const inCity = results.filter((r) => {
+      const hay = `${r.address || ""} ${r.name || ""}`.toLowerCase();
+      return cityAliases.some((a) => hay.includes(a));
+    });
+    if (inCity.length > 0) return inCity.slice(0, 6);
+  }
   return results.slice(0, 6);
 }
 

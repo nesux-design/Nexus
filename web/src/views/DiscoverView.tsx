@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { BellRing, Compass, MapPin, Play, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { useEffect, useState } from "react";
+import { BellRing, Compass, ExternalLink, MapPin, Play, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import { api } from "../lib/api";
 import type { ActionCardData, ToastFn } from "../lib/types";
 import { ActionCardWidget } from "../components/ChatWidgets";
@@ -48,13 +48,17 @@ export function DiscoverView({ toast }: { toast: ToastFn }) {
 
   const loadSaved = async () => {
     const d = await api({ action: "card_saved_list" });
-    setSavedCards(d.cards || d.items || []);
+    if (d && d.success === false) return toast(d.error || "Failed to load saved cards", "err");
+    const list = d.cards || d.items || [];
+    setSavedCards(list);
+    toast(`Loaded ${list.length} saved cards`, "ok");
   };
 
   const loadPulse = async (generate = false) => {
     setBusy(true);
     const d = await api({ action: generate ? "pulse_generate" : "pulse_feed" });
     setBusy(false);
+    if (d && d.success === false) return toast(d.error || "Pulse failed", "err");
     setPulseItems(d.items || d.cards || d.feed || []);
     if (d.response) setPulseText(d.response);
     toast(generate ? "Fresh Pulse feed generated" : "Loaded Pulse feed", "ok");
@@ -65,9 +69,15 @@ export function DiscoverView({ toast }: { toast: ToastFn }) {
       api({ action: "briefing_list" }),
       api({ action: "briefing_inbox" })
     ]);
+    if (b?.success === false) toast(b.error || "Could not load briefings", "err");
     setBriefings(b.briefings || b.items || []);
     setInbox(ib.items || ib.messages || ib.inbox || []);
   };
+
+  useEffect(() => {
+    void loadSaved();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const createBriefing = async () => {
     if (!bPrompt.trim()) return toast("Prompt is required", "err");
@@ -77,7 +87,7 @@ export function DiscoverView({ toast }: { toast: ToastFn }) {
       setBPrompt("");
       toast("Briefing scheduled", "ok");
       void loadBriefings();
-    } else toast(d.error || "Failed", "err");
+    } else toast(d.error || "Failed to schedule briefing", "err");
   };
 
   return (
@@ -114,7 +124,7 @@ export function DiscoverView({ toast }: { toast: ToastFn }) {
                   <input className="nx-input" style={{ width: 120 }} placeholder="Budget ₹" value={cardBudget} onChange={(e) => setCardBudget(e.target.value)} />
                 )}
                 <button className="nx-btn primary" disabled={busy} onClick={() => void runCard()}>{busy ? "Fetching…" : "Generate"}</button>
-                <button className="nx-btn" onClick={() => void loadSaved()}>Saved</button>
+                <button className="nx-btn" onClick={() => void loadSaved()}>Saved ({savedCards.length})</button>
               </div>
               {card && <ActionCardWidget card={card} />}
             </div>
@@ -124,9 +134,18 @@ export function DiscoverView({ toast }: { toast: ToastFn }) {
                 <h3>Saved Cards ({savedCards.length})</h3>
                 <div className="nx-grid-2">
                   {savedCards.map((c, i) => (
-                    <div className="nx-item-card" key={i}>
-                      <strong>{c.title || c.name || "Saved Card"}</strong>
-                      <div className="nx-muted">{c.type || ""}</div>
+                    <div className="nx-item-card" key={c.id || i}>
+                      <div className="nx-row" style={{ justifyContent: "space-between" }}>
+                        <strong>{c.name || c.title || "Saved Card"}</strong>
+                        {c.type && <span className="nx-badge">{c.type}</span>}
+                      </div>
+                      {c.address && <div className="nx-muted" style={{ fontSize: 12 }}>{c.address}</div>}
+                      {c.summary && <div className="nx-muted" style={{ fontSize: 12 }}>{c.summary}</div>}
+                      {(c.mapsUrl || c.url) && (
+                        <a href={c.mapsUrl || c.url} target="_blank" rel="noopener noreferrer" className="nx-chip" style={{ alignSelf: "flex-start", textDecoration: "none" }}>
+                          Open Link <ExternalLink size={11} />
+                        </a>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -148,12 +167,12 @@ export function DiscoverView({ toast }: { toast: ToastFn }) {
               <div className="nx-grid-2">
                 {pulseItems.map((it, i) => (
                   <div className="nx-item-card" key={it.id || i}>
-                    <div style={{ fontWeight: 600 }}>{it.title || it.topic || `Brief ${i + 1}`}</div>
+                    <div style={{ fontWeight: 600 }}>{it.title || it.headline || it.topic || `Brief ${i + 1}`}</div>
                     <div className="nx-muted">{it.summary || it.content || ""}</div>
                     {it.id && (
                       <div className="nx-row" style={{ gap: 6 }}>
-                        <button className="nx-chip" onClick={() => api({ action: "pulse_feedback", id: it.id, feedback: "boost" }).then(() => toast("Boosted topic", "ok"))}>More like this</button>
-                        <button className="nx-chip" onClick={() => api({ action: "pulse_feedback", id: it.id, feedback: "mute" }).then(() => toast("Muted topic", "ok"))}>Mute</button>
+                        <button className="nx-chip" onClick={() => api({ action: "pulse_feedback", id: it.id, feedback: "boost" }).then((d) => toast(d?.success !== false ? "Boosted topic" : d.error || "Failed", d?.success !== false ? "ok" : "err"))}>More like this</button>
+                        <button className="nx-chip" onClick={() => api({ action: "pulse_feedback", id: it.id, feedback: "mute" }).then((d) => toast(d?.success !== false ? "Muted topic" : d.error || "Failed", d?.success !== false ? "ok" : "err"))}>Mute</button>
                       </div>
                     )}
                   </div>
@@ -187,7 +206,7 @@ export function DiscoverView({ toast }: { toast: ToastFn }) {
                     <div className="nx-row" style={{ justifyContent: "space-between" }}>
                       <strong>{b.title}</strong>
                       <div className="nx-row" style={{ gap: 4 }}>
-                        <button className="nx-icon-btn" title="Run now" onClick={() => api({ action: "briefing_run", id: b.id }).then(() => { toast("Briefing executed", "ok"); void loadBriefings(); })}><Play size={14} /></button>
+                        <button className="nx-icon-btn" title="Run now" onClick={() => api({ action: "briefing_run", id: b.id }).then((d) => { toast(d?.success !== false ? "Briefing executed" : d?.error || "Failed", d?.success !== false ? "ok" : "err"); void loadBriefings(); })}><Play size={14} /></button>
                         <button className="nx-icon-btn" title="Delete" onClick={() => api({ action: "briefing_delete", id: b.id }).then(() => { toast("Deleted", "ok"); void loadBriefings(); })}><Trash2 size={14} /></button>
                       </div>
                     </div>

@@ -20,6 +20,9 @@ export function SettingsView({ quota, onRefreshQuota, serifProse, setSerifProse,
   const [selfTest, setSelfTest] = useState<any>(null);
   const [health, setHealth] = useState<any>(null);
   const [adminOut, setAdminOut] = useState("");
+  const [targetUser, setTargetUser] = useState("");
+  const [grantAmt, setGrantAmt] = useState("100");
+  const [revokeJti, setRevokeJti] = useState("");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -39,14 +42,14 @@ export function SettingsView({ quota, onRefreshQuota, serifProse, setSerifProse,
     setHealth(h);
     setSelfTest(st);
     setBusy(false);
-    if (st && st.success === false) {
-      toast(st.error || "Self-test failed", "err");
-    } else {
-      toast("Live diagnostics complete", "ok");
-    }
+    if (st && st.success === false) toast(st.error || "Self-test failed", "err");
+    else toast("Live diagnostics complete", "ok");
   };
 
   const meterPct = (used = 0, limit = 1) => (limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0);
+  const checks: Array<{ name: string; ok: boolean; detail?: string }> = Array.isArray(selfTest?.checks)
+    ? selfTest.checks.map((c: any) => ({ name: c.name || c.id || "probe", ok: !!c.ok, detail: c.detail || c.error }))
+    : [];
 
   return (
     <div className="nx-page">
@@ -139,7 +142,7 @@ export function SettingsView({ quota, onRefreshQuota, serifProse, setSerifProse,
                 <button className={`nx-chip${serifProse ? " active" : ""}`} onClick={() => setSerifProse(!serifProse)}>Editorial Serif Prose {serifProse ? "ON" : "OFF"}</button>
               </div>
               <textarea className="nx-textarea" rows={4} placeholder="Default instructions for every chat (e.g. Reply in concise Hinglish with code examples)…" value={customInstr} onChange={(e) => setCustomInstr(e.target.value)} />
-              <button className="nx-btn primary" onClick={() => api({ action: "set_custom_instructions", instructions: customInstr }).then(() => toast("Custom instructions saved", "ok"))}>Save Instructions</button>
+              <button className="nx-btn primary" onClick={() => api({ action: "set_custom_instructions", instructions: customInstr }).then((d) => toast(d?.success !== false ? "Custom instructions saved" : d?.error || "Save failed", d?.success !== false ? "ok" : "err"))}>Save Instructions</button>
             </div>
           </div>
         )}
@@ -152,8 +155,34 @@ export function SettingsView({ quota, onRefreshQuota, serifProse, setSerifProse,
                 {busy ? "Running…" : "Run 14/14 Self-Test"}
               </button>
             </div>
-            {health && <pre className="nx-pre">{JSON.stringify(health, null, 2)}</pre>}
-            {selfTest && <pre className="nx-pre">{JSON.stringify(selfTest, null, 2)}</pre>}
+            {health && (
+              <div className="nx-row" style={{ gap: 8 }}>
+                <span className={`nx-badge${health.status === "healthy" || health.ok ? " ok" : " warn"}`}>/health: {health.status || (health.ok ? "ok" : "error")}</span>
+                {selfTest?.passed !== undefined && (
+                  <span className={`nx-badge${selfTest.passed === selfTest.total ? " ok" : " warn"}`}>Self-Test: {selfTest.passed} / {selfTest.total}</span>
+                )}
+              </div>
+            )}
+            {checks.length > 0 && (
+              <div className="nx-grid-3">
+                {checks.map((c) => (
+                  <div className="nx-item-card" key={c.name}>
+                    <div className="nx-row" style={{ justifyContent: "space-between" }}>
+                      <strong>{c.name}</strong>
+                      <span className={`nx-badge${c.ok ? " ok" : " warn"}`}>{c.ok ? "PASS" : "WARN"}</span>
+                    </div>
+                    {c.detail && <div className="nx-muted" style={{ fontSize: 11.5 }}>{c.detail}</div>}
+                  </div>
+                ))}
+              </div>
+            )}
+            {(health || selfTest) && (
+              <details>
+                <summary className="nx-muted" style={{ cursor: "pointer", fontSize: 12 }}>Raw Diagnostics JSON</summary>
+                {health && <pre className="nx-pre">{JSON.stringify(health, null, 2)}</pre>}
+                {selfTest && <pre className="nx-pre">{JSON.stringify(selfTest, null, 2)}</pre>}
+              </details>
+            )}
             {!health && !selfTest && <div className="nx-empty">Run live self-test to verify LLMs, KV, D1, Vectorize, photo search, and bindings right from the UI.</div>}
           </div>
         )}
@@ -166,6 +195,16 @@ export function SettingsView({ quota, onRefreshQuota, serifProse, setSerifProse,
               <button className="nx-btn sm" onClick={() => api({ action: "admin_security_events" }).then((d) => setAdminOut(JSON.stringify(d, null, 2)))}>Security Events</button>
               <button className="nx-btn sm" onClick={() => api({ action: "admin_audit_list" }).then((d) => setAdminOut(JSON.stringify(d, null, 2)))}>Audit Log</button>
               <button className="nx-btn sm" onClick={() => api({ action: "feature_flags" }).then((d) => setAdminOut(JSON.stringify(d, null, 2)))}>Feature Flags</button>
+              <button className="nx-btn sm primary" onClick={() => api({ action: "admin_token_issue" }).then((d) => setAdminOut(JSON.stringify(d, null, 2)))}>Issue Token</button>
+            </div>
+            <div className="nx-row">
+              <input className="nx-input" style={{ flex: 1 }} placeholder="Target User ID for bonus credits" value={targetUser} onChange={(e) => setTargetUser(e.target.value)} />
+              <input className="nx-input" style={{ width: 100 }} type="number" value={grantAmt} onChange={(e) => setGrantAmt(e.target.value)} />
+              <button className="nx-btn sm" onClick={() => api({ action: "admin_grant_credits", targetUserId: targetUser.trim(), amount: Number(grantAmt) || 0 }).then((d) => setAdminOut(JSON.stringify(d, null, 2)))}>Grant Credits</button>
+            </div>
+            <div className="nx-row">
+              <input className="nx-input" style={{ flex: 1 }} placeholder="Admin token jti to revoke" value={revokeJti} onChange={(e) => setRevokeJti(e.target.value)} />
+              <button className="nx-btn sm danger" onClick={() => api({ action: "admin_token_revoke", jti: revokeJti.trim() }).then((d) => setAdminOut(JSON.stringify(d, null, 2)))}>Revoke Token</button>
             </div>
             {adminOut && <pre className="nx-pre">{adminOut}</pre>}
           </div>

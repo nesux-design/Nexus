@@ -1,19 +1,26 @@
 import { useEffect, useState } from "react";
-import { ExternalLink, Plug, Plus, RefreshCw, Send, Trash2 } from "lucide-react";
+import { ExternalLink, Plug, Plus, RefreshCw, Search, Send, Trash2, Wrench } from "lucide-react";
 import { api } from "../lib/api";
 import type { ToastFn } from "../lib/types";
 
 export function ConnectView({ toast }: { toast: ToastFn }) {
   const [tab, setTab] = useState<"mcp" | "plugins" | "custom" | "telegram">("mcp");
   const [mcpList, setMcpList] = useState<any[]>([]);
+  const [mcpLoading, setMcpLoading] = useState(false);
+  const [mcpFilter, setMcpFilter] = useState("");
+  const [toolsPreview, setToolsPreview] = useState<{ connector: string; data: any } | null>(null);
   const [plugins, setPlugins] = useState<any[]>([]);
   const [customs, setCustoms] = useState<any[]>([]);
   const [cName, setCName] = useState("");
   const [cUrl, setCUrl] = useState("");
   const [tgOut, setTgOut] = useState("");
+  const [tgHandle, setTgHandle] = useState("");
+  const [tgQuiet, setTgQuiet] = useState(true);
 
   const loadMcp = async () => {
+    setMcpLoading(true);
     const d = await api({ action: "mcp_connectors" });
+    setMcpLoading(false);
     if (d && d.success === false && !d.connectors) {
       toast(d.error || "Failed to load MCP connectors", "err");
       return;
@@ -24,6 +31,7 @@ export function ConnectView({ toast }: { toast: ToastFn }) {
     void loadMcp();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
   const loadPlugins = async () => {
     const d = await api({ action: "integration_status" });
     if (d && d.success === false && !d.integrations) {
@@ -53,6 +61,13 @@ export function ConnectView({ toast }: { toast: ToastFn }) {
     }
   };
 
+  const listTools = async (id: string) => {
+    toast(`Inspecting ${id} tools…`);
+    const d = await api({ action: "mcp_tools_list", connector: id });
+    setToolsPreview({ connector: id, data: d });
+    if (d?.oauth_required) toast(`Authorize ${id} first to list tools`, "info");
+  };
+
   const connectPlugin = async (id: string) => {
     const d = await api({ action: "integration_connect", provider: id, app: id });
     const url = d.authUrl || d.authorize_url || d.url;
@@ -63,6 +78,10 @@ export function ConnectView({ toast }: { toast: ToastFn }) {
       toast(d.error || d.message || `${id} unavailable`, "err");
     }
   };
+
+  const filteredMcp = mcpFilter.trim()
+    ? mcpList.filter((c) => `${c.id} ${c.displayName || ""} ${c.name || ""} ${c.description || ""} ${c.category || ""}`.toLowerCase().includes(mcpFilter.toLowerCase()))
+    : mcpList;
 
   return (
     <div className="nx-page">
@@ -84,27 +103,52 @@ export function ConnectView({ toast }: { toast: ToastFn }) {
         {tab === "mcp" && (
           <div className="nx-panel">
             <div className="nx-row" style={{ justifyContent: "space-between" }}>
-              <h3><Plug size={15} color="var(--accent)" /> MCP Gateway Connectors ({mcpList.length})</h3>
-              <button className="nx-btn sm primary" onClick={() => void loadMcp()}><RefreshCw size={13} /> Load Catalog</button>
+              <h3><Plug size={15} color="var(--accent)" /> MCP Gateway Connectors ({filteredMcp.length})</h3>
+              <div className="nx-row" style={{ gap: 8 }}>
+                <div className="nx-row-nowrap" style={{ position: "relative" }}>
+                  <Search size={13} style={{ position: "absolute", left: 10, color: "var(--text-muted)" }} />
+                  <input className="nx-input" style={{ paddingLeft: 30, width: 190 }} placeholder="Filter connectors…" value={mcpFilter} onChange={(e) => setMcpFilter(e.target.value)} />
+                </div>
+                <button className="nx-btn sm primary" disabled={mcpLoading} onClick={() => void loadMcp()}>
+                  <RefreshCw size={13} /> {mcpLoading ? "Loading…" : "Refresh"}
+                </button>
+              </div>
             </div>
-            <div className="nx-grid-3">
-              {mcpList.map((c) => {
-                const id = c.id || c.name;
-                return (
-                  <div className="nx-item-card" key={id}>
-                    <div className="nx-row" style={{ justifyContent: "space-between" }}>
-                      <strong>{c.displayName || c.name || id}</strong>
-                      <span className={`nx-badge${c.connected ? " ok" : ""}`}>{c.connected ? "Connected" : c.authType || "OAuth"}</span>
+            {toolsPreview && (
+              <div className="nx-item-card">
+                <div className="nx-row" style={{ justifyContent: "space-between" }}>
+                  <strong>Tools for {toolsPreview.connector}</strong>
+                  <button className="nx-chip" onClick={() => setToolsPreview(null)}>Close</button>
+                </div>
+                <pre className="nx-pre">{JSON.stringify(toolsPreview.data, null, 2)}</pre>
+              </div>
+            )}
+            {mcpLoading && !mcpList.length ? (
+              <div className="nx-empty">Loading 35+ MCP connectors…</div>
+            ) : (
+              <div className="nx-grid-3">
+                {filteredMcp.map((c) => {
+                  const id = c.id || c.name;
+                  return (
+                    <div className="nx-item-card" key={id}>
+                      <div className="nx-row" style={{ justifyContent: "space-between" }}>
+                        <strong>{c.displayName || c.name || id}</strong>
+                        <span className={`nx-badge${c.connected ? " ok" : ""}`}>{c.connected ? "Connected" : c.authType || "OAuth"}</span>
+                      </div>
+                      <div className="nx-muted" style={{ fontSize: 12 }}>{c.description || c.category || id}</div>
+                      <div className="nx-row" style={{ marginTop: "auto", gap: 6 }}>
+                        <button className="nx-btn sm" onClick={() => void startMcpOAuth(id)}>
+                          <ExternalLink size={12} /> {c.connected ? "Reconnect" : "Connect"}
+                        </button>
+                        <button className="nx-btn sm" onClick={() => void listTools(id)}>
+                          <Wrench size={12} /> Tools
+                        </button>
+                      </div>
                     </div>
-                    <div className="nx-muted" style={{ fontSize: 12 }}>{c.description || c.category || id}</div>
-                    <button className="nx-btn sm" style={{ marginTop: "auto" }} onClick={() => void startMcpOAuth(id)}>
-                      <ExternalLink size={12} /> {c.connected ? "Reconnect" : "Connect"}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-            {!mcpList.length && <div className="nx-empty">Click “Load Catalog” to inspect all available MCP connectors.</div>}
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 
@@ -140,11 +184,12 @@ export function ConnectView({ toast }: { toast: ToastFn }) {
               <input className="nx-input" style={{ flex: 1 }} placeholder="Server name" value={cName} onChange={(e) => setCName(e.target.value)} />
               <input className="nx-input" style={{ flex: 2 }} placeholder="https://your-mcp.example.com/mcp" value={cUrl} onChange={(e) => setCUrl(e.target.value)} />
               <button className="nx-btn primary" onClick={async () => {
-                const d = await api({ action: "mcp_custom_add", name: cName, url: cUrl, mcpUrl: cUrl });
+                if (!cName.trim() || !cUrl.trim()) return toast("Name and URL required", "err");
+                const d = await api({ action: "mcp_custom_add", name: cName.trim(), url: cUrl.trim(), mcpUrl: cUrl.trim() });
                 toast(d.success !== false ? "Custom MCP added" : d.error || "Failed", d.success !== false ? "ok" : "err");
-                setCName(""); setCUrl(""); void loadCustoms();
+                if (d.success !== false) { setCName(""); setCUrl(""); void loadCustoms(); }
               }}><Plus size={14} /> Add</button>
-              <button className="nx-btn" onClick={() => void loadCustoms()}>List</button>
+              <button className="nx-btn" onClick={() => void loadCustoms()}>Refresh</button>
             </div>
             {customs.map((s) => (
               <div className="nx-item-card" key={s.id || s.name}>
@@ -160,8 +205,19 @@ export function ConnectView({ toast }: { toast: ToastFn }) {
 
         {tab === "telegram" && (
           <div className="nx-panel">
-            <h3><Send size={15} color="var(--accent)" /> Telegram Smart @Bot Status</h3>
-            <button className="nx-btn primary sm" style={{ alignSelf: "flex-start" }} onClick={() => api({ action: "telegram_bot_status" }).then((d) => setTgOut(JSON.stringify(d, null, 2)))}>Check Status</button>
+            <h3><Send size={15} color="var(--accent)" /> Telegram Smart @Bot Config &amp; Status</h3>
+            <div className="nx-row">
+              <input className="nx-input" style={{ flex: 1 }} placeholder="Bot handle (e.g. nexus_ai_bot)" value={tgHandle} onChange={(e) => setTgHandle(e.target.value)} />
+              <button className={`nx-chip${tgQuiet ? " active" : ""}`} onClick={() => setTgQuiet((q) => !q)}>
+                Quiet Group Mode {tgQuiet ? "ON" : "OFF"}
+              </button>
+              <button className="nx-btn primary sm" onClick={async () => {
+                const d = await api({ action: "telegram_bot_config", botHandle: tgHandle.trim(), quietMode: tgQuiet });
+                setTgOut(JSON.stringify(d, null, 2));
+                toast(d?.success !== false ? "Telegram config saved" : d?.error || "Save failed", d?.success !== false ? "ok" : "err");
+              }}>Save Config</button>
+              <button className="nx-btn sm" onClick={() => api({ action: "telegram_bot_status" }).then((d) => setTgOut(JSON.stringify(d, null, 2)))}>Check Status</button>
+            </div>
             {tgOut && <pre className="nx-pre">{tgOut}</pre>}
           </div>
         )}

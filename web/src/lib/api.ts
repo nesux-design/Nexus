@@ -131,7 +131,49 @@ export interface StreamCallbacks {
   onDelta: (fullText: string) => void;
   onThinking?: (stepText: string) => void;
   onCard?: (cardType: string, payload: any) => void;
+  onImage?: (payload: any) => void;
   onFinal?: (payload: any) => void;
+}
+
+export function extractImageFromPayload(d: any): string | undefined {
+  if (typeof d?.imageUrl === "string" && (d.imageUrl.startsWith("http") || d.imageUrl.startsWith("data:image"))) {
+    return d.imageUrl;
+  }
+  if (typeof d?.image === "string" && d.image.startsWith("data:image")) return d.image;
+  if (typeof d?.dataUrl === "string" && d.dataUrl.startsWith("data:image")) return d.dataUrl;
+  if (typeof d?.base64 === "string" && d.base64.length > 64 && !d?.action?.includes("doc")) {
+    const mime = typeof d?.mimeType === "string" && d.mimeType.startsWith("image/") ? d.mimeType : "image/png";
+    return d.base64.startsWith("data:image") ? d.base64 : `data:${mime};base64,${d.base64}`;
+  }
+  const photos = d?.photos;
+  if (Array.isArray(photos) && photos[0]?.url) return photos[0].url;
+  return undefined;
+}
+
+export async function downloadMediaUrl(url: string, filename = "nexus-image.png") {
+  try {
+    if (url.startsWith("data:")) {
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      return;
+    }
+    const res = await fetch(url);
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 1500);
+  } catch {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
 }
 
 export async function streamChatSSE(
@@ -144,11 +186,12 @@ export async function streamChatSSE(
     temporary: boolean;
     rag: boolean;
     projectId?: string | null;
+    image?: string | null;
   },
   cb: StreamCallbacks,
   signal?: AbortSignal
 ): Promise<any> {
-  if (opts.mode !== "chat") {
+  if (opts.mode !== "chat" && !opts.image) {
     const payload =
       opts.mode === "council"
         ? { action: "council", question: opts.message, message: opts.message }
@@ -171,6 +214,7 @@ export async function streamChatSSE(
     style: opts.style,
     effort: opts.effort
   };
+  if (opts.image) body.image = opts.image;
   if (!opts.temporary && opts.conversationId) body.conversationId = opts.conversationId;
   if (opts.temporary) body.temporary = true;
   if (opts.rag) body.rag = true;
@@ -188,15 +232,29 @@ export async function streamChatSSE(
 
   if (!res.ok) {
     const txt = await res.text().catch(() => "");
-    let obj: any = { error: txt || `HTTP ${res.status}` };
+    let obj: any = { error: cleanErrorText(txt, res.status) };
     try { obj = JSON.parse(txt); } catch {}
     throw new Error(obj.error || obj.message || `HTTP ${res.status}`);
   }
 
   const ct = res.headers.get("Content-Type") || "";
+  if (ct.startsWith("image/")) {
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    const provider = res.headers.get("X-Provider") || "FLUX";
+    const textResp = (() => {
+      try { return decodeURIComponent(res.headers.get("X-Text-Response") || ""); } catch { return ""; }
+    })() || `Here is your AI-generated image (**${provider}**).`;
+    const out = { success: true, response: textResp, imageUrl: objUrl, provider, intent: "image_generate", mimeType: ct };
+    cb.onImage?.(out);
+    cb.onDelta(textResp);
+    cb.onFinal?.(out);
+    return out;
+  }
   if (!ct.includes("event-stream") || !res.body) {
     const data = await res.json();
-    const full = data?.response || data?.consensus || data?.error || "";
+    const full = data?.response || data?.analysis || data?.consensus || data?.error || "";
+    if (extractImageFromPayload(data)) cb.onImage?.(data);
     if (full) cb.onDelta(full);
     cb.onFinal?.(data);
     return data;
@@ -208,6 +266,7 @@ export async function streamChatSSE(
   let acc = "";
   let sawToken = false;
   let finalPayload: any = null;
+  let imagePayload: any = null;
 
   while (true) {
     const { done, value } = await reader.read();
@@ -224,6 +283,9 @@ export async function streamChatSSE(
         const evt = JSON.parse(raw);
         if (evt.type === "thinking" && (evt.reason || evt.content)) {
           cb.onThinking?.(String(evt.reason || evt.content));
+        } else if (evt.type === "image") {
+          imagePayload = evt;
+          cb.onImage?.(evt);
         } else if (evt.type === "card" || evt.type === "auto_route") {
           cb.onCard?.(evt.cardType || evt.route || evt.type, evt);
         } else if (evt.type === "token" && typeof evt.text === "string" && evt.text.length) {
@@ -242,13 +304,13 @@ export async function streamChatSSE(
         } else if (evt.type === "done" || evt.type === "complete" || evt.type === "final" || evt.done === true) {
           const meta = evt.metadata && typeof evt.metadata === "object" ? evt.metadata : {};
           const fullText = typeof evt.fullResponse === "string" ? evt.fullResponse : (typeof evt.response === "string" ? evt.response : (typeof meta.response === "string" ? meta.response : acc));
-          finalPayload = { ...meta, ...evt, response: fullText, latency: evt.stats?.time || meta.latency };
+          finalPayload = { ...(imagePayload || {}), ...meta, ...evt, response: fullText, latency: evt.stats?.time || meta.latency };
           if (fullText) {
             acc = fullText;
             cb.onDelta(acc);
           }
         } else if (typeof evt.response === "string" && !evt.delta) {
-          finalPayload = evt;
+          finalPayload = { ...(imagePayload || {}), ...evt };
           if (!acc) {
             acc = evt.response;
             cb.onDelta(acc);
@@ -261,8 +323,8 @@ export async function streamChatSSE(
   }
 
   const out = finalPayload
-    ? { ...finalPayload, response: finalPayload.response || acc }
-    : { response: acc };
+    ? { ...(imagePayload || {}), ...finalPayload, response: finalPayload.response || acc }
+    : { ...(imagePayload || {}), response: acc };
   cb.onFinal?.(out);
   return out;
 }

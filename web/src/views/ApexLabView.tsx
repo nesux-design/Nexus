@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { BarChart3, Calculator, Code2, Layers, Search, Sparkles, Timer, Wrench } from "lucide-react";
+import { BarChart3, Calculator, Code2, Layers, Search, Sparkles, Terminal, Timer, Trash2, Wrench } from "lucide-react";
 import { api } from "../lib/api";
 import type { CapabilityItem, ToastFn } from "../lib/types";
 import { DiffBlock, FlashcardsWidget } from "../components/ChatWidgets";
@@ -12,6 +12,7 @@ export function ApexLabView({ onRunInChat, toast }: { onRunInChat: (prompt: stri
   const [capQ, setCapQ] = useState("");
   const [caps, setCaps] = useState<CapabilityItem[]>([]);
   const [capTotal, setCapTotal] = useState(72);
+  const [capSchema, setCapSchema] = useState<any>(null);
 
   // Prompts
   const [templates, setTemplates] = useState<any[]>([]);
@@ -24,13 +25,18 @@ export function ApexLabView({ onRunInChat, toast }: { onRunInChat: (prompt: stri
   const [calcAmt, setCalcAmt] = useState("1000000");
   const [calcRate, setCalcRate] = useState("8.5");
   const [calcYears, setCalcYears] = useState("10");
+  const [fxFrom, setFxFrom] = useState("USD");
+  const [fxTo, setFxTo] = useState("INR");
   const [calcOut, setCalcOut] = useState("");
 
-  // Dev Tools
+  // Dev Tools & Sandbox
   const [devTool, setDevTool] = useState("cron_explain");
   const [devIn, setDevIn] = useState("0 9 * * 1-5");
   const [devPat, setDevPat] = useState("");
   const [devOut, setDevOut] = useState("");
+  const [sbLang, setSbLang] = useState("python");
+  const [sbCode, setSbCode] = useState("print(sum(range(1, 101)))");
+  const [sbOut, setSbOut] = useState("");
 
   // Code Diff
   const [origCode, setOrigCode] = useState("function add(a, b) {\n  return a + b;\n}");
@@ -77,7 +83,7 @@ export function ApexLabView({ onRunInChat, toast }: { onRunInChat: (prompt: stri
           : calcMode === "gst" ? { action: "smart_calc", mode: calcMode, amount: amt, rate: rate || 18 }
             : calcMode === "tax_india" ? { action: "smart_calc", mode: calcMode, annualIncome: amt, deductions80c: rate, otherDeductions: yrs }
               : calcMode === "goal" ? { action: "smart_calc", mode: calcMode, targetCorpus: amt, annualReturn: rate || 12, years: yrs }
-                : calcMode === "currency" ? { action: "smart_calc", mode: calcMode, amount: amt || 1, from: "USD", to: "INR" }
+                : calcMode === "currency" ? { action: "smart_calc", mode: calcMode, amount: amt || 1, from: fxFrom, to: fxTo }
                   : { action: "smart_calc", mode: calcMode, principal: amt, annualRate: rate || 7, years: yrs };
     const d = await api(payload);
     setCalcOut(d.response || JSON.stringify(d.result || d, null, 2));
@@ -89,13 +95,37 @@ export function ApexLabView({ onRunInChat, toast }: { onRunInChat: (prompt: stri
     setDueCards(due.cards || due.due || []);
   };
 
+  const reviewCard = async (card: any, quality: number) => {
+    const d = await api({
+      action: "deck_review",
+      deckId: card.deckId || card.deck_id,
+      cardId: card.cardId || card.id,
+      quality
+    });
+    if (d?.success !== false) {
+      toast(`Reviewed (next in ${d.intervalDays ?? d.interval ?? 1}d)`, "ok");
+      void loadDecks();
+    } else toast(d?.error || "Review failed", "err");
+  };
+
+  const labels: Record<string, [string, string, string]> = {
+    emi: ["Principal ₹", "Annual Rate %", "Years"],
+    sip: ["Monthly ₹", "Return %", "Years"],
+    gst: ["Amount ₹", "GST %", "Unused"],
+    tax_india: ["Annual Income ₹", "80C Deduction ₹", "Other Ded ₹"],
+    fd: ["Principal ₹", "Rate %", "Years"],
+    goal: ["Target Corpus ₹", "Return %", "Years"],
+    currency: ["Amount", "Unused", "Unused"]
+  };
+  const [l1, l2, l3] = labels[calcMode] || ["Amount", "Rate %", "Years"];
+
   return (
     <div className="nx-page">
       <div className="nx-page-inner">
         <div className="nx-page-header">
           <div>
             <h1 className="nx-page-title">Apex Lab</h1>
-            <p className="nx-page-desc">Explore 72+ live superpowers, Prompt Studio, zero-hallucination India calculators, Dev Belt, Code Diff, SM-2 decks &amp; telemetry.</p>
+            <p className="nx-page-desc">Explore 72+ live superpowers, Prompt Studio, zero-hallucination India calculators, Dev Belt, Sandbox, Code Diff, SM-2 decks &amp; telemetry.</p>
           </div>
         </div>
 
@@ -103,7 +133,7 @@ export function ApexLabView({ onRunInChat, toast }: { onRunInChat: (prompt: stri
           <button className={`nx-subtab${tab === "caps" ? " active" : ""}`} onClick={() => { setTab("caps"); void searchCaps("all"); }}>72 Superpowers</button>
           <button className={`nx-subtab${tab === "prompts" ? " active" : ""}`} onClick={() => { setTab("prompts"); void loadTemplates(); }}>Prompt Studio</button>
           <button className={`nx-subtab${tab === "calc" ? " active" : ""}`} onClick={() => setTab("calc")}>India Finance &amp; FX</button>
-          <button className={`nx-subtab${tab === "dev" ? " active" : ""}`} onClick={() => setTab("dev")}>Dev Belt</button>
+          <button className={`nx-subtab${tab === "dev" ? " active" : ""}`} onClick={() => setTab("dev")}>Dev Belt &amp; Sandbox</button>
           <button className={`nx-subtab${tab === "diff" ? " active" : ""}`} onClick={() => setTab("diff")}>Code Diff</button>
           <button className={`nx-subtab${tab === "decks" ? " active" : ""}`} onClick={() => { setTab("decks"); void loadDecks(); }}>SM-2 Decks</button>
           <button className={`nx-subtab${tab === "telemetry" ? " active" : ""}`} onClick={() => setTab("telemetry")}>Insights &amp; Focus</button>
@@ -116,6 +146,15 @@ export function ApexLabView({ onRunInChat, toast }: { onRunInChat: (prompt: stri
               <input className="nx-input" style={{ flex: 1 }} placeholder="Search English or Hinglish (e.g. podcast, excel, wiki, jwt, tax)…" value={capQ} onChange={(e) => setCapQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void searchCaps()} />
               <button className="nx-btn primary" onClick={() => void searchCaps()}>Search</button>
             </div>
+            {capSchema && (
+              <div className="nx-item-card">
+                <div className="nx-row" style={{ justifyContent: "space-between" }}>
+                  <strong>Schema: {capSchema.id || capSchema.title}</strong>
+                  <button className="nx-chip" onClick={() => setCapSchema(null)}>Close</button>
+                </div>
+                <pre className="nx-pre">{JSON.stringify(capSchema, null, 2)}</pre>
+              </div>
+            )}
             <div className="nx-grid-3">
               {caps.map((c) => (
                 <div className="nx-item-card" key={c.id}>
@@ -125,7 +164,7 @@ export function ApexLabView({ onRunInChat, toast }: { onRunInChat: (prompt: stri
                   </div>
                   <div className="nx-muted" style={{ fontSize: 12 }}>{c.description}</div>
                   <div className="nx-row-nowrap" style={{ justifyContent: "space-between", marginTop: "auto", gap: 6 }}>
-                    <code style={{ fontSize: 11, color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>{c.id}</code>
+                    <button className="nx-chip" style={{ flexShrink: 0 }} onClick={() => api({ action: "capabilities_schema", actionId: c.id, id: c.id }).then(setCapSchema)}>Schema</button>
                     <button className="nx-chip" style={{ flexShrink: 0 }} onClick={() => onRunInChat(`Use ${c.id} (${c.title})`)}>Try in Chat</button>
                   </div>
                 </div>
@@ -184,10 +223,40 @@ export function ApexLabView({ onRunInChat, toast }: { onRunInChat: (prompt: stri
                 </button>
               ))}
             </div>
-            <div className="nx-row">
-              <input className="nx-input" style={{ width: 170 }} type="number" value={calcAmt} onChange={(e) => setCalcAmt(e.target.value)} placeholder="Amount / Income ₹" />
-              <input className="nx-input" style={{ width: 120 }} type="number" step="0.1" value={calcRate} onChange={(e) => setCalcRate(e.target.value)} placeholder="Rate % / 80C" />
-              <input className="nx-input" style={{ width: 110 }} type="number" value={calcYears} onChange={(e) => setCalcYears(e.target.value)} placeholder="Years / Ded" />
+            <div className="nx-row" style={{ alignItems: "flex-end" }}>
+              <label className="nx-col" style={{ gap: 4, fontSize: 11.5 }}>
+                <span className="nx-muted">{l1}</span>
+                <input className="nx-input" style={{ width: 160 }} type="number" value={calcAmt} onChange={(e) => setCalcAmt(e.target.value)} />
+              </label>
+              {calcMode === "currency" ? (
+                <>
+                  <label className="nx-col" style={{ gap: 4, fontSize: 11.5 }}>
+                    <span className="nx-muted">From</span>
+                    <select className="nx-select" value={fxFrom} onChange={(e) => setFxFrom(e.target.value)}>
+                      <option value="USD">USD</option><option value="INR">INR</option><option value="EUR">EUR</option><option value="GBP">GBP</option><option value="AED">AED</option>
+                    </select>
+                  </label>
+                  <label className="nx-col" style={{ gap: 4, fontSize: 11.5 }}>
+                    <span className="nx-muted">To</span>
+                    <select className="nx-select" value={fxTo} onChange={(e) => setFxTo(e.target.value)}>
+                      <option value="INR">INR</option><option value="USD">USD</option><option value="EUR">EUR</option><option value="GBP">GBP</option><option value="AED">AED</option>
+                    </select>
+                  </label>
+                </>
+              ) : (
+                <>
+                  <label className="nx-col" style={{ gap: 4, fontSize: 11.5 }}>
+                    <span className="nx-muted">{l2}</span>
+                    <input className="nx-input" style={{ width: 130 }} type="number" step="0.1" value={calcRate} onChange={(e) => setCalcRate(e.target.value)} />
+                  </label>
+                  {calcMode !== "gst" && (
+                    <label className="nx-col" style={{ gap: 4, fontSize: 11.5 }}>
+                      <span className="nx-muted">{l3}</span>
+                      <input className="nx-input" style={{ width: 110 }} type="number" value={calcYears} onChange={(e) => setCalcYears(e.target.value)} />
+                    </label>
+                  )}
+                </>
+              )}
               <button className="nx-btn primary" onClick={() => void runCalc()}>Calculate</button>
             </div>
             {calcOut && <Markdown text={calcOut} toast={toast} />}
@@ -195,31 +264,52 @@ export function ApexLabView({ onRunInChat, toast }: { onRunInChat: (prompt: stri
         )}
 
         {tab === "dev" && (
-          <div className="nx-panel">
-            <h3><Wrench size={15} color="var(--accent)" /> Deterministic Developer Utility Belt</h3>
-            <div className="nx-row">
-              <select className="nx-select" value={devTool} onChange={(e) => setDevTool(e.target.value)}>
-                <option value="cron_explain">Cron Explain + IST</option>
-                <option value="json_format">JSON Format</option>
-                <option value="json_minify">JSON Minify</option>
-                <option value="jwt_decode">JWT Decode (unverified)</option>
-                <option value="sha256">SHA-256 Hash</option>
-                <option value="base64_encode">Base64 Encode</option>
-                <option value="base64_decode">Base64 Decode</option>
-                <option value="regex_test">Regex Tester</option>
-                <option value="timestamp">Timestamp / IST</option>
-                <option value="url_parse">URL Parser</option>
-              </select>
-              {devTool === "regex_test" && (
-                <input className="nx-input" style={{ width: 180 }} placeholder="Regex pattern" value={devPat} onChange={(e) => setDevPat(e.target.value)} />
-              )}
-              <button className="nx-btn primary" onClick={async () => {
-                const d = await api({ action: "dev_tools", tool: devTool, input: devIn, pattern: devPat || undefined });
-                setDevOut(d.result ? JSON.stringify(d.result, null, 2) : JSON.stringify(d, null, 2));
-              }}>Run</button>
+          <div className="nx-grid-2">
+            <div className="nx-panel">
+              <h3><Wrench size={15} color="var(--accent)" /> Deterministic Developer Utility Belt</h3>
+              <div className="nx-row">
+                <select className="nx-select" value={devTool} onChange={(e) => setDevTool(e.target.value)}>
+                  <option value="cron_explain">Cron Explain + IST</option>
+                  <option value="json_format">JSON Format</option>
+                  <option value="json_minify">JSON Minify</option>
+                  <option value="jwt_decode">JWT Decode (unverified)</option>
+                  <option value="sha256">SHA-256 Hash</option>
+                  <option value="base64_encode">Base64 Encode</option>
+                  <option value="base64_decode">Base64 Decode</option>
+                  <option value="regex_test">Regex Tester</option>
+                  <option value="timestamp">Timestamp / IST</option>
+                  <option value="url_parse">URL Parser</option>
+                </select>
+                {devTool === "regex_test" && (
+                  <input className="nx-input" style={{ width: 150 }} placeholder="Regex pattern" value={devPat} onChange={(e) => setDevPat(e.target.value)} />
+                )}
+                <button className="nx-btn primary" onClick={async () => {
+                  const d = await api({ action: "dev_tools", tool: devTool, input: devIn, pattern: devPat || undefined });
+                  setDevOut(d.result ? JSON.stringify(d.result, null, 2) : JSON.stringify(d, null, 2));
+                }}>Run</button>
+              </div>
+              <textarea className="nx-textarea" rows={4} value={devIn} onChange={(e) => setDevIn(e.target.value)} />
+              {devOut && <pre className="nx-pre">{devOut}</pre>}
             </div>
-            <textarea className="nx-textarea" rows={4} value={devIn} onChange={(e) => setDevIn(e.target.value)} />
-            {devOut && <pre className="nx-pre">{devOut}</pre>}
+
+            <div className="nx-panel">
+              <h3><Terminal size={15} color="var(--accent)" /> Code Sandbox Runner</h3>
+              <p className="nx-muted" style={{ margin: 0, fontSize: 12 }}>Executes via configured <code>SANDBOX_RUNNER_URL</code> / <code>SANDBOX_PISTON_URL</code> (reports honest status when unset).</p>
+              <div className="nx-row">
+                <select className="nx-select" value={sbLang} onChange={(e) => setSbLang(e.target.value)}>
+                  <option value="python">Python</option>
+                  <option value="javascript">JavaScript</option>
+                  <option value="typescript">TypeScript</option>
+                  <option value="go">Go</option>
+                </select>
+                <button className="nx-btn primary" onClick={async () => {
+                  const d = await api({ action: "sandbox_execute", language: sbLang, code: sbCode });
+                  setSbOut(d.stdout || d.stderr ? `exit ${d.exitCode ?? "?"}\n${d.stdout || ""}${d.stderr || ""}` : JSON.stringify(d, null, 2));
+                }}>Execute</button>
+              </div>
+              <textarea className="nx-textarea" rows={4} value={sbCode} onChange={(e) => setSbCode(e.target.value)} style={{ fontFamily: "var(--font-mono)", fontSize: 12.5 }} />
+              {sbOut && <pre className="nx-pre">{sbOut}</pre>}
+            </div>
           </div>
         )}
 
@@ -246,16 +336,30 @@ export function ApexLabView({ onRunInChat, toast }: { onRunInChat: (prompt: stri
               <h3><Layers size={15} color="var(--accent)" /> SM-2 Spaced-Repetition Decks ({decks.length})</h3>
               <button className="nx-btn sm" onClick={() => void loadDecks()}>Refresh</button>
             </div>
-            {dueCards.length > 0 && <FlashcardsWidget cards={dueCards.map((c) => ({ front: c.front || c.q || "", back: c.back || c.a || "" }))} />}
+            {dueCards.length > 0 && (
+              <div className="nx-col" style={{ gap: 10 }}>
+                <FlashcardsWidget cards={dueCards.slice(0, 1).map((c) => ({ front: c.front || c.q || "", back: c.back || c.a || "" }))} />
+                <div className="nx-row" style={{ gap: 6 }}>
+                  <span className="nx-muted" style={{ fontSize: 12 }}>Rate top due card ({dueCards.length} due):</span>
+                  <button className="nx-chip warn" onClick={() => void reviewCard(dueCards[0], 1)}>Again</button>
+                  <button className="nx-chip" onClick={() => void reviewCard(dueCards[0], 3)}>Hard</button>
+                  <button className="nx-chip active" onClick={() => void reviewCard(dueCards[0], 4)}>Good</button>
+                  <button className="nx-chip" onClick={() => void reviewCard(dueCards[0], 5)}>Easy</button>
+                </div>
+              </div>
+            )}
             <div className="nx-grid-3">
               {decks.map((d) => (
                 <div className="nx-item-card" key={d.id}>
-                  <strong>{d.title || d.name || d.id}</strong>
+                  <div className="nx-row" style={{ justifyContent: "space-between" }}>
+                    <strong>{d.title || d.name || d.id}</strong>
+                    <button className="nx-icon-btn" title="Delete deck" onClick={() => api({ action: "deck_delete", deckId: d.id, id: d.id }).then(() => void loadDecks())}><Trash2 size={13} /></button>
+                  </div>
                   <div className="nx-muted">{d.cardCount ?? d.cards?.length ?? 0} cards</div>
                 </div>
               ))}
             </div>
-            {!decks.length && !dueCards.length && <div className="nx-empty">Create flashcards from Chat or “Make Flashcards” button to build your SM-2 review queue.</div>}
+            {!decks.length && !dueCards.length && <div className="nx-empty">Create flashcards from Chat or “Cards” button to build your SM-2 review queue.</div>}
           </div>
         )}
 

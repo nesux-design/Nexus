@@ -63,7 +63,8 @@ export function App() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [temporary, setTemporary] = useState(false);
-  const [projectId] = useState<string | null>(null);
+  const [projectId, setProjectId] = useState<string | null>(null);
+  const [studioEditImage, setStudioEditImage] = useState<string | null>(null);
   const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
   const [artifact, setArtifact] = useState<ArtifactPayload | null>(null);
   const [quota, setQuota] = useState<QuotaSummary | null>(null);
@@ -310,6 +311,8 @@ export function App() {
                 temporary={temporary}
                 setTemporary={setTemporary}
                 projectId={projectId}
+                onClearProject={() => setProjectId(null)}
+                onSendToStudio={(imgUrl) => { setStudioEditImage(imgUrl); navigate("studio"); }}
                 serifProse={serifProse}
                 onOpenArtifact={setArtifact}
                 onChatSaved={handleChatSaved}
@@ -320,9 +323,9 @@ export function App() {
               />
             )}
             {section === "discover" && <DiscoverView toast={toast} />}
-            {section === "library" && <LibraryView onOpenArtifact={setArtifact} toast={toast} />}
+            {section === "library" && <LibraryView onOpenArtifact={setArtifact} onUseProject={(id, name) => { setProjectId(id); toast(`Active project: ${name}`, "ok"); navigate("chat"); }} toast={toast} />}
             {section === "automate" && <AutomateView toast={toast} />}
-            {section === "studio" && <StudioView toast={toast} />}
+            {section === "studio" && <StudioView initialEditImage={studioEditImage} clearInitialEditImage={() => setStudioEditImage(null)} toast={toast} />}
             {section === "lab" && <ApexLabView onRunInChat={runInChat} toast={toast} />}
             {section === "connect" && <ConnectView toast={toast} />}
             {section === "settings" && (

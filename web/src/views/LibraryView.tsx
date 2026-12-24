@@ -1,15 +1,19 @@
-import { useState } from "react";
-import { BookOpen, Brain, Database, FolderKanban, LayoutGrid, Plus, RefreshCw, Share2, Sparkles, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import {
+  BookOpen, Brain, Database, FolderKanban, History, LayoutGrid,
+  MessageSquare, Plus, RefreshCw, Share2, Sparkles, Table2, Trash2, Upload
+} from "lucide-react";
 import { api } from "../lib/api";
 import type { ArtifactPayload, ToastFn } from "../lib/types";
 import { Markdown } from "../components/Markdown";
 
 interface Props {
   onOpenArtifact: (a: ArtifactPayload) => void;
+  onUseProject?: (projectId: string, name: string) => void;
   toast: ToastFn;
 }
 
-export function LibraryView({ onOpenArtifact, toast }: Props) {
+export function LibraryView({ onOpenArtifact, onUseProject, toast }: Props) {
   const [tab, setTab] = useState<"projects" | "wikis" | "rag" | "apps" | "memory">("projects");
 
   // Projects
@@ -28,7 +32,9 @@ export function LibraryView({ onOpenArtifact, toast }: Props) {
   const [ragTitle, setRagTitle] = useState("");
   const [ragContent, setRagContent] = useState("");
   const [ragQ, setRagQ] = useState("");
-  const [ragOut, setRagOut] = useState("");
+  const [ragHits, setRagHits] = useState<any[]>([]);
+  const [ragTableOut, setRagTableOut] = useState("");
+  const ragFileRef = useRef<HTMLInputElement | null>(null);
 
   // Live Apps & Artifact Studio
   const [apps, setApps] = useState<any[]>([]);
@@ -40,28 +46,39 @@ export function LibraryView({ onOpenArtifact, toast }: Props) {
   // Memory & Dreaming
   const [memories, setMemories] = useState<any[]>([]);
   const [memInput, setMemInput] = useState("");
-  const [memOut, setMemOut] = useState("");
+  const [dreamSummary, setDreamSummary] = useState<any>(null);
+  const [memExport, setMemExport] = useState("");
 
   const loadProjects = async () => {
     const d = await api({ action: "project_list" });
+    if (d?.success === false) toast(d.error || "Failed to load projects", "err");
     setProjects(d.projects || d.items || []);
   };
   const loadWikis = async () => {
     const d = await api({ action: "wiki_list" });
+    if (d?.success === false) toast(d.error || "Failed to load wikis", "err");
     setWikis(d.wikis || []);
   };
   const loadRag = async () => {
     const d = await api({ action: "rag_list" });
+    if (d?.success === false) toast(d.error || "Failed to load docs", "err");
     setRagDocs(d.docs || []);
   };
   const loadApps = async () => {
     const d = await api({ action: "artifact_live_list" });
+    if (d?.success === false) toast(d.error || "Failed to load live apps", "err");
     setApps(d.artifacts || []);
   };
   const loadMemories = async () => {
     const d = await api({ action: "memory_list" });
+    if (d?.success === false) toast(d.error || "Failed to load memories", "err");
     setMemories(d.memories || d.items || []);
   };
+
+  useEffect(() => {
+    void loadProjects();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return (
     <div className="nx-page">
@@ -96,8 +113,8 @@ export function LibraryView({ onOpenArtifact, toast }: Props) {
               <div className="nx-row" style={{ marginTop: 8 }}>
                 <input className="nx-input" style={{ flex: 1 }} placeholder="Join invite code…" value={inviteCode} onChange={(e) => setInviteCode(e.target.value)} />
                 <button className="nx-btn sm" onClick={async () => {
-                  const d = await api({ action: "project_invite_join", code: inviteCode.trim() });
-                  toast(d.success ? "Joined project!" : d.error || "Join failed", d.success ? "ok" : "err");
+                  const d = await api({ action: "project_invite_join", token: inviteCode.trim(), code: inviteCode.trim() });
+                  toast(d.success !== false ? "Joined project!" : d.error || "Join failed", d.success !== false ? "ok" : "err");
                   void loadProjects();
                 }}>Join</button>
               </div>
@@ -112,9 +129,12 @@ export function LibraryView({ onOpenArtifact, toast }: Props) {
                   <div className="nx-row" style={{ justifyContent: "space-between" }}>
                     <strong>{p.name}</strong>
                     <div className="nx-row" style={{ gap: 4 }}>
+                      {onUseProject && (
+                        <button className="nx-chip" onClick={() => onUseProject(p.id, p.name)}><MessageSquare size={11} /> Use in Chat</button>
+                      )}
                       <button className="nx-icon-btn" title="Create invite" onClick={async () => {
                         const d = await api({ action: "project_invite_create", projectId: p.id });
-                        toast(d.invite?.code ? `Invite: ${d.invite.code}` : d.error || "Created", "ok");
+                        toast(d.invite?.token || d.invite?.code ? `Invite: ${d.invite?.token || d.invite?.code}` : d.error || "Created", d.success !== false ? "ok" : "err");
                       }}><Share2 size={14} /></button>
                       <button className="nx-icon-btn" title="Delete" onClick={() => api({ action: "project_delete", projectId: p.id }).then(() => void loadProjects())}><Trash2 size={14} /></button>
                     </div>
@@ -122,7 +142,7 @@ export function LibraryView({ onOpenArtifact, toast }: Props) {
                   <div className="nx-muted">{p.instructions || p.description || "Shared workspace"}</div>
                 </div>
               ))}
-              {!projects.length && <div className="nx-empty">Click Refresh or create your first project workspace.</div>}
+              {!projects.length && <div className="nx-empty">Create your first project workspace to share system instructions across chats.</div>}
             </div>
           </div>
         )}
@@ -148,9 +168,11 @@ export function LibraryView({ onOpenArtifact, toast }: Props) {
                     <div className="nx-item-card" key={w.id}>
                       <strong>{w.title || w.topic}</strong>
                       <div className="nx-row" style={{ gap: 6 }}>
-                        <button className="nx-chip" onClick={() => api({ action: "wiki_get", wikiId: w.id }).then((d) => setWikiMd(d.wiki?.content || d.response || ""))}>Open</button>
-                        <button className="nx-chip" onClick={() => api({ action: "wiki_share", wikiId: w.id }).then((d) => toast(d.shareUrl ? `Public: ${d.shareUrl}` : d.error || "Shared", "ok"))}>Share</button>
-                        <button className="nx-chip" onClick={() => api({ action: "wiki_delete", wikiId: w.id }).then(() => void loadWikis())}>Delete</button>
+                        <button className="nx-chip" onClick={() => api({ action: "wiki_get", wikiId: w.id, id: w.id }).then((d) => setWikiMd(d.wiki?.content || d.response || ""))}>Open</button>
+                        <button className="nx-chip" onClick={() => api({ action: "wiki_refresh", wikiId: w.id, id: w.id }).then((d) => { if (d?.success !== false) { setWikiMd(d.wiki?.content || d.response || ""); toast("Wiki refreshed", "ok"); } else toast(d.error || "Refresh failed", "err"); })}><RefreshCw size={11} /> Refresh</button>
+                        <button className="nx-chip" onClick={() => api({ action: "wiki_rollback", wikiId: w.id, id: w.id }).then((d) => toast(d?.success !== false ? "Rolled back" : d?.error || "Rollback failed", d?.success !== false ? "ok" : "err"))}><History size={11} /> Rollback</button>
+                        <button className="nx-chip" onClick={() => api({ action: "wiki_share", wikiId: w.id, id: w.id }).then((d) => toast(d.shareUrl ? `Public: ${d.shareUrl}` : d.error || "Shared", d.success !== false ? "ok" : "err"))}>Share</button>
+                        <button className="nx-chip" onClick={() => api({ action: "wiki_delete", wikiId: w.id, id: w.id }).then(() => void loadWikis())}>Delete</button>
                       </div>
                     </div>
                   ))}
@@ -164,22 +186,43 @@ export function LibraryView({ onOpenArtifact, toast }: Props) {
         {tab === "rag" && (
           <div className="nx-grid-2">
             <div className="nx-panel">
-              <h3><Database size={15} color="var(--accent)" /> Index Document / CSV Table</h3>
+              <div className="nx-row" style={{ justifyContent: "space-between" }}>
+                <h3><Database size={15} color="var(--accent)" /> Index Document / CSV Table</h3>
+                <input ref={ragFileRef} type="file" hidden accept=".txt,.md,.csv,.json,.js,.ts,.py,.sql,.html" onChange={async (e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = "";
+                  if (!f) return;
+                  setRagTitle(f.name);
+                  setRagContent((await f.text()).slice(0, 100000));
+                  toast(`Loaded ${f.name}`, "ok");
+                }} />
+                <button className="nx-btn sm" onClick={() => ragFileRef.current?.click()}><Upload size={13} /> Pick File</button>
+              </div>
               <input className="nx-input" placeholder="Title (e.g. Q4 Expenses)" value={ragTitle} onChange={(e) => setRagTitle(e.target.value)} />
               <textarea className="nx-textarea" rows={5} placeholder="Paste prose, Markdown table, or CSV rows…" value={ragContent} onChange={(e) => setRagContent(e.target.value)} />
               <button className="nx-btn primary" onClick={async () => {
                 if (!ragContent.trim()) return toast("Content required", "err");
                 const d = await api({ action: "rag_index", title: ragTitle || "Untitled", filename: `${(ragTitle || "doc").toLowerCase().replace(/\s+/g, "-")}.txt`, content: ragContent });
                 toast(d.success !== false ? "Indexed into Vector + KV RAG" : d.error || "Failed", d.success !== false ? "ok" : "err");
-                setRagContent("");
-                void loadRag();
+                if (d.success !== false) { setRagContent(""); void loadRag(); }
               }}>Index Doc</button>
             </div>
             <div className="nx-panel">
-              <h3>Search &amp; Manage ({ragDocs.length})</h3>
+              <h3>Search &amp; Table Query ({ragDocs.length})</h3>
               <div className="nx-row">
-                <input className="nx-input" style={{ flex: 1 }} placeholder="Semantic search across your docs…" value={ragQ} onChange={(e) => setRagQ(e.target.value)} />
-                <button className="nx-btn sm primary" onClick={() => api({ action: "rag_search", query: ragQ }).then((d) => setRagOut(JSON.stringify(d.matches || d.results || d, null, 2)))}>Search</button>
+                <input className="nx-input" style={{ flex: 1 }} placeholder="Semantic search or table question…" value={ragQ} onChange={(e) => setRagQ(e.target.value)} />
+                <button className="nx-btn sm primary" onClick={async () => {
+                  const d = await api({ action: "rag_search", query: ragQ });
+                  if (d?.success === false) return toast(d.error || "Search failed", "err");
+                  setRagHits(d.matches || d.results || []);
+                  setRagTableOut("");
+                }}>Search</button>
+                <button className="nx-btn sm" onClick={async () => {
+                  const d = await api({ action: "rag_query_table", query: ragQ, docId: ragDocs[0]?.id });
+                  if (d?.success === false) return toast(d.error || "Table query failed", "err");
+                  setRagHits([]);
+                  setRagTableOut(d.response || JSON.stringify(d.rows || d, null, 2));
+                }}><Table2 size={13} /> Table</button>
                 <button className="nx-btn sm" onClick={() => void loadRag()}>List</button>
               </div>
               {ragDocs.map((d) => (
@@ -191,7 +234,16 @@ export function LibraryView({ onOpenArtifact, toast }: Props) {
                   <div className="nx-muted">{d.chunks ?? 1} chunks</div>
                 </div>
               ))}
-              {ragOut && <pre className="nx-pre">{ragOut}</pre>}
+              {ragHits.map((h, i) => (
+                <div className="nx-item-card" key={i}>
+                  <div className="nx-row" style={{ justifyContent: "space-between" }}>
+                    <strong>{h.citation || h.title || `Match ${i + 1}`}</strong>
+                    {typeof h.score === "number" && <span className="nx-badge ok">{(h.score * 100).toFixed(0)}%</span>}
+                  </div>
+                  <div className="nx-muted" style={{ fontSize: 12 }}>{String(h.text || h.snippet || "").slice(0, 260)}</div>
+                </div>
+              ))}
+              {ragTableOut && <Markdown text={ragTableOut} toast={toast} />}
             </div>
           </div>
         )}
@@ -259,25 +311,34 @@ export function LibraryView({ onOpenArtifact, toast }: Props) {
                 <button className="nx-btn sm accent" onClick={async () => {
                   toast("Running Dreaming synthesis…");
                   const d = await api({ action: "dream_run", mode: "review" });
-                  setMemOut(JSON.stringify(d, null, 2));
+                  if (d?.success === false) return toast(d.error || "Dreaming failed", "err");
+                  setDreamSummary(d);
+                  toast("Dreaming complete", "ok");
                 }}>Run Dreaming</button>
-                <button className="nx-btn sm" onClick={() => api({ action: "memory_export" }).then((d) => setMemOut(JSON.stringify(d, null, 2)))}>Export</button>
+                <button className="nx-btn sm" onClick={() => api({ action: "memory_export" }).then((d) => setMemExport(JSON.stringify(d, null, 2)))}>Export</button>
               </div>
             </div>
             <div className="nx-row">
               <input className="nx-input" style={{ flex: 1 }} placeholder="Save a persistent memory (e.g. Prefer Hinglish concise replies)" value={memInput} onChange={(e) => setMemInput(e.target.value)} />
               <button className="nx-btn primary" onClick={async () => {
                 if (!memInput.trim()) return;
-                await api({ action: "memory_save", content: memInput.trim(), memory: memInput.trim() });
-                setMemInput("");
-                toast("Memory saved", "ok");
-                void loadMemories();
+                const d = await api({ action: "memory_save", content: memInput.trim(), memory: memInput.trim() });
+                if (d?.success !== false) { setMemInput(""); toast("Memory saved", "ok"); void loadMemories(); }
+                else toast(d?.error || "Failed to save memory", "err");
               }}>Save</button>
             </div>
+            {dreamSummary && (
+              <div className="nx-item-card">
+                <strong>Dreaming Summary</strong>
+                <div className="nx-muted">
+                  Learned: <strong>{dreamSummary.added?.length ?? dreamSummary.learnedCount ?? 0}</strong> · Pending review: <strong>{dreamSummary.pending?.length ?? 0}</strong> · Merged: <strong>{dreamSummary.mergedCount ?? 0}</strong>
+                </div>
+              </div>
+            )}
             <div className="nx-grid-2">
               {memories.map((m, i) => (
                 <div className="nx-item-card" key={m.id || i}>
-                  <div>{m.content || m.value || m.key}</div>
+                  <div>{m.content || m.fact || m.value || m.key}</div>
                   {m.id && (
                     <div className="nx-row" style={{ gap: 6 }}>
                       <button className="nx-chip" onClick={() => api({ action: "memory_pin", id: m.id, pinned: !m.pinned }).then(() => void loadMemories())}>{m.pinned ? "Unpin" : "Pin"}</button>
@@ -287,7 +348,7 @@ export function LibraryView({ onOpenArtifact, toast }: Props) {
                 </div>
               ))}
             </div>
-            {memOut && <pre className="nx-pre">{memOut}</pre>}
+            {memExport && <pre className="nx-pre">{memExport}</pre>}
           </div>
         )}
       </div>

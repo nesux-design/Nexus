@@ -120,6 +120,126 @@ export async function readIndex(kv, indexKey) {
   return Array.isArray(raw) ? raw : [];
 }
 
+// ── Resilient KV with transparent D1 overflow fallback (zero KV.list()) ──
+let __kvWriteBlockedUntil = 0;
+let __kvOverflowSchemaReady = false;
+
+function isKvWriteQuotaError(err) {
+  const msg = String(err?.message || err || "").toLowerCase();
+  return msg.includes("limit exceeded") || msg.includes("put() limit") || msg.includes("daily limit") || msg.includes("429") || msg.includes("too many requests") || msg.includes("quota");
+}
+
+async function ensureKvOverflowTable(db) {
+  if (__kvOverflowSchemaReady || !db || typeof db.prepare !== "function") return;
+  try {
+    await db.prepare("CREATE TABLE IF NOT EXISTS kv_overflow (k TEXT PRIMARY KEY, v TEXT NOT NULL, exp INTEGER)").run();
+    __kvOverflowSchemaReady = true;
+  } catch {}
+}
+
+export function wrapResilientKV(kv, db) {
+  if (!kv || kv.__nexusResilient) return kv;
+  const hasDb = !!(db && typeof db.prepare === "function");
+
+  const d1Get = async (key, opts) => {
+    if (!hasDb) return null;
+    try {
+      await ensureKvOverflowTable(db);
+      const row = await db.prepare("SELECT v, exp FROM kv_overflow WHERE k = ?").bind(String(key)).first();
+      if (!row || typeof row.v !== "string") return null;
+      if (row.exp && Number(row.exp) < Date.now()) {
+        await db.prepare("DELETE FROM kv_overflow WHERE k = ?").bind(String(key)).run().catch(() => {});
+        return null;
+      }
+      const mode = typeof opts === "string" ? opts : opts?.type;
+      if (mode === "json") {
+        try { return JSON.parse(row.v); } catch { return null; }
+      }
+      if (mode === "arrayBuffer") {
+        return new TextEncoder().encode(row.v).buffer;
+      }
+      return row.v;
+    } catch {
+      return null;
+    }
+  };
+
+  const d1Put = async (key, value, opts) => {
+    if (!hasDb) throw new Error("KV write quota exceeded and D1 fallback unavailable");
+    const valStr = typeof value === "string" ? value : (value instanceof ArrayBuffer ? new TextDecoder().decode(new Uint8Array(value)) : String(value ?? ""));
+    if (valStr.length > 900000) {
+      throw new Error("KV_QUOTA_AND_VALUE_TOO_LARGE");
+    }
+    await ensureKvOverflowTable(db);
+    const exp = opts?.expirationTtl ? Date.now() + Number(opts.expirationTtl) * 1000 : (opts?.expiration ? Number(opts.expiration) * 1000 : null);
+    await db.prepare("INSERT OR REPLACE INTO kv_overflow (k, v, exp) VALUES (?, ?, ?)").bind(String(key), valStr, exp).run();
+  };
+
+  const d1Del = async (key) => {
+    if (!hasDb) return;
+    try {
+      await ensureKvOverflowTable(db);
+      await db.prepare("DELETE FROM kv_overflow WHERE k = ?").bind(String(key)).run();
+    } catch {}
+  };
+
+  return {
+    __nexusResilient: true,
+    async get(key, opts) {
+      const mode = typeof opts === "string" ? opts : opts?.type;
+      if (hasDb && mode !== "stream") {
+        const hit = await d1Get(key, opts);
+        if (hit !== null && hit !== undefined) return hit;
+      }
+      try {
+        return await kv.get(key, opts);
+      } catch {
+        return null;
+      }
+    },
+    async getWithMetadata(key, opts) {
+      if (typeof kv.getWithMetadata === "function") {
+        if (hasDb) {
+          const hit = await d1Get(key, opts);
+          if (hit !== null && hit !== undefined) return { value: hit, metadata: null };
+        }
+        return await kv.getWithMetadata(key, opts);
+      }
+      return { value: await this.get(key, opts), metadata: null };
+    },
+    async put(key, value, opts) {
+      if (Date.now() < __kvWriteBlockedUntil) {
+        await d1Put(key, value, opts);
+        return;
+      }
+      try {
+        await kv.put(key, value, opts);
+        if (hasDb && __kvOverflowSchemaReady) {
+          await d1Del(key);
+        }
+      } catch (err) {
+        if (isKvWriteQuotaError(err)) {
+          __kvWriteBlockedUntil = Date.now() + 10 * 60 * 1000;
+        }
+        if (hasDb) {
+          await d1Put(key, value, opts);
+          return;
+        }
+        throw err;
+      }
+    },
+    async delete(key) {
+      await d1Del(key);
+      try {
+        await kv.delete(key);
+      } catch {}
+    },
+    async list(opts) {
+      return await kv.list(opts);
+    }
+  };
+}
+
 /** Simple LCS-backed line diff capped to keep Worker CPU predictable. */
 export function computeLineDiff(beforeText = "", afterText = "", maxLines = 200) {
   const a = String(beforeText || "").replace(/\r\n/g, "\n").split("\n").slice(0, maxLines);

@@ -317,6 +317,7 @@ import {
   handleFocusSession,
   buildSmartNextActions
 } from "./features/apex-upgrades.js";
+import { wrapResilientKV } from "./features/utils.js";
 var __defProp2 = Object.defineProperty;
 var __name2 = /* @__PURE__ */ __name((target, value) => __defProp2(target, "name", { value, configurable: true }), "__name");
 var __defProp22 = Object.defineProperty;
@@ -1502,17 +1503,17 @@ function detectLanguage(text) {
     if (regex.test(text))
       return lang;
   }
-  const words = text.toLowerCase().split(/\s+/);
+  const words = text.toLowerCase().replace(/[^a-z0-9\s]+/g, " ").split(/\s+/).filter(Boolean);
   const markers = {
-    hi: ["hai", "kya", "tum", "hum", "yeh", "woh", "kaise", "kahan"],
-    bn: ["ache", "bhalo", "kemon", "ami", "tumi"],
-    te: ["undi", "ledu", "vastundi", "nenu", "meeru"],
-    ta: ["irukku", "illai", "vanakkam", "naan", "neenga"],
-    mr: ["ahe", "nahi", "kay", "tu", "mi"],
-    gu: ["che", "nathi", "shu", "hu", "tame"],
-    kn: ["ide", "illa", "nanu", "neenu"],
-    ml: ["und", "illa", "njan", "ningal"],
-    pa: ["hai", "nahi", "ki", "main", "tusi"]
+    hi: ["hai", "hain", "kya", "tum", "hum", "yeh", "ye", "woh", "wo", "kaise", "kaisa", "kaisi", "kahan", "ki", "ka", "ke", "ko", "ek", "bana", "banao", "karo", "kardo", "mera", "meri", "mere", "bhai", "yaar", "nahi", "mujhe", "wala", "wali", "batao", "dikhao", "dikhta", "dikhti", "samjhao", "do", "mein", "chahiye", "kitna", "kitni", "karna", "sakta", "sakti", "accha", "tagda", "bahut"],
+    bn: ["ache", "bhalo", "kemon", "ami", "tumi", "korbo", "ekta"],
+    te: ["undi", "ledu", "vastundi", "nenu", "meeru", "cheppandi"],
+    ta: ["irukku", "illai", "vanakkam", "naan", "neenga", "sollunga"],
+    mr: ["ahe", "kay", "tula", "mala", "kasa"],
+    gu: ["che", "nathi", "shu", "hu", "tame", "kem"],
+    kn: ["ide", "illa", "nanu", "neenu", "hege"],
+    ml: ["und", "njan", "ningal", "entha"],
+    pa: ["tusi", "tuhada", "saada", "paaji", "paji", "kiwe", "kive", "kiven", "mainu", "tenu", "veere", "waheguru", "sohna", "punjabi"]
   };
   let best = "en", max = 0;
   for (const [lang, arr] of Object.entries(markers)) {
@@ -1622,6 +1623,7 @@ Choose the lightest format that makes the answer effortless to scan — do not f
 - **Links & citations:** use descriptive clickable links \`[Source Title](url)\` when URLs are supplied, and attach \`[1]\`, \`[2]\` markers directly after grounded claims. Never invent URLs or citations.
 
 ## Media & Visual Requests
+You DO support image generation (FLUX / SDXL / Lucid / Agnes), image vision analysis, and file analysis in this deployment. Never say "I can't generate images in this text interface" when the user asks you to generate one; if the request somehow reached text mode instead of the image pipeline, advise them concisely to try `/image <prompt>` or use Voice & Studio.
 **Create an image only when the user explicitly requests an image, drawing, illustration, visual design, or image edit, or when an image is clearly the requested deliverable.**
 - Do not turn ordinary factual questions about visual subjects (for example, "Tell me about the Taj Mahal") into image generation.
 - For ambiguous requests, answer in the most useful text/table format instead of invoking image generation unnecessarily.
@@ -2214,7 +2216,8 @@ async function initD1Tables(env2) {
     { name: "audit_log", sql: "CREATE TABLE IF NOT EXISTS audit_log (id TEXT PRIMARY KEY, actor_user_id TEXT, action TEXT, target TEXT, meta TEXT, created_at INTEGER)" },
     { name: "message_feedback", sql: "CREATE TABLE IF NOT EXISTS message_feedback (id TEXT PRIMARY KEY, user_id TEXT, conversation_id TEXT, message_index INTEGER, rating TEXT, comment TEXT, created_at INTEGER)" },
     { name: "key_rotation_log", sql: "CREATE TABLE IF NOT EXISTS key_rotation_log (id TEXT PRIMARY KEY, provider TEXT, key_index INTEGER, action TEXT, reason TEXT, created_at INTEGER)" },
-    { name: "user_sessions", sql: "CREATE TABLE IF NOT EXISTS user_sessions (id TEXT PRIMARY KEY, user_id TEXT, session_data TEXT, device_info TEXT, last_active INTEGER, created_at INTEGER)" }
+    { name: "user_sessions", sql: "CREATE TABLE IF NOT EXISTS user_sessions (id TEXT PRIMARY KEY, user_id TEXT, session_data TEXT, device_info TEXT, last_active INTEGER, created_at INTEGER)" },
+    { name: "kv_overflow", sql: "CREATE TABLE IF NOT EXISTS kv_overflow (k TEXT PRIMARY KEY, v TEXT NOT NULL, exp INTEGER)" }
   ];
   for (const table of tables) {
     try {
@@ -2902,11 +2905,12 @@ async function getImageFromKV(env2, imageId) {
     const b64 = await env2.KV.get("img:" + imageId);
     if (!b64)
       return null;
+    const mime = b64.startsWith("/9j/") ? "image/jpeg" : (b64.startsWith("UklGR") ? "image/webp" : "image/png");
     const bs = atob(b64);
     const ua = new Uint8Array(bs.length);
     for (let i = 0; i < bs.length; i++)
       ua[i] = bs.charCodeAt(i);
-    return new Blob([ua], { type: "image/png" });
+    return new Blob([ua], { type: mime });
   } catch (e) {
     return null;
   }
@@ -4137,6 +4141,38 @@ async function callSambaNova(messages) {
 __name(callSambaNova, "callSambaNova");
 __name2(callSambaNova, "callSambaNova");
 __name22(callSambaNova, "callSambaNova");
+async function extractCfImageBase64(r) {
+  if (!r) return null;
+  if (typeof r === "string") return r;
+  if (typeof r.image === "string" && r.image.length > 32) return r.image;
+  if (typeof r.response === "string" && r.response.length > 32) return r.response;
+  let bytes = null;
+  if (r instanceof Uint8Array) bytes = r;
+  else if (r instanceof ArrayBuffer) bytes = new Uint8Array(r);
+  else if (r && typeof r.getReader === "function") {
+    const reader = r.getReader();
+    const chunks = [];
+    let total = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) { chunks.push(value); total += value.length; }
+    }
+    bytes = new Uint8Array(total);
+    let off = 0;
+    for (const c of chunks) { bytes.set(c, off); off += c.length; }
+  }
+  if (bytes && bytes.length > 64) {
+    let bin = "";
+    const step = 0x8000;
+    for (let i = 0; i < bytes.length; i += step) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
+    }
+    return btoa(bin);
+  }
+  return null;
+}
+
 var IMAGE_ENGINES = {
   flux: {
     name: "FLUX 1 Schnell",
@@ -4150,14 +4186,22 @@ var IMAGE_ENGINES = {
       }
       try {
         console.log("\u{1F527} Flux: Generating image...");
-        const r = await env2.AI.run("@cf/black-forest-labs/flux-1-schnell", {
-          prompt,
-          width: options?.width || CONFIG.IMAGE_WIDTH,
-          height: options?.height || CONFIG.IMAGE_HEIGHT,
-          num_steps: options?.num_steps || 4
-        });
-        console.log(`\u{1F527} Flux: Response keys = ${Object.keys(r).join(", ")}`);
-        const imageData = r?.response || r?.image || null;
+        let r;
+        try {
+          r = await env2.AI.run("@cf/black-forest-labs/flux-1-schnell", {
+            prompt,
+            width: options?.width || CONFIG.IMAGE_WIDTH,
+            height: options?.height || CONFIG.IMAGE_HEIGHT,
+            num_steps: options?.num_steps || 4
+          });
+        } catch (fluxParamErr) {
+          console.warn("\u26A0\uFE0F Flux retrying minimal params:", fluxParamErr?.message);
+          r = await env2.AI.run("@cf/black-forest-labs/flux-1-schnell", {
+            prompt,
+            num_steps: Math.min(Number(options?.num_steps) || 4, 8)
+          });
+        }
+        const imageData = await extractCfImageBase64(r);
         if (imageData) {
           console.log(`\u2705 Flux: Image length = ${imageData.length}`);
           return imageData;
@@ -4191,8 +4235,7 @@ var IMAGE_ENGINES = {
           num_steps: options?.num_steps || 20,
           guidance: options?.guidance || 7.5
         });
-        console.log(`\u{1F527} Lucid: Response keys = ${Object.keys(r).join(", ")}`);
-        const imageData = r?.response || r?.image || null;
+        const imageData = await extractCfImageBase64(r);
         if (imageData) {
           console.log(`\u2705 Lucid: Image length = ${imageData.length}`);
           return imageData;
@@ -4226,8 +4269,7 @@ var IMAGE_ENGINES = {
           num_steps: options?.num_steps || 20,
           guidance: options?.guidance || 7.5
         });
-        console.log(`\u{1F527} SDXL: Response keys = ${Object.keys(r).join(", ")}`);
-        const imageData = r?.response || r?.image || null;
+        const imageData = await extractCfImageBase64(r);
         if (imageData) {
           console.log(`\u2705 SDXL: Image length = ${imageData.length}`);
           return imageData;
@@ -4261,8 +4303,7 @@ var IMAGE_ENGINES = {
           num_steps: options?.num_steps || 20,
           guidance: options?.guidance || 7.5
         });
-        console.log(`\u{1F527} Phoenix: Response keys = ${Object.keys(r).join(", ")}`);
-        const imageData = r?.response || r?.image || null;
+        const imageData = await extractCfImageBase64(r);
         if (imageData) {
           console.log(`\u2705 Phoenix: Image length = ${imageData.length}`);
           return imageData;
@@ -4514,8 +4555,11 @@ async function pureAIImageGenerator(env2, userPrompt, options = {}) {
     return {
       success: true,
       blob: result.blob,
+      base64: result.base64,
+      mimeType: result.mimeType || "image/png",
+      kvSaved: result.kvSaved !== false,
       provider: engine.name,
-      url: CONFIG.WORKER_URL + "/image/" + result.imageId,
+      url: result.url || (result.kvSaved !== false ? CONFIG.WORKER_URL + "/image/" + result.imageId : "data:" + (result.mimeType || "image/png") + ";base64," + result.base64),
       imageId: result.imageId,
       prompt: enhancedPrompt,
       originalPrompt: userPrompt,
@@ -4536,8 +4580,11 @@ async function pureAIImageGenerator(env2, userPrompt, options = {}) {
       return {
         success: true,
         blob: fallbackResult.blob,
+        base64: fallbackResult.base64,
+        mimeType: fallbackResult.mimeType || "image/png",
+        kvSaved: fallbackResult.kvSaved !== false,
         provider: fallbackEngine.name,
-        url: CONFIG.WORKER_URL + "/image/" + fallbackResult.imageId,
+        url: fallbackResult.url || (fallbackResult.kvSaved !== false ? CONFIG.WORKER_URL + "/image/" + fallbackResult.imageId : "data:" + (fallbackResult.mimeType || "image/png") + ";base64," + fallbackResult.base64),
         imageId: fallbackResult.imageId,
         prompt: enhancedPrompt,
         originalPrompt: userPrompt,
@@ -4635,16 +4682,21 @@ async function callImageEngine(env2, engine, prompt, options) {
         for (let i = 0; i < binaryString.length; i++) {
           uint8Array[i] = binaryString.charCodeAt(i);
         }
-        const blob = new Blob([uint8Array], { type: "image/png" });
+        const mimeType = base64Data.startsWith("/9j/") ? "image/jpeg" : (base64Data.startsWith("UklGR") ? "image/webp" : "image/png");
+        const blob = new Blob([uint8Array], { type: mimeType });
         const imageId = generateId();
-        await saveImageToKV(env2, imageId, blob);
-        console.log(`\u2705 ${engine.name}: Image saved: ${imageId}, size: ${blob.size} bytes`);
+        const kvSaved = await saveImageToKV(env2, imageId, blob);
+        const finalUrl = kvSaved ? (CONFIG.WORKER_URL + "/image/" + imageId) : ("data:" + mimeType + ";base64," + base64Data);
+        console.log(`\u2705 ${engine.name}: Image ready: ${imageId}, kvSaved=${kvSaved}, size: ${blob.size} bytes`);
         trackEvent(env2, "image_generated", { model: engine.name, status: "ok", value: blob.size });
         return {
           success: true,
           blob,
+          base64: base64Data,
+          mimeType,
+          kvSaved,
           provider: engine.name,
-          url: CONFIG.WORKER_URL + "/image/" + imageId,
+          url: finalUrl,
           imageId,
           prompt
         };
@@ -6068,7 +6120,8 @@ async function quantumResponse(env2, query, context, userInfo, options) {
   } else {
     const _styleInstruction = getResponseStylePrompt(config.style || "normal");
     const _effortInstruction = getEffortPrompt(config.effort || "medium");
-    systemPrompt = getMasterPrompt() + "\n\n**Response Language:** " + (INDIAN_LANGUAGES[responseLanguage]?.name || responseLanguage) + "\n**Today:** " + liveDate + "\n**Complexity:** " + (reasoning.plan?.complexity || "medium") + "\n**Approach:** " + (reasoning.plan?.approach || "direct") + (_styleInstruction ? "\n\n" + _styleInstruction : "") + (_effortInstruction ? "\n\n" + _effortInstruction : "");
+    const _langLabel = (responseLanguage === "hi" && !/[\u0900-\u097F]/.test(String(query || ""))) ? "Hinglish (natural Hindi written in Roman Latin script matching the user)" : (INDIAN_LANGUAGES[responseLanguage]?.name || responseLanguage);
+    systemPrompt = getMasterPrompt() + "\n\n**Response Language:** " + _langLabel + "\n**Today:** " + liveDate + "\n**Complexity:** " + (reasoning.plan?.complexity || "medium") + "\n**Approach:** " + (reasoning.plan?.approach || "direct") + (_styleInstruction ? "\n\n" + _styleInstruction : "") + (_effortInstruction ? "\n\n" + _effortInstruction : "");
     if (typeof deepResearchMode !== "undefined" && deepResearchMode) {
       systemPrompt += "\n\n**DEEP RESEARCH OUTPUT FORMAT (required):**\n1. Start with a crisp 3–5 sentence executive summary.\n2. Organize findings under clear `##` sections with concise `-` bullets and Markdown comparison tables where helpful.\n3. Cite sources inline as `[1]`, `[2]` matching the source list.\n4. End with `## Sources` listing numbered clickable links `[Title](url)` you relied on.\n5. Prefer exact numbers and dates from LIVE SEARCH blocks; never invent statistics.\n6. Explicitly state any gaps or uncertainty.";
     }
@@ -6725,12 +6778,118 @@ async function* quantumThinkingStream(query, context) {
 __name(quantumThinkingStream, "quantumThinkingStream");
 __name2(quantumThinkingStream, "quantumThinkingStream");
 __name22(quantumThinkingStream, "quantumThinkingStream");
+function isExplicitImageGenRequest(message) {
+  const m = String(message || "").trim();
+  if (!m || m.length > 800) return false;
+  if (/^\/(?:image|img|draw)\s+\S+/i.test(m)) return true;
+  // Never hijack factual visual questions ("what does a tiger look like?", "tell me about the Taj Mahal")
+  if (/\b(what does|what do|how does|how do|describe|explain|tell me about|why does|why is|history of|difference between|compare|vs\.?|kaisa dikhta|kaisi dikhti|kaise dikhte|meaning of|what is)\b/i.test(m)) {
+    return false;
+  }
+  const hasCreateVerbEn = /\b(generate|create|make|draw|paint|render|design|produce|illustrate|sketch|imagine)\b/i.test(m);
+  const hasVisualNounEn = /\b(image|images|photo|photos|picture|pictures|pic|pics|wallpaper|poster|logo|avatar|icon|illustration|artwork|art|portrait|painting|sketch|drawing|banner|thumbnail|sticker|mockup|render|scene)\b/i.test(m);
+  if (hasCreateVerbEn && hasVisualNounEn && !/\b(prompt|prompts|midjourney prompt|dall-e prompt|code|svg code|html|css|script|tutorial|how to|guide|api|python|js)\b/i.test(m)) {
+    return true;
+  }
+  // Hinglish patterns: "ek black supercar ki photo bana do", "image banao", "logo bana de"
+  if (/\b(photo|image|pic|picture|tasveer|tasvir|chitra|wallpaper|poster|logo|sketch|drawing|art|avatar|banner|thumbnail)\b[\s\S]{0,40}\b(bana|banao|banado|bana do|bana de|bna|bnado|bna do|generate kar|generate karo|create kar|create karo|draw kar|draw karo|dikha do|dikhao)\b/i.test(m)) {
+    return true;
+  }
+  if (/\b(bana|banao|banado|bana do|bana de|bna|bnado|draw|generate|create)\b[\s\S]{0,50}\b(photo|image|pic|picture|tasveer|tasvir|chitra|wallpaper|poster|logo|sketch|drawing)\b/i.test(m) && !/\b(prompt|code|html|css|tutorial|kaise)\b/i.test(m)) {
+    return true;
+  }
+  return false;
+}
+function extractImageGenPrompt(message) {
+  return String(message || "")
+    .replace(/^\/(?:image|img|draw)\s+/i, "")
+    .trim();
+}
+
 async function ultimateChatHandler(env2, message, context, userId, sessionId, ip, mode, options = {}) {
   const ultra = new UltraStream({ requestId: typeof newRequestId === "function" ? newRequestId() : null });
   const stream = ultra.create();
   const processPromise = async function() {
     let fullResponse = "";
     try {
+      // Vision analysis directly over SSE when an image is attached
+      if (options.image) {
+        ultra.thinking("Analyzing attached image with Vision AI...");
+        const vPrompt = String(message || "").trim() || "Describe and analyze this image in detail.";
+        const visionRes = await quantumVisionAnalyze(options.image, vPrompt);
+        if (visionRes && visionRes.success && visionRes.analysis) {
+          const vText = String(visionRes.analysis);
+          ultra.chunk(vText);
+          if (userId && userId !== "anonymous" && !options.temporary) {
+            await addMessage(env2, ip, userId, sessionId, vPrompt + " [image attached]", vText, false).catch(() => {});
+          }
+          ultra.done(vText, {
+            intent: "vision",
+            analysis: vText,
+            provider: visionRes.provider || "Gemini Vision",
+            model: visionRes.provider || "Gemini Vision"
+          });
+          return vText;
+        }
+        const vErr = (visionRes && visionRes.error) || "Vision analysis could not read this image.";
+        ultra.chunk(vErr);
+        ultra.done(vErr, { intent: "vision", error: vErr, success: false });
+        return vErr;
+      }
+      // Explicit Image Generation directly over SSE (English & Hinglish)
+      if (options.autoRoute !== false && isExplicitImageGenRequest(message)) {
+        ultra.thinking("Generating image with FLUX / AI Studio...");
+        const imageCheck = await checkUsageLimit2026(env2, userId || "anonymous", "images");
+        if (!imageCheck.allowed) {
+          const limMsg = imageCheck.upgradeMessage || "Daily image limit reached.";
+          ultra.chunk(limMsg);
+          ultra.done(limMsg, { intent: "image_generate", success: false, error: limMsg });
+          return limMsg;
+        }
+        const cleanPrompt = extractImageGenPrompt(message);
+        const imgRes = await pureAIImageGenerator(env2, cleanPrompt, {});
+        if (imgRes && imgRes.success) {
+          await saveImageMetadata(env2, imgRes.imageId, userId || "anonymous", cleanPrompt, imgRes.provider).catch(() => {});
+          await updateDailyStat(env2, "images").catch(() => {});
+          const isHinglish = /\b(bana|banao|banado|bna|ki|ka|ke|bhai|yaar|ek|mera|meri|karo|tasveer|dikhao)\b/i.test(String(message || ""));
+          const caption = isHinglish
+            ? ("Yeh rahi tumhari AI-generated image (**" + imgRes.provider + "**).")
+            : ("Here is your AI-generated image (**" + imgRes.provider + "**).");
+          const outUrl = imgRes.kvSaved !== false
+            ? imgRes.url
+            : ("data:" + (imgRes.mimeType || "image/png") + ";base64," + imgRes.base64);
+          ultra.send({
+            type: "image",
+            imageUrl: outUrl,
+            imageId: imgRes.imageId,
+            provider: imgRes.provider,
+            mimeType: imgRes.mimeType || "image/png",
+            kvSaved: imgRes.kvSaved !== false,
+            prompt: imgRes.prompt
+          });
+          ultra.chunk(caption);
+          if (userId && userId !== "anonymous" && !options.temporary) {
+            await addMessage(env2, ip, userId, sessionId, message, caption, true, imgRes.kvSaved !== false ? imgRes.url : null).catch(() => {});
+          }
+          ultra.done(caption, {
+            intent: "image_generate",
+            success: true,
+            imageUrl: outUrl,
+            imageId: imgRes.imageId,
+            provider: imgRes.provider,
+            mimeType: imgRes.mimeType || "image/png",
+            kvSaved: imgRes.kvSaved !== false,
+            prompt: imgRes.prompt,
+            model: imgRes.provider,
+            ...(imgRes.kvSaved === false && imgRes.base64 ? { base64: imgRes.base64 } : {})
+          });
+          return caption;
+        }
+        const failMsg = "Image generation failed across all AI image engines: " + ((imgRes && imgRes.error) || "unknown error") + ". Please try again in a moment.";
+        ultra.chunk(failMsg);
+        ultra.done(failMsg, { intent: "image_generate", success: false, error: failMsg });
+        return failMsg;
+      }
       // #8 SSE Auto-Route: emit structured clarify/flashcards/quiz card events on streaming chat
       if (options.autoRoute !== false && message) {
         const _sRoute = detectChatAutoRoute(message, options);
@@ -8236,7 +8395,7 @@ async function checkUsageLimit2026(env2, userId, type, authObj) {
       upgradeMessage: "Daily " + type + " limit reached (" + limit + "/day). Upgrade to " + nextTier + "!"
     };
   }
-  await env2.KV.put(usageKey, String(currentUsage + 1), { expirationTtl: 86400 });
+  await env2.KV.put(usageKey, String(currentUsage + 1), { expirationTtl: 86400 }).catch(() => {});
   return {
     allowed: true,
     remaining: limit - currentUsage - 1,
@@ -10166,7 +10325,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     } catch (streamCtxErr) {
       console.error("stream context enrich", streamCtxErr && streamCtxErr.message);
     }
-    const { stream, processPromise } = await ultimateChatHandler(env2, message, context, auth.userId, sessionId, ip, streamMode, { memoryAlreadyInjected: true, deepResearch: body.deepResearch === true || body.mode === "deep_research", style: effectiveStyle, effort: responseEffort, temporary: isTemporaryChat, autoRoute: body.autoRoute !== false, autoClarify: body.autoClarify !== false, asCanvas: body.asCanvas !== false, hasProject: !!body.projectId, hasClarifyAnswers: !!body.clarifyAnswers });
+    const { stream, processPromise } = await ultimateChatHandler(env2, message, context, auth.userId, sessionId, ip, streamMode, { image: image || null, memoryAlreadyInjected: true, deepResearch: body.deepResearch === true || body.mode === "deep_research", style: effectiveStyle, effort: responseEffort, temporary: isTemporaryChat, autoRoute: body.autoRoute !== false, autoClarify: body.autoClarify !== false, asCanvas: body.asCanvas !== false, hasProject: !!body.projectId, hasClarifyAnswers: !!body.clarifyAnswers });
     ctx.waitUntil(processPromise);
     return new Response(stream, { headers: { ...CORS_HEADERS, "Content-Type": "text/event-stream", "Cache-Control": "no-cache", "Connection": "keep-alive", "X-Stream-Mode": streamMode, "X-Schema-Version": "2", ...rateLimitHeaders(typeof globalThis !== "undefined" ? globalThis.__nexusLastRateLimit : null) } });
   }
@@ -10626,49 +10785,66 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
       }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
     }
   }
-  if (thinking.action === "image_generation") {
+  if (!image && (thinking.action === "image_generation" || isExplicitImageGenRequest(message))) {
     const imageCheck = await checkUsageLimit2026(env2, auth.userId, "images");
     if (!imageCheck.allowed) {
-      return new Response(JSON.stringify({ error: imageCheck.upgradeMessage }), {
+      return new Response(JSON.stringify({ success: false, error: imageCheck.upgradeMessage }), {
         status: 403,
         headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
       });
     }
-    const imageResult = await pureAIImageGenerator(env2, thinking.args?.image_prompt || thinking.prompt || message);
+    const imgPrompt = thinking.args?.image_prompt || thinking.prompt || extractImageGenPrompt(message);
+    const imageResult = await pureAIImageGenerator(env2, imgPrompt);
     if (imageResult.success) {
-      const aiResponseMessage = await callGeminiOrGroq(
-        `User requested image: "${message}". Image generated. Write a natural, friendly response. 2-3 sentences.`,
-        [{ role: "user", content: `User requested image: "${message}". Image generated. Write a natural, friendly response. 2-3 sentences.` }],
-        { temperature: 0.7, maxTokens: 200, useWebSearch: false }
-      );
-      await addMessage(
-        env2,
-        ip,
-        auth.userId,
-        sessionId,
-        message,
-        aiResponseMessage.result || "Here is your AI-generated image!",
-        true,
-        imageResult.url
-      );
-      await updateDailyStat(env2, "images");
+      const mimeType = imageResult.mimeType || "image/png";
+      const aiRespText = "Here is your AI-generated image (**" + imageResult.provider + "**).";
+      if (!isTemporaryChat) {
+        await addMessage(
+          env2,
+          ip,
+          auth.userId,
+          sessionId,
+          message,
+          aiRespText,
+          true,
+          imageResult.kvSaved !== false ? imageResult.url : null
+        ).catch(() => {});
+      }
+      await updateDailyStat(env2, "images").catch(() => {});
       await saveImageMetadata(
         env2,
         imageResult.imageId,
         auth.userId,
-        thinking.args?.image_prompt || thinking.prompt || message,
+        imgPrompt,
         imageResult.provider
-      );
+      ).catch(() => {});
+      const wantsJsonImg = body.format === "json" || body.responseFormat === "json" || body.json === true || (!body.returnBinary && String(request.headers.get("Accept") || "").includes("application/json"));
+      if (wantsJsonImg) {
+        const outUrl = imageResult.kvSaved !== false ? imageResult.url : ("data:" + mimeType + ";base64," + imageResult.base64);
+        return jsonResponse({
+          success: true,
+          response: aiRespText,
+          intent: "image_generate",
+          imageUrl: outUrl,
+          imageId: imageResult.imageId,
+          provider: imageResult.provider,
+          mimeType,
+          kvSaved: imageResult.kvSaved !== false,
+          prompt: imageResult.prompt,
+          base64: imageResult.base64,
+          schemaVersion: 2
+        });
+      }
       return new Response(imageResult.blob, {
         headers: {
-          "Content-Type": "image/png",
+          "Content-Type": mimeType,
           "X-Provider": imageResult.provider,
           "X-Image-Id": imageResult.imageId,
-          "X-Style": imageResult.styleDecision.style,
-          "X-Confidence": String(imageResult.styleDecision.confidence),
-          "X-Reasoning": encodeURIComponent(imageResult.styleDecision.reasoning || "AI selected"),
-          "X-Engine-Reasoning": encodeURIComponent(imageResult.engineDecision.reasoning || "AI selected"),
-          "X-Text-Response": encodeURIComponent(aiResponseMessage.result || "Here is your image!"),
+          "X-Style": imageResult.styleDecision?.style || "auto",
+          "X-Confidence": String(imageResult.styleDecision?.confidence ?? 0.8),
+          "X-Reasoning": encodeURIComponent(imageResult.styleDecision?.reasoning || "AI selected"),
+          "X-Engine-Reasoning": encodeURIComponent(imageResult.engineDecision?.reasoning || "AI selected"),
+          "X-Text-Response": encodeURIComponent(aiRespText),
           ...CORS_HEADERS
         }
       });
@@ -10688,11 +10864,27 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     }
   }
   if (image) {
-    const visionResult = await quantumVisionAnalyze(image, message);
+    const vPrompt = message || "Describe and analyze this image in detail.";
+    const visionResult = await quantumVisionAnalyze(image, vPrompt);
     if (visionResult.success) {
-      await addMessage(env2, ip, auth.userId, sessionId, "Image analysis", visionResult.analysis);
-      return new Response(JSON.stringify({ analysis: visionResult.analysis, provider: visionResult.provider }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+      if (!isTemporaryChat) {
+        await addMessage(env2, ip, auth.userId, sessionId, vPrompt + " [image]", visionResult.analysis).catch(() => {});
+      }
+      return new Response(JSON.stringify({
+        success: true,
+        response: visionResult.analysis,
+        analysis: visionResult.analysis,
+        provider: visionResult.provider,
+        intent: "vision",
+        schemaVersion: 2
+      }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
     }
+    return new Response(JSON.stringify({
+      success: false,
+      error: visionResult.error || "Vision analysis failed",
+      code: "VISION_FAILED",
+      schemaVersion: 2
+    }), { status: 502, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   }
   const allowedModelPreferences = ["auto", "gemini", "groq", "mimo", "cerebras", "sambanova"];
   const modelPreference = allowedModelPreferences.includes(body.model) ? body.model : "auto";
@@ -10912,31 +11104,39 @@ async function handleImageGenerateAction(env2, auth, body) {
     height: body.height
   });
   if (result.success) {
-    await saveImageMetadata(env2, result.imageId, auth.userId, prompt, result.provider);
-    await updateDailyStat(env2, "images");
+    await saveImageMetadata(env2, result.imageId, auth.userId, prompt, result.provider).catch(() => {});
+    await updateDailyStat(env2, "images").catch(() => {});
+    const mimeType = result.mimeType || "image/png";
     const wantJson = body.format === "json" || body.responseFormat === "json" || body.json === true;
     if (wantJson) {
-      let b64 = null;
-      try {
-        const buf = result.blob instanceof ArrayBuffer ? result.blob : await result.blob.arrayBuffer();
-        const bytes = new Uint8Array(buf);
-        let binary = "";
-        const chunk = 0x8000;
-        for (let i = 0; i < bytes.length; i += chunk) {
-          binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
-        }
-        b64 = btoa(binary);
-      } catch (_) {}
+      let b64 = result.base64 || null;
+      if (!b64) {
+        try {
+          const buf = result.blob instanceof ArrayBuffer ? result.blob : await result.blob.arrayBuffer();
+          const bytes = new Uint8Array(buf);
+          let binary = "";
+          const chunk = 0x8000;
+          for (let i = 0; i < bytes.length; i += chunk) {
+            binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+          }
+          b64 = btoa(binary);
+        } catch (_) {}
+      }
+      const outUrl = result.kvSaved !== false ? result.url : (b64 ? ("data:" + mimeType + ";base64," + b64) : null);
       return new Response(JSON.stringify({
         success: true,
         imageId: result.imageId,
+        imageUrl: outUrl,
         provider: result.provider,
-        mimeType: "image/png",
+        mimeType,
+        kvSaved: result.kvSaved !== false,
+        prompt: result.prompt,
+        originalPrompt: prompt,
         base64: b64,
         schemaVersion: 2
       }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json", "X-Provider": result.provider || "", "X-Image-Id": result.imageId || "" } });
     }
-    return new Response(result.blob, { headers: { "Content-Type": "image/png", "X-Provider": result.provider, "X-Image-Id": result.imageId, ...CORS_HEADERS } });
+    return new Response(result.blob, { headers: { "Content-Type": mimeType, "X-Provider": result.provider, "X-Image-Id": result.imageId, ...CORS_HEADERS } });
   }
   return new Response(JSON.stringify({ success: false, error: result.error || "Image generation failed", code: "IMAGE_FAILED" }), { status: 500, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
 }
@@ -11128,20 +11328,48 @@ __name2(handleCodeHelpAction, "handleCodeHelpAction");
 __name22(handleCodeHelpAction, "handleCodeHelpAction");
 async function handleFileAnalysisAction(env2, auth, body) {
   // PHASE14_YT_FILE — stronger analysis prompt + code-aware path
-  const fileContent = body.fileContent || body.content || body.text;
-  const fileType = body.fileType || body.type || "text";
+  let fileContent = body.fileContent || body.content || body.text || "";
+  const fileType = body.fileType || body.type || body.mime || "text";
   const fileName = body.fileName || body.filename || null;
+  const userQuestion = String(body.question || body.message || "").trim();
+  const rawB64 = typeof body.base64 === "string" ? body.base64 : "";
+  if (!fileContent && rawB64) {
+    if (/^image\//i.test(String(fileType)) || /^data:image\//i.test(rawB64) || /\.(png|jpe?g|webp|gif)$/i.test(String(fileName || ""))) {
+      const dataUrl = rawB64.startsWith("data:") ? rawB64 : ("data:" + (String(fileType).startsWith("image/") ? fileType : "image/png") + ";base64," + rawB64);
+      const vr = await quantumVisionAnalyze(dataUrl, userQuestion || "Analyze this image thoroughly.");
+      return new Response(JSON.stringify({
+        success: !!vr.success,
+        response: vr.analysis || vr.error || "Image analysis failed",
+        analysis: vr.analysis,
+        model: vr.provider || "vision",
+        fileType,
+        fileName,
+        analysisKind: "image",
+        schemaVersion: 2
+      }), { status: vr.success ? 200 : 502, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+    }
+    try {
+      const clean = rawB64.replace(/^data:[^;]+;base64,/, "");
+      const bin = atob(clean);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      fileContent = new TextDecoder().decode(bytes);
+    } catch (_) {}
+  }
   if (!fileContent)
-    return new Response(JSON.stringify({ error: "File content required" }), { status: 400, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+    return new Response(JSON.stringify({ success: false, error: "File content required" }), { status: 400, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   const usageCheck = await checkUsageLimit2026(env2, auth.userId, "fileAnalysis");
   if (!usageCheck.allowed)
-    return new Response(JSON.stringify({ error: usageCheck.upgradeMessage }), { status: 403, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
-  const isCode = /code|javascript|typescript|python|java|go|rust|sql|json|yaml|html|css/i.test(String(fileType)) || /```|function |def |class |import |const |let /.test(String(fileContent).slice(0, 500));
-  const prompt = isCode
-    ? ("You are a senior engineer. Analyze this " + fileType + " " + (fileName ? "(" + fileName + ") " : "") + "snippet.\nProvide:\n1) What it does\n2) Bugs / edge cases\n3) Security notes\n4) Complexity\n5) Concrete improvements\n\nCODE:\n" + String(fileContent).substring(0, 12e3))
-    : ("Analyze this " + fileType + " content" + (fileName ? " from " + fileName : "") + ".\nProvide:\n1) Executive summary\n2) Key points (bullets)\n3) Entities / numbers\n4) Risks or gaps\n5) Suggested next actions\n\nCONTENT:\n" + String(fileContent).substring(0, 12e3));
+    return new Response(JSON.stringify({ success: false, error: usageCheck.upgradeMessage }), { status: 403, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+  const isCode = /code|javascript|typescript|python|java|go|rust|sql|json|yaml|html|css/i.test(String(fileType)) || /\.(js|ts|py|java|go|rs|sql|json|ya?ml|html|css)$/i.test(String(fileName || "")) || /```|function |def |class |import |const |let /.test(String(fileContent).slice(0, 500));
+  const prompt = userQuestion
+    ? ("You are analyzing " + (fileName ? "file " + fileName + " " : "") + "(" + fileType + "). Answer the user's exact question using ONLY verifiable facts/numbers from the file (do exact arithmetic when computing sums/growth/percentages).\n\nQUESTION: " + userQuestion + "\n\nFILE CONTENT:\n" + String(fileContent).substring(0, 16e3))
+    : (isCode
+      ? ("You are a senior engineer. Analyze this " + fileType + " " + (fileName ? "(" + fileName + ") " : "") + "snippet.\nProvide:\n1) What it does\n2) Bugs / edge cases\n3) Security notes\n4) Complexity\n5) Concrete improvements\n\nCODE:\n" + String(fileContent).substring(0, 14e3))
+      : ("Analyze this " + fileType + " content" + (fileName ? " from " + fileName : "") + ".\nProvide:\n1) Executive summary\n2) Key points (bullets)\n3) Entities / numbers\n4) Risks or gaps\n5) Suggested next actions\n\nCONTENT:\n" + String(fileContent).substring(0, 14e3)));
   const result = await quantumAIOrchestrator(prompt, [{ role: "user", content: prompt }], { webSearch: false, priority: "quality", taskType: isCode ? "code" : "general" });
   return new Response(JSON.stringify({
+    success: true,
     response: result.response,
     model: result.model,
     fileType,
@@ -12733,6 +12961,9 @@ __name(debugError, "debugError");
 __name2(debugError, "debugError");
 var worker_default = {
   async fetch(request: Request, env2: Env, ctx: ExecutionContext): Promise<Response> {
+    if (env2 && env2.KV && env2.DB) {
+      env2 = { ...env2, KV: wrapResilientKV(env2.KV, env2.DB) as any };
+    }
     Object.assign(CURRENT_DATE, getCurrentDate());
     CURRENT_YEAR = CURRENT_DATE.year;
     CURRENT_MONTH = CURRENT_DATE.month;
@@ -12758,8 +12989,10 @@ var worker_default = {
     if (path.startsWith("/image/")) {
       const imageId = path.split("/")[2];
       const blob = await getImageFromKV(env2, imageId);
-      if (blob)
-        return new Response(blob, { headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=604800" } });
+      if (blob) {
+        const ct = blob.type || "image/png";
+        return new Response(blob, { headers: { "Content-Type": ct, "Cache-Control": "public, max-age=604800" } });
+      }
       return new Response("Image not found", { status: 404 });
     }
     if (path.startsWith("/canvas/")) {
@@ -13095,6 +13328,9 @@ var worker_default = {
     return new Response(JSON.stringify({ error: "Not found", tip: "Use /api endpoint" }), { status: 404, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   },
   async scheduled(event: ScheduledEvent, env2: Env, ctx: ExecutionContext): Promise<void> {
+    if (env2 && env2.KV && env2.DB) {
+      env2 = { ...env2, KV: wrapResilientKV(env2.KV, env2.DB) as any };
+    }
     Object.assign(CURRENT_DATE, getCurrentDate());
     CURRENT_YEAR = CURRENT_DATE.year;
     CURRENT_MONTH = CURRENT_DATE.month;
@@ -13126,15 +13362,25 @@ var worker_default = {
 
 // NEXUS_DEVKIT — sandbox, skills, user plugins, files, transcribe
 const DEV_FILE_ACCEPT = {
-  "text/plain": [".txt", ".md", ".py", ".js", ".ts", ".json", ".csv", ".go", ".rs", ".java"],
+  "text/plain": [".txt", ".md", ".py", ".js", ".ts", ".json", ".csv", ".go", ".rs", ".java", ".sql", ".xml", ".yaml", ".yml"],
   "text/markdown": [".md"],
   "text/csv": [".csv"],
+  "text/html": [".html", ".htm"],
+  "text/css": [".css"],
+  "text/xml": [".xml"],
+  "application/xml": [".xml"],
+  "application/yaml": [".yaml", ".yml"],
   "application/json": [".json"],
   "text/x-python": [".py"],
   "application/javascript": [".js"],
   "text/javascript": [".js"],
   "application/typescript": [".ts"],
-  "application/pdf": [".pdf"]
+  "application/pdf": [".pdf"],
+  "image/png": [".png"],
+  "image/jpeg": [".jpg", ".jpeg"],
+  "image/webp": [".webp"],
+  "image/gif": [".gif"],
+  "image/svg+xml": [".svg"]
 };
 let __pistonRuntimes = null;
 
@@ -13509,7 +13755,7 @@ async function handleUserPluginCall(env2, auth, body) {
 function fileExtOk(name, mime) {
   const lower = String(name || "").toLowerCase();
   const ext = lower.indexOf(".") >= 0 ? lower.slice(lower.lastIndexOf(".")) : "";
-  const allowedExt = [".txt", ".md", ".py", ".js", ".ts", ".json", ".csv", ".go", ".rs", ".java", ".pdf"];
+  const allowedExt = [".txt", ".md", ".py", ".js", ".ts", ".json", ".csv", ".go", ".rs", ".java", ".pdf", ".html", ".htm", ".css", ".sql", ".xml", ".yaml", ".yml", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"];
   if (allowedExt.indexOf(ext) < 0) return false;
   if (!mime) return true;
   return !!DEV_FILE_ACCEPT[mime] || mime.startsWith("text/");
@@ -13518,7 +13764,7 @@ async function handleFileUpload(env2, auth, body) {
   if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
   const name = String(body.filename || body.name || "").slice(0, 120);
   const mime = String(body.mime || body.contentType || "text/plain");
-  if (!fileExtOk(name, mime)) return apiError("FILE_TYPE_REJECTED", "Allowed: txt md py js ts json csv go rs java pdf", 400);
+  if (!fileExtOk(name, mime)) return apiError("FILE_TYPE_REJECTED", "Allowed: txt md py js ts json csv go rs java sql xml yaml html css pdf png jpg jpeg webp gif svg", 400);
   const text = typeof body.text === "string" ? body.text : null;
   const b64 = typeof body.base64 === "string" ? body.base64 : null;
   if (!text && !b64) return apiError("FILE_REQUIRED", "text or base64 is required", 400);

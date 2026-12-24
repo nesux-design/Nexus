@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  ArrowUp, BookOpen, ExternalLink, FileSpreadsheet, FileText,
-  Mic, Paperclip, PanelRightOpen, Plus, RefreshCw, Scale, ShieldCheck,
-  SlidersHorizontal, Sparkles, Square, ThumbsDown, ThumbsUp, Volume2,
-  Copy, Check, EyeOff, Database, Globe, Brain, Search, Layers, Headphones
+  ArrowUp, BookOpen, Check, Copy, Database, Download, ExternalLink,
+  EyeOff, FileSpreadsheet, FileText, Globe, Headphones, Image as ImageIcon,
+  Layers, Mic, Paperclip, PanelRightOpen, RefreshCw, Scale, Search,
+  ShieldCheck, SlidersHorizontal, Sparkles, Square, ThumbsDown, ThumbsUp,
+  Volume2, X, Brain
 } from "lucide-react";
-import { api, copyText, fileToBase64, streamChatSSE, uid } from "../lib/api";
+import {
+  api, copyText, downloadMediaUrl, extractImageFromPayload,
+  fileToBase64, streamChatSSE, uid
+} from "../lib/api";
 import type {
   ArtifactPayload, ChatMessage, ChatMode, EffortLevel,
   ResponseStyle, ToastFn
@@ -24,6 +28,8 @@ interface Props {
   temporary: boolean;
   setTemporary: (v: boolean) => void;
   projectId: string | null;
+  onClearProject?: () => void;
+  onSendToStudio?: (imgSrc: string) => void;
   serifProse: boolean;
   onOpenArtifact: (a: ArtifactPayload) => void;
   onChatSaved: (title: string, convId: string | null, msgs: ChatMessage[]) => void;
@@ -33,7 +39,18 @@ interface Props {
   toast: ToastFn;
 }
 
+interface PendingAttachment {
+  kind: "image" | "file";
+  name: string;
+  mime: string;
+  dataUrl?: string;
+  text?: string;
+  base64?: string;
+  size: number;
+}
+
 const SLASH_CMDS = [
+  { cmd: "/image ", label: "Generate AI Image", desc: "FLUX / SDXL / Lucid / Agnes directly in chat" },
   { cmd: "/council ", label: "4-Agent Council", desc: "Debate with 3 specialists + consensus" },
   { cmd: "/brain ", label: "Big Brain (xhigh)", desc: "Draft → Critique → Refine deep reasoning" },
   { cmd: "/deeper ", label: "Deeper Search", desc: "Web + Hacker News + StackOverflow pulse" },
@@ -44,14 +61,13 @@ const SLASH_CMDS = [
   { cmd: "Create a 5 question quiz on ", label: "Interactive Quiz", desc: "Graded MCQ with explanations" },
   { cmd: "Plan my SaaS launch (ask clarifying questions first)", label: "Clarify Card", desc: "Interactive options before planning" },
   { cmd: "Build a living wiki on ", label: "Living Wiki", desc: "Versioned, shareable knowledge page" },
-  { cmd: "Create an image of ", label: "Generate Image", desc: "Original AI illustration or logo" },
   { cmd: "10 lakh loan 8.5% 10 years EMI kitni hogi?", label: "EMI Calculator", desc: "Exact deterministic India finance math" }
 ];
 
 const SUGGESTIONS = [
+  { label: "Generate neon supercar", prompt: "Create an image of a sleek matte black electric supercar parked on a wet neon-lit Tokyo street at night" },
   { label: "Excel budget w/ =SUM", prompt: "Mere monthly budget ke liye downloadable excel file bana do: Rent 18000, Food 7000, Travel 3000" },
   { label: "4-Agent Council debate", prompt: "Cloudflare Workers vs AWS Lambda for an Indian AI startup?", mode: "council" as ChatMode },
-  { label: "Interactive quiz", prompt: "Create a 5 question quiz on JavaScript async/await" },
   { label: "Explore 72 superpowers", prompt: "Bhai tum kya kya kar sakte ho?" }
 ];
 
@@ -62,18 +78,10 @@ function extractAuthUrl(d: any): string | undefined {
   return undefined;
 }
 
-function extractImage(d: any): string | undefined {
-  if (typeof d?.imageUrl === "string") return d.imageUrl;
-  if (typeof d?.image === "string" && d.image.startsWith("data:image")) return d.image;
-  const photos = d?.photos;
-  if (Array.isArray(photos) && photos[0]?.url) return photos[0].url;
-  return undefined;
-}
-
 export function ChatView({
   messages, setMessages, conversationId, setConversationId,
-  temporary, setTemporary, projectId, serifProse,
-  onOpenArtifact, onChatSaved, onRefreshQuota,
+  temporary, setTemporary, projectId, onClearProject, onSendToStudio,
+  serifProse, onOpenArtifact, onChatSaved, onRefreshQuota,
   pendingPrompt, clearPendingPrompt, toast
 }: Props) {
   const [input, setInput] = useState("");
@@ -85,6 +93,8 @@ export function ChatView({
   const [loading, setLoading] = useState(false);
   const [recording, setRecording] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [attachment, setAttachment] = useState<PendingAttachment | null>(null);
+  const [ragBusy, setRagBusy] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -95,7 +105,7 @@ export function ChatView({
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [messages.length, messages[messages.length - 1]?.content]);
+  }, [messages.length, messages[messages.length - 1]?.content, messages[messages.length - 1]?.imageUrl]);
 
   useEffect(() => {
     if (taRef.current) {
@@ -121,7 +131,13 @@ export function ChatView({
   };
 
   const sendMessage = async (rawText?: string, forceMode?: ChatMode) => {
+    const activeAttachment = !rawText ? attachment : null;
     let text = (rawText ?? input).trim();
+    if (!text && activeAttachment) {
+      text = activeAttachment.kind === "image"
+        ? "Analyze this image in detail."
+        : `Analyze ${activeAttachment.name} and highlight key takeaways and numbers.`;
+    }
     if (!text || loading) return;
 
     let activeMode = forceMode || mode;
@@ -130,10 +146,20 @@ export function ChatView({
     else if (text.startsWith("/deeper ")) { activeMode = "deeper_search"; text = text.slice(8).trim(); }
     else if (text.startsWith("/research ")) { activeMode = "deep_research"; text = text.slice(10).trim(); }
 
-    if (!rawText) setInput("");
+    if (!rawText) {
+      setInput("");
+      setAttachment(null);
+    }
     setOptsOpen(false);
 
-    const userMsg: ChatMessage = { id: uid("u"), role: "user", content: text, createdAt: new Date().toISOString() };
+    const userMsg: ChatMessage = {
+      id: uid("u"),
+      role: "user",
+      content: text,
+      createdAt: new Date().toISOString(),
+      attachedImage: activeAttachment?.kind === "image" ? activeAttachment.dataUrl : undefined,
+      attachedFileName: activeAttachment?.kind === "file" ? activeAttachment.name : undefined
+    };
     const aiId = uid("a");
     const aiPlaceholder: ChatMessage = {
       id: aiId,
@@ -144,13 +170,103 @@ export function ChatView({
       thinkingSteps: [],
       userPrompt: text
     };
-    const nextList = [...messages, userMsg, aiPlaceholder];
-    setMessages(nextList);
+    setMessages((prev) => [...prev, userMsg, aiPlaceholder]);
     setLoading(true);
 
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     const t0 = Date.now();
+
+    // Direct inline file analysis (CSV/code/TXT/PDF) — zero KV dependency, exact math!
+    if (activeAttachment?.kind === "file") {
+      try {
+        const d = await api(
+          {
+            action: "file_analysis",
+            filename: activeAttachment.name,
+            fileType: activeAttachment.mime,
+            text: activeAttachment.text,
+            base64: activeAttachment.text ? undefined : activeAttachment.base64,
+            question: text
+          },
+          ctrl.signal
+        );
+        const content = d?.response || d?.analysis || d?.error || "File analysis returned no output.";
+        const updatedMsg: ChatMessage = {
+          id: aiId,
+          role: "assistant",
+          content,
+          createdAt: new Date().toISOString(),
+          streaming: false,
+          model: d?.model || "file-analyzer",
+          intent: "file_analysis",
+          latencyMs: Date.now() - t0,
+          userPrompt: text
+        };
+        setMessages((prev) => {
+          const merged = prev.map((m) => (m.id === aiId ? updatedMsg : m));
+          if (!temporary) onChatSaved(text.slice(0, 60), conversationId, merged);
+          return merged;
+        });
+        if (d?.success === false) toast(d?.error || "File analysis failed", "err");
+        onRefreshQuota();
+      } catch (err: any) {
+        if (err?.name !== "AbortError") {
+          setMessages((prev) => prev.map((m) => (m.id === aiId ? { ...m, content: `Error: ${err?.message || "File analysis failed"}`, streaming: false } : m)));
+          toast(err?.message || "File analysis failed", "err");
+        }
+      } finally {
+        setLoading(false);
+        abortRef.current = null;
+      }
+      return;
+    }
+
+    // Explicit `/image <prompt>` direct call for fast deterministic image rendering
+    if (text.startsWith("/image ")) {
+      const imgPrompt = text.slice(7).trim();
+      try {
+        setMessages((prev) => prev.map((m) => (m.id === aiId ? { ...m, thinkingSteps: [{ title: "Image Engine", detail: "Generating with FLUX / AI Studio…" }] } : m)));
+        const d = await api({ action: "image_generate", prompt: imgPrompt, format: "json" }, ctrl.signal);
+        const src = extractImageFromPayload(d);
+        if (d?.success !== false && src) {
+          const provider = d.provider || "FLUX";
+          const updatedMsg: ChatMessage = {
+            id: aiId,
+            role: "assistant",
+            content: `Here is your AI-generated image (**${provider}**).`,
+            createdAt: new Date().toISOString(),
+            streaming: false,
+            intent: "image_generate",
+            model: provider,
+            imageUrl: src,
+            imageMimeType: d.mimeType || "image/png",
+            imageProvider: provider,
+            latencyMs: Date.now() - t0,
+            userPrompt: text
+          };
+          setMessages((prev) => {
+            const merged = prev.map((m) => (m.id === aiId ? updatedMsg : m));
+            if (!temporary) onChatSaved(imgPrompt.slice(0, 60), conversationId, merged);
+            return merged;
+          });
+          onRefreshQuota();
+        } else {
+          const errText = d?.error || "Image generation failed.";
+          setMessages((prev) => prev.map((m) => (m.id === aiId ? { ...m, content: `Image error: ${errText}`, streaming: false } : m)));
+          toast(errText, "err");
+        }
+      } catch (err: any) {
+        if (err?.name !== "AbortError") {
+          setMessages((prev) => prev.map((m) => (m.id === aiId ? { ...m, content: `Error: ${err?.message || "Image generation failed"}`, streaming: false } : m)));
+          toast(err?.message || "Image generation failed", "err");
+        }
+      } finally {
+        setLoading(false);
+        abortRef.current = null;
+      }
+      return;
+    }
 
     try {
       await streamChatSSE(
@@ -162,7 +278,8 @@ export function ChatView({
           effort,
           temporary,
           rag,
-          projectId
+          projectId,
+          image: activeAttachment?.kind === "image" ? activeAttachment.dataUrl : null
         },
         {
           onThinking: (stepText) => {
@@ -170,6 +287,17 @@ export function ChatView({
               prev.map((m) =>
                 m.id === aiId
                   ? { ...m, thinkingSteps: [...(m.thinkingSteps || []), { title: "Thinking", detail: stepText }] }
+                  : m
+              )
+            );
+          },
+          onImage: (evt) => {
+            const src = extractImageFromPayload(evt);
+            if (!src) return;
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === aiId
+                  ? { ...m, imageUrl: src, imageMimeType: evt.mimeType || "image/png", imageProvider: evt.provider }
                   : m
               )
             );
@@ -202,13 +330,14 @@ export function ChatView({
                   }
                 : undefined;
 
+            const finalImg = extractImageFromPayload(data);
             const updatedMsg: ChatMessage = {
               id: aiId,
               role: "assistant",
-              content: data?.consensus || data?.response || data?.error || "",
+              content: data?.consensus || data?.response || data?.analysis || data?.error || "",
               createdAt: new Date().toISOString(),
               streaming: false,
-              model: data?.model,
+              model: data?.model || data?.provider,
               intent: data?.intent || activeMode,
               latencyMs: data?.latency || elapsed,
               searchPerformed: !!data?.searchPerformed,
@@ -235,7 +364,9 @@ export function ChatView({
               sizeBytes: data?.sizeBytes,
               mediaUrl: data?.url || data?.audioUrl,
               authorizeUrl: extractAuthUrl(data),
-              imageUrl: extractImage(data),
+              imageUrl: finalImg,
+              imageMimeType: data?.mimeType,
+              imageProvider: data?.provider,
               invokedTitle: data?.metaDiscovery?.invokedTitle,
               diff: data?.diff,
               diffStats: data?.stats,
@@ -245,7 +376,19 @@ export function ChatView({
             if (data?.conversationId && !temporary) setConversationId(data.conversationId);
 
             setMessages((prev) => {
-              const merged = prev.map((m) => (m.id === aiId ? { ...m, ...updatedMsg, clarify: updatedMsg.clarify || m.clarify, flashcards: updatedMsg.flashcards || m.flashcards, quiz: updatedMsg.quiz || m.quiz, thinkingSteps: updatedMsg.thinkingSteps?.length ? updatedMsg.thinkingSteps : m.thinkingSteps } : m));
+              const merged = prev.map((m) =>
+                m.id === aiId
+                  ? {
+                      ...m,
+                      ...updatedMsg,
+                      imageUrl: updatedMsg.imageUrl || m.imageUrl,
+                      clarify: updatedMsg.clarify || m.clarify,
+                      flashcards: updatedMsg.flashcards || m.flashcards,
+                      quiz: updatedMsg.quiz || m.quiz,
+                      thinkingSteps: updatedMsg.thinkingSteps?.length ? updatedMsg.thinkingSteps : m.thinkingSteps
+                    }
+                  : m
+              );
               if (!temporary) onChatSaved(text.slice(0, 60), data?.conversationId || conversationId, merged);
               return merged;
             });
@@ -281,15 +424,13 @@ export function ChatView({
           prev.map((m) => (m.id === msg.id ? { ...m, variants: d.variants, activeVariant: 0, content: d.variants[0].text } : m))
         );
         toast("3 tones ready — switch tabs below answer", "ok");
-      } else {
-        toast(d.error || "Could not generate variants", "err");
-      }
+      } else toast(d.error || "Could not generate variants", "err");
       return;
     }
     if (action === "verify_citations") {
       toast("Checking claim grounding…");
       const d = await api({ action: "verify_citations", answer: msg.content, sources: msg.sources || [] });
-      toast(d.grounded !== undefined ? `Grounding score checked (${d.supportedCount ?? 0} supported)` : d.error || "Done", "ok");
+      toast(d.grounded !== undefined ? `Grounding checked (${d.supportedCount ?? 0} supported)` : d.error || "Done", "ok");
       if (d.summary || d.unverifiedNumbers?.length) {
         setMessages((prev) => [
           ...prev,
@@ -351,7 +492,7 @@ export function ChatView({
     if (d && d.success === false) {
       toast(d.error || "Feedback could not be saved", "err");
     } else if (d?.persisted === false) {
-      toast("Feedback noted locally (KV quota full today)", "info");
+      toast("Feedback noted locally", "info");
     } else {
       toast(rating === "up" ? "Feedback saved (+1)" : "Noted for router tuning", "ok");
     }
@@ -359,24 +500,49 @@ export function ChatView({
 
   const handleAttach = async (file?: File) => {
     if (!file) return;
-    toast(`Indexing ${file.name}…`);
     try {
-      const textLike = /\.(txt|md|csv|json|js|ts|py|html|css|sql|xml)$/i.test(file.name);
-      if (textLike) {
-        const text = await file.text();
-        const d = await api({ action: "rag_index", title: file.name, filename: file.name, content: text.slice(0, 100000) });
-        if (d.success !== false) {
-          setRag(true);
-          toast(`Indexed ${file.name} into RAG (enabled!)`, "ok");
-        } else toast(d.error || "Index failed", "err");
-      } else {
+      const isImage = file.type.startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(file.name);
+      if (isImage) {
+        if (file.size > 4 * 1024 * 1024) return toast("Image too large (max 4 MB)", "err");
         const b64 = await fileToBase64(file);
-        const d = await api({ action: "file_upload", filename: file.name, mime: file.type || "application/octet-stream", base64: b64 });
-        if (d.success !== false) toast(`Uploaded ${file.name}`, "ok");
-        else toast(d.error || "Upload failed", "err");
+        const mime = file.type || "image/png";
+        setAttachment({ kind: "image", name: file.name, mime, dataUrl: `data:${mime};base64,${b64}`, base64: b64, size: file.size });
+        toast(`Image attached — ask anything about ${file.name}`, "ok");
+        return;
+      }
+      const textLike = /\.(txt|md|csv|json|js|ts|tsx|jsx|py|html|htm|css|sql|xml|ya?ml|go|rs|java|log)$/i.test(file.name) || file.type.startsWith("text/");
+      if (textLike) {
+        const text = (await file.text()).slice(0, 120000);
+        setAttachment({ kind: "file", name: file.name, mime: file.type || "text/plain", text, size: file.size });
+        toast(`File attached: ${file.name} — ask or index to RAG`, "ok");
+      } else {
+        if (file.size > 4 * 1024 * 1024) return toast("File too large (max 4 MB)", "err");
+        const b64 = await fileToBase64(file);
+        setAttachment({ kind: "file", name: file.name, mime: file.type || "application/octet-stream", base64: b64, size: file.size });
+        toast(`Attached ${file.name}`, "ok");
       }
     } catch (e: any) {
-      toast(e?.message || "Upload failed", "err");
+      toast(e?.message || "Could not read file", "err");
+    }
+  };
+
+  const indexAttachedToRag = async () => {
+    if (!attachment || attachment.kind !== "file") return;
+    setRagBusy(true);
+    const d = await api({
+      action: "rag_index",
+      title: attachment.name,
+      filename: attachment.name,
+      content: attachment.text || "",
+      base64: attachment.text ? undefined : attachment.base64
+    });
+    setRagBusy(false);
+    if (d && d.success !== false) {
+      setRag(true);
+      setAttachment(null);
+      toast(`Indexed ${attachment.name} into RAG (enabled!)`, "ok");
+    } else {
+      toast(d?.error || "RAG index failed", "err");
     }
   };
 
@@ -462,16 +628,52 @@ export function ChatView({
             <button className={`nx-chip${temporary ? " warn" : ""}`} onClick={() => setTemporary(!temporary)}>
               <EyeOff size={12} /> Temporary {temporary ? "ON" : "OFF"}
             </button>
+            {projectId && onClearProject && (
+              <button className="nx-chip active" onClick={onClearProject}>
+                Project linked <X size={11} />
+              </button>
+            )}
           </div>
         </div>
       )}
 
       <div className="nx-composer">
+        {attachment && (
+          <div className="nx-row" style={{ gap: 8, padding: "4px 4px 2px", alignItems: "center" }}>
+            {attachment.kind === "image" && attachment.dataUrl ? (
+              <div className="nx-row-nowrap" style={{ gap: 8, background: "var(--bg-elev)", border: "1px solid var(--border)", borderRadius: 10, padding: "4px 8px 4px 4px" }}>
+                <img src={attachment.dataUrl} alt={attachment.name} style={{ width: 34, height: 34, objectFit: "cover", borderRadius: 7 }} />
+                <div style={{ fontSize: 12 }}>
+                  <div style={{ fontWeight: 550, maxWidth: 180, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{attachment.name}</div>
+                  <div className="nx-muted" style={{ fontSize: 11 }}>Vision ready</div>
+                </div>
+                <button className="nx-icon-btn" title="Remove image" onClick={() => setAttachment(null)}><X size={13} /></button>
+              </div>
+            ) : (
+              <div className="nx-row-nowrap" style={{ gap: 8, background: "var(--bg-elev)", border: "1px solid var(--border)", borderRadius: 10, padding: "5px 8px" }}>
+                <FileText size={15} color="var(--accent)" />
+                <span style={{ fontSize: 12, fontWeight: 550, maxWidth: 180, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{attachment.name}</span>
+                <button className="nx-chip" disabled={ragBusy} onClick={() => void indexAttachedToRag()}>
+                  <Database size={11} /> {ragBusy ? "Indexing…" : "+ RAG"}
+                </button>
+                <button className="nx-icon-btn" title="Remove file" onClick={() => setAttachment(null)}><X size={13} /></button>
+              </div>
+            )}
+          </div>
+        )}
         <textarea
           ref={taRef}
           rows={1}
           value={input}
-          placeholder={temporary ? "Incognito message (not saved to history or memory)…" : "Ask anything, type / for superpowers, or @ for apps…"}
+          placeholder={
+            attachment?.kind === "image"
+              ? `Ask anything about ${attachment.name}…`
+              : attachment?.kind === "file"
+                ? `Ask a question about ${attachment.name}…`
+                : temporary
+                  ? "Incognito message (not saved to history or memory)…"
+                  : "Ask anything, type /image to create art, or / for superpowers…"
+          }
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {
@@ -482,8 +684,8 @@ export function ChatView({
         />
         <div className="nx-composer-bar">
           <div className="nx-composer-tools">
-            <input ref={fileRef} type="file" hidden onChange={(e) => { void handleAttach(e.target.files?.[0]); e.target.value = ""; }} />
-            <button className="nx-icon-btn" title="Attach file (auto-indexes text/CSV into RAG)" onClick={() => fileRef.current?.click()}>
+            <input ref={fileRef} type="file" hidden accept="image/*,.txt,.md,.csv,.json,.js,.ts,.tsx,.jsx,.py,.html,.css,.sql,.xml,.yaml,.yml,.go,.rs,.java,.pdf" onChange={(e) => { void handleAttach(e.target.files?.[0]); e.target.value = ""; }} />
+            <button className="nx-icon-btn" title="Attach image (Vision) or file (Analysis / RAG)" onClick={() => fileRef.current?.click()}>
               <Paperclip size={16} />
             </button>
             <button className={`nx-icon-btn${optsOpen || style !== "normal" || effort !== "medium" || rag ? " active" : ""}`} title="Style, Effort, RAG & Incognito" onClick={() => setOptsOpen((o) => !o)}>
@@ -508,7 +710,7 @@ export function ChatView({
                 <Square size={12} fill="currentColor" />
               </button>
             ) : (
-              <button className="nx-send-btn" title="Send" disabled={!input.trim()} onClick={() => void sendMessage()}>
+              <button className="nx-send-btn" title="Send" disabled={!input.trim() && !attachment} onClick={() => void sendMessage()}>
                 <ArrowUp size={17} strokeWidth={2.4} />
               </button>
             )}
@@ -522,7 +724,7 @@ export function ChatView({
     return (
       <div className="nx-hero">
         <h1 className="nx-hero-title">What should we build today?</h1>
-        <p className="nx-hero-sub">72+ superpowers wired · streaming, artifacts, research, 4-agent council, docs &amp; audio.</p>
+        <p className="nx-hero-sub">72+ superpowers wired · images, vision, file analysis, streaming, artifacts, research, council &amp; audio.</p>
         {composerEl}
         <div className="nx-suggestions">
           {SUGGESTIONS.map((s, i) => (
@@ -543,7 +745,15 @@ export function ChatView({
           {messages.map((m) =>
             m.role === "user" ? (
               <div className="nx-msg-user" key={m.id}>
-                <div className="nx-msg-user-bubble">{m.content}</div>
+                <div className="nx-msg-user-bubble" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  {m.attachedImage && (
+                    <img src={m.attachedImage} alt="Attached" style={{ maxWidth: 220, borderRadius: 10, border: "1px solid var(--border)" }} />
+                  )}
+                  {m.attachedFileName && (
+                    <span className="nx-badge" style={{ alignSelf: "flex-start" }}><FileText size={11} /> {m.attachedFileName}</span>
+                  )}
+                  <span>{m.content}</span>
+                </div>
               </div>
             ) : (
               <div className="nx-msg-ai" key={m.id}>
@@ -581,11 +791,11 @@ export function ChatView({
                   </div>
                 )}
 
-                {m.streaming && !m.content ? (
+                {m.streaming && !m.content && !m.imageUrl ? (
                   <div className="nx-row-nowrap nx-muted"><span className="nx-stream-dot" /> Thinking…</div>
-                ) : (
+                ) : m.content ? (
                   <Markdown text={m.content} serif={serifProse} onOpenArtifact={onOpenArtifact} toast={toast} />
-                )}
+                ) : null}
                 {m.streaming && m.content && <span className="nx-stream-dot" />}
 
                 {m.agents && m.agents.length > 0 && (
@@ -599,11 +809,29 @@ export function ChatView({
                 {m.diff && <DiffBlock diff={m.diff} stats={m.diffStats} />}
 
                 {m.imageUrl && (
-                  <img
-                    src={m.imageUrl}
-                    alt="Generated visual"
-                    style={{ maxWidth: 420, width: "100%", borderRadius: 14, border: "1px solid var(--border)" }}
-                  />
+                  <div className="nx-col" style={{ gap: 8, alignItems: "flex-start" }}>
+                    <img
+                      src={m.imageUrl}
+                      alt={m.userPrompt || "Generated visual"}
+                      style={{ maxWidth: 460, width: "100%", borderRadius: 14, border: "1px solid var(--border)", display: "block" }}
+                    />
+                    <div className="nx-row" style={{ gap: 6 }}>
+                      <button
+                        className="nx-btn sm"
+                        onClick={() => {
+                          const ext = (m.imageMimeType || "").includes("jpeg") ? "jpg" : "png";
+                          void downloadMediaUrl(m.imageUrl!, `nexus-image-${Date.now()}.${ext}`);
+                        }}
+                      >
+                        <Download size={13} /> Download Image
+                      </button>
+                      {onSendToStudio && (
+                        <button className="nx-btn sm" onClick={() => onSendToStudio(m.imageUrl!)}>
+                          <ImageIcon size={13} /> Edit in Studio
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 )}
 
                 {m.artifact && (
@@ -628,33 +856,39 @@ export function ChatView({
 
                 {m.sources && m.sources.length > 0 && <SourcesStrip sources={m.sources} />}
 
-                {!m.streaming && m.content && (
+                {!m.streaming && (m.content || m.imageUrl) && (
                   <>
                     <div className="nx-msg-actions">
-                      <button
-                        className="nx-icon-btn"
-                        title="Copy answer"
-                        onClick={async () => {
-                          await copyText(m.content);
-                          setCopiedId(m.id);
-                          toast("Copied response", "ok");
-                          setTimeout(() => setCopiedId(null), 1400);
-                        }}
-                      >
-                        {copiedId === m.id ? <Check size={14} /> : <Copy size={14} />}
-                      </button>
+                      {m.content && (
+                        <button
+                          className="nx-icon-btn"
+                          title="Copy answer"
+                          onClick={async () => {
+                            await copyText(m.content);
+                            setCopiedId(m.id);
+                            toast("Copied response", "ok");
+                            setTimeout(() => setCopiedId(null), 1400);
+                          }}
+                        >
+                          {copiedId === m.id ? <Check size={14} /> : <Copy size={14} />}
+                        </button>
+                      )}
                       <button className={`nx-icon-btn${m.feedback === "up" ? " active" : ""}`} title="Helpful" onClick={() => void sendFeedback(m, "up")}>
                         <ThumbsUp size={14} />
                       </button>
                       <button className={`nx-icon-btn${m.feedback === "down" ? " active" : ""}`} title="Needs improvement" onClick={() => void sendFeedback(m, "down")}>
                         <ThumbsDown size={14} />
                       </button>
-                      <button className="nx-icon-btn" title="Speak aloud (Aura-2)" onClick={() => void runQuickAction(m, "tts_speak")}>
-                        <Volume2 size={14} />
-                      </button>
-                      <button className="nx-icon-btn" title="Generate 3 tone variants" onClick={() => void runQuickAction(m, "variants")}>
-                        <Layers size={14} />
-                      </button>
+                      {m.content && (
+                        <>
+                          <button className="nx-icon-btn" title="Speak aloud (Aura-2)" onClick={() => void runQuickAction(m, "tts_speak")}>
+                            <Volume2 size={14} />
+                          </button>
+                          <button className="nx-icon-btn" title="Generate 3 tone variants" onClick={() => void runQuickAction(m, "variants")}>
+                            <Layers size={14} />
+                          </button>
+                        </>
+                      )}
                       {m.userPrompt && (
                         <button className="nx-icon-btn" title="Regenerate" onClick={() => void sendMessage(m.userPrompt)}>
                           <RefreshCw size={14} />
