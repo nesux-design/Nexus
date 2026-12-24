@@ -625,6 +625,7 @@ var OAUTH_CONFIG = {
     redirectUri: "https://nexus-a1.apikeyakhilka.workers.dev/oauth/canva/callback",
     authUrl: "https://www.canva.com/api/oauth/authorize",
     tokenUrl: "https://api.canva.com/rest/v1/oauth/token",
+    pkce: true,
     scopes: "asset:read asset:write brandtemplate:content:read brandtemplate:meta:read comment:read comment:write design:content:read design:content:write design:meta:read folder:read folder:write profile:read"
   },
   // ==========================================================================
@@ -7316,6 +7317,44 @@ async function unifiedRealPhotoSearch(query, options) {
   } catch (e2) {
     console.error("Wikimedia", e2 && e2.message);
   }
+  try {
+    const wpUrl = "https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=" + encodeURIComponent(query) + "&gsrlimit=" + limit + "&prop=pageimages|info&piprop=thumbnail|original&pithumbsize=1024&inprop=url&format=json&origin=*";
+    const wpRes = await fetch(wpUrl, {
+      headers: { "User-Agent": "NexusAI/8.2 (+https://nexus-a1.apikeyakhilka.workers.dev)", "Accept": "application/json" },
+      signal: AbortSignal.timeout(8000)
+    });
+    if (wpRes.ok) {
+      const wpData = await wpRes.json();
+      const pages = (wpData.query && wpData.query.pages) || {};
+      const photos = [];
+      for (const key of Object.keys(pages)) {
+        const page = pages[key];
+        const thumb = page.thumbnail?.source;
+        const orig = page.original?.source || thumb;
+        if (!thumb) continue;
+        photos.push({
+          id: "wp_" + String(page.pageid || key),
+          thumbnail: thumb,
+          medium: thumb,
+          full: orig,
+          hd: orig,
+          description: page.title || query,
+          tags: query,
+          likes: 0,
+          user: "Wikipedia / Wikimedia",
+          pageUrl: page.fullurl || orig,
+          width: page.original?.width || page.thumbnail?.width || 0,
+          height: page.original?.height || page.thumbnail?.height || 0,
+          source: "Wikipedia"
+        });
+      }
+      if (photos.length > 0) {
+        return { success: true, total: photos.length, photos, query, source: "Wikipedia" };
+      }
+    }
+  } catch (e3) {
+    console.error("WikipediaPhoto", e3 && e3.message);
+  }
   return { success: false, error: "No photos found from any source", photos: [], query };
 }
 __name(unifiedRealPhotoSearch, "unifiedRealPhotoSearch");
@@ -9665,6 +9704,9 @@ case "integration_status": {
           status: 400,
           headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
         });
+      }
+      if (!oauthConfig.clientId || /^ADD_YOUR_/i.test(String(oauthConfig.clientId)) || (oauthConfig.clientSecret && /^ADD_YOUR_/i.test(String(oauthConfig.clientSecret)))) {
+        return apiError("PROVIDER_NOT_CONFIGURED", `${app} OAuth credentials are not configured yet on Worker secrets.`, 409, { app, redirectUri: oauthConfig.redirectUri });
       }
       const oauthState = generatenewId();
       await env2.KV.put("oauth_state:" + oauthState, JSON.stringify({ provider: app, userId: auth.userId }), { expirationTtl: 300 });

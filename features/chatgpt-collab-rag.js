@@ -78,6 +78,31 @@ async function getSharedProjectAndRole(env, projectId, userId) {
   return { exists: true, role, project: role ? sp : null };
 }
 
+async function promotePersonalProjectIfOwned(env, projectId, userId) {
+  let access = await getSharedProjectAndRole(env, projectId, userId);
+  if (access) return access;
+  const personal = await env.KV.get(`project:${userId}:${projectId}`, { type: "json" }).catch(() => null);
+  if (!personal) return null;
+  const now = nowIso();
+  if (await ensureCollabTables(env.DB)) {
+    await env.DB.prepare(
+      "INSERT OR REPLACE INTO nexus_shared_projects (id, owner_id, name, description, instructions, default_style, docs_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    ).bind(projectId, userId, personal.name, personal.description || "", personal.instructions || "", personal.defaultStyle || "normal", JSON.stringify(personal.docs || []), personal.createdAt || now, now).run();
+    await env.DB.prepare(
+      "INSERT OR REPLACE INTO nexus_project_members (project_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)"
+    ).bind(projectId, userId, "owner", now).run();
+  } else {
+    await env.KV.put(`shared_proj:${projectId}`, JSON.stringify({
+      id: projectId, ownerId: userId, name: personal.name, description: personal.description || "",
+      instructions: personal.instructions || "", defaultStyle: personal.defaultStyle || "normal",
+      docs: personal.docs || [], members: [{ userId, role: "owner", joinedAt: now }],
+      createdAt: personal.createdAt || now, updatedAt: now
+    }));
+  }
+  await upsertIndex(env.KV, `shared_projects:user:${userId}`, { id: projectId, name: personal.name, role: "owner", updatedAt: now }, "id", 50);
+  return { exists: true, role: "owner", project: personal };
+}
+
 export async function handleProjectInviteCreate(env, auth, body) {
   if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
   const projectId = String(body.projectId || body.id || "").trim();
@@ -88,29 +113,8 @@ export async function handleProjectInviteCreate(env, auth, body) {
   const now = nowIso();
   const expiresAt = Date.now() + ttlHours * 3600000;
 
-  // Ensure shared project exists — promote personal project if owner calls share!
-  let access = await getSharedProjectAndRole(env, projectId, auth.userId);
-  if (!access) {
-    const personal = await env.KV.get(`project:${auth.userId}:${projectId}`, { type: "json" }).catch(() => null);
-    if (!personal) return errRes("PROJECT_NOT_FOUND", "Project not found", 404);
-    if (await ensureCollabTables(env.DB)) {
-      await env.DB.prepare(
-        "INSERT OR REPLACE INTO nexus_shared_projects (id, owner_id, name, description, instructions, default_style, docs_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
-      ).bind(projectId, auth.userId, personal.name, personal.description || "", personal.instructions || "", personal.defaultStyle || "normal", JSON.stringify(personal.docs || []), personal.createdAt || now, now).run();
-      await env.DB.prepare(
-        "INSERT OR REPLACE INTO nexus_project_members (project_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)"
-      ).bind(projectId, auth.userId, "owner", now).run();
-    } else {
-      await env.KV.put(`shared_proj:${projectId}`, JSON.stringify({
-        id: projectId, ownerId: auth.userId, name: personal.name, description: personal.description || "",
-        instructions: personal.instructions || "", defaultStyle: personal.defaultStyle || "normal",
-        docs: personal.docs || [], members: [{ userId: auth.userId, role: "owner", joinedAt: now }],
-        createdAt: personal.createdAt || now, updatedAt: now
-      }));
-    }
-    await upsertIndex(env.KV, `shared_projects:user:${auth.userId}`, { id: projectId, name: personal.name, role: "owner", updatedAt: now }, "id", 50);
-    access = { exists: true, role: "owner" };
-  }
+  const access = await promotePersonalProjectIfOwned(env, projectId, auth.userId);
+  if (!access) return errRes("PROJECT_NOT_FOUND", "Project not found", 404);
   if (!["owner", "editor"].includes(access.role)) {
     return errRes("FORBIDDEN", "Only project owner or editor can create invites", 403);
   }
@@ -232,7 +236,7 @@ export async function handleGroupThreadCreate(env, auth, body) {
   if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
   const projectId = String(body.projectId || "").trim();
   const title = sanitizeText(body.title || "Group Chat", 120);
-  const access = await getSharedProjectAndRole(env, projectId, auth.userId);
+  const access = await promotePersonalProjectIfOwned(env, projectId, auth.userId);
   if (!access || !["owner", "editor"].includes(access.role)) return errRes("FORBIDDEN", "Editor or owner access required", 403);
   const id = uid("grp");
   const now = nowIso();
