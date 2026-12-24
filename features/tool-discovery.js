@@ -627,7 +627,7 @@ export function getCapabilitySchema(action) {
 export function isCapabilityDiscoveryQuestion(message) {
   const s = String(message || "").trim();
   if (!s || s.length > 220) return false;
-  return /\b(what (can|features|tools|superpowers) (can )?you (do|have)|list your features|show (me )?(all )?(your )?features|kya kya kar sak|apne features bata|tumhare paas kya|kaun ?sa feature|what are your capabilities)\b/i.test(s);
+  return /(?:what\s+(?:can\s+you\s+do|(?:features|tools|superpowers|capabilities)\s+(?:do\s+)?you\s+have)|list\s+your\s+features|show\s+(?:me\s+)?(?:all\s+)?(?:your\s+)?features|kya\s+kya\s+kar\s+sak\w*|apne\s+features\s+bata\w*|tumhare\s+paas\s+kya|kaun\s*sa\s+feature\w*|what\s+are\s+your\s+capabilities)/i.test(s);
 }
 
 export async function handleCapabilitiesSearch(env, auth, body, deps = {}) {
