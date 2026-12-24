@@ -1,0 +1,177 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+ * NEXUS AI Studio — Unified Design Tokens (ChatGPT × Claude × Grok 2026)
+ * Obsidian calm dark (Grok) + warm parchment light (Claude) + crisp layout (ChatGPT)
+ * ═══════════════════════════════════════════════════════════════════════════ */
+
+:root,
+html[data-theme="dark"] {
+  --bg-app: #0c0c0e;
+  --bg-sidebar: #121215;
+  --bg-surface: #17171b;
+  --bg-elevated: #1d1d22;
+  --bg-hover: #24242b;
+  --bg-active: #2a2a33;
+  --bg-composer: #18181c;
+  --bg-code: #0f0f13;
+  --bg-user-bubble: #232329;
+
+  --border: rgba(255, 255, 255, 0.08);
+  --border-subtle: rgba(255, 255, 255, 0.05);
+  --border-strong: rgba(255, 255, 255, 0.15);
+
+  --text-primary: #f4f4f5;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+  --text-inverse: #0c0c0e;
+
+  --accent: #d97757;
+  --accent-hover: #e38667;
+  --accent-soft: rgba(217, 119, 87, 0.13);
+  --accent-border: rgba(217, 119, 87, 0.34);
+
+  --primary-btn-bg: #f4f4f5;
+  --primary-btn-fg: #0c0c0e;
+  --primary-btn-hover: #e4e4e7;
+
+  --ok: #34d399;
+  --ok-soft: rgba(52, 211, 153, 0.12);
+  --warn: #f59e0b;
+  --warn-soft: rgba(245, 158, 11, 0.13);
+  --err: #f87171;
+  --err-soft: rgba(248, 113, 113, 0.12);
+
+  --shadow-composer: 0 8px 30px rgba(0, 0, 0, 0.42), 0 1px 0 rgba(255, 255, 255, 0.04) inset;
+  --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.58);
+  --backdrop: rgba(0, 0, 0, 0.62);
+}
+
+html[data-theme="light"] {
+  --bg-app: #faf9f6;
+  --bg-sidebar: #f2f0ea;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f6f4ef;
+  --bg-hover: #ebe8e0;
+  --bg-active: #e3dfd6;
+  --bg-composer: #ffffff;
+  --bg-code: #f3f1ec;
+  --bg-user-bubble: #eceae3;
+
+  --border: rgba(24, 24, 27, 0.09);
+  --border-subtle: rgba(24, 24, 27, 0.05);
+  --border-strong: rgba(24, 24, 27, 0.17);
+
+  --text-primary: #18181b;
+  --text-secondary: #52525b;
+  --text-muted: #787882;
+  --text-inverse: #faf9f6;
+
+  --accent: #c96442;
+  --accent-hover: #b85736;
+  --accent-soft: rgba(201, 100, 66, 0.10);
+  --accent-border: rgba(201, 100, 66, 0.30);
+
+  --primary-btn-bg: #18181b;
+  --primary-btn-fg: #faf9f6;
+  --primary-btn-hover: #2d2d32;
+
+  --ok: #059669;
+  --ok-soft: rgba(5, 150, 105, 0.10);
+  --warn: #b45309;
+  --warn-soft: rgba(180, 83, 9, 0.10);
+  --err: #dc2626;
+  --err-soft: rgba(220, 38, 38, 0.10);
+
+  --shadow-composer: 0 6px 24px rgba(24, 24, 27, 0.07), 0 1px 2px rgba(24, 24, 27, 0.04);
+  --shadow-pop: 0 16px 48px rgba(24, 24, 27, 0.14);
+  --backdrop: rgba(24, 24, 27, 0.34);
+}
+
+:root {
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-serif: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Georgia, Cambria, serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+
+  --sidebar-w: 262px;
+  --topbar-h: 52px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 24px;
+  --radius-full: 999px;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background: var(--bg-app);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 14.5px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overflow: hidden;
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+a:hover {
+  text-decoration: underline;
+}
+
+button,
+input,
+textarea,
+select {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+/* Subtle custom scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 99px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+@keyframes fadeInUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes pulseDot {
+  0%, 100% { opacity: 0.3; }
+  50% { opacity: 1; }
+}

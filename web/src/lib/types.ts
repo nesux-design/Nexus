@@ -1,0 +1,189 @@
+export type NavSection =
+  | "chat"
+  | "discover"
+  | "library"
+  | "automate"
+  | "studio"
+  | "lab"
+  | "connect"
+  | "settings";
+
+export type ChatMode = "chat" | "big_brain" | "deeper_search" | "deep_research" | "council";
+export type ResponseStyle = "normal" | "concise" | "explanatory" | "formal" | "developer" | "study";
+export type EffortLevel = "low" | "medium" | "high" | "xhigh";
+
+export interface SourceItem {
+  title?: string;
+  url?: string;
+  snippet?: string;
+}
+
+export interface ThinkingStep {
+  title?: string;
+  detail?: string;
+  status?: string;
+}
+
+export interface CouncilAgent {
+  role?: string;
+  label?: string;
+  model?: string;
+  perspective?: string;
+}
+
+export interface ActionCardItem {
+  id?: string;
+  name?: string;
+  category?: string;
+  price?: string;
+  address?: string;
+  foundOn?: string;
+  rating?: number;
+  mapsUrl?: string;
+  osmUrl?: string;
+  url?: string;
+  stores?: { store: string; url: string }[];
+  highlights?: string[];
+  pros?: string[];
+  cons?: string[];
+}
+
+export interface ActionCardData {
+  id?: string;
+  type?: string;
+  title?: string;
+  location?: string;
+  budgetTip?: string;
+  verifiedOverview?: string;
+  guideUrl?: string;
+  items?: ActionCardItem[];
+}
+
+export interface ClarifyQuestion {
+  id?: string;
+  question: string;
+  options: string[];
+}
+
+export interface FlashcardItem {
+  front: string;
+  back: string;
+  hint?: string;
+}
+
+export interface QuizQuestion {
+  question: string;
+  options: string[];
+  answer?: number;
+  correctIndex?: number;
+  explanation?: string;
+}
+
+export interface NextActionItem {
+  label: string;
+  action: string;
+  format?: string;
+}
+
+export interface VariantItem {
+  style: string;
+  label: string;
+  model: string;
+  text: string;
+}
+
+export interface ArtifactPayload {
+  id?: string;
+  title: string;
+  kind: "html" | "code" | "svg" | "markdown" | "diff";
+  language?: string;
+  content: string;
+  url?: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  createdAt: string;
+  streaming?: boolean;
+  model?: string;
+  intent?: string;
+  latencyMs?: number;
+  searchPerformed?: boolean;
+  sources?: SourceItem[];
+  relatedQuestions?: string[];
+  nextActions?: NextActionItem[];
+  thinkingSteps?: ThinkingStep[];
+  agents?: CouncilAgent[];
+  disagreements?: string[];
+  keyTakeaways?: string[];
+  confidence?: number;
+  card?: ActionCardData;
+  clarify?: ClarifyQuestion[];
+  flashcards?: FlashcardItem[];
+  quiz?: QuizQuestion[];
+  artifact?: ArtifactPayload;
+  downloadUrl?: string;
+  fileName?: string;
+  sizeBytes?: number;
+  mediaUrl?: string;
+  authorizeUrl?: string;
+  imageUrl?: string;
+  invokedTitle?: string;
+  diff?: string;
+  diffStats?: { additions: number; deletions: number };
+  variants?: VariantItem[];
+  activeVariant?: number;
+  feedback?: "up" | "down";
+  userPrompt?: string;
+  verificationTrace?: any;
+}
+
+export interface ConversationSummary {
+  id: string;
+  title: string;
+  updatedAt?: string;
+  messageCount?: number;
+  messages?: any[];
+}
+
+export interface QuotaSummary {
+  plan?: string;
+  isPremium?: boolean;
+  role?: string;
+  rolling5h?: { used: number; limit: number; remaining: number; resetsInSeconds?: number };
+  weekly?: { used: number; limit: number; remaining: number };
+  credits?: { used: number; monthlyAllowance: number; bonusCredits: number; totalAvailable: number; remaining: number };
+  plans?: Array<{
+    id: string;
+    name: string;
+    priceMonthlyInr: number;
+    priceYearlyInr: number;
+    rolling5hMessages: number;
+    weeklyMessages: number;
+    monthlyCredits: number;
+    savingsPercent?: number;
+    marketBenchmark?: string;
+  }>;
+}
+
+export interface CapabilityItem {
+  id: string;
+  category: string;
+  title: string;
+  description: string;
+  creditCost?: number;
+  risk?: string;
+  autoExecutable?: boolean;
+  params?: Record<string, string>;
+  example?: Record<string, any>;
+}
+
+export interface ClientCredentials {
+  userId: string;
+  apiKey: string;
+  adminToken: string;
+}
+
+export type ToastFn = (msg: string, kind?: "info" | "ok" | "err") => void;

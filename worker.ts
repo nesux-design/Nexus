@@ -12854,11 +12854,11 @@ var worker_default = {
     }
     if (path === "/telegram/events" && request.method === "POST")
       return await handleTelegramWebhook(request, env2, buildFrontierV2Deps(env2));
-    if (path === "/app" && request.method === "GET") {
+    if ((path === "/app" || path === "/app/" || path.startsWith("/app/")) && request.method === "GET") {
       return new Response(renderWebConsoleHtml(), {
         headers: {
           "Content-Type": "text/html; charset=utf-8",
-          "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:",
+          "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; frame-src 'self' data: blob:",
           "X-Content-Type-Options": "nosniff",
           "Referrer-Policy": "no-referrer"
         }

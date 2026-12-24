@@ -212,15 +212,12 @@ test("capability registry >= 72, strong hints fire accurately, and /app Studio J
   assert.equal(actions.length, 4);
 
   const manifest = buildFeaturesManifest("https://example.com");
-  assert.equal(manifest.version, "v3.0-apex");
+  assert.equal(manifest.version, "v3.1-studio");
   assert.ok(manifest.actions.apexTools.includes("smart_calc"));
 
   const html = renderWebConsoleHtml();
   assert.match(html, /NEXUS AI Studio/);
-  assert.match(html, /Apex Tools/);
-  assert.match(html, /id="p-tools"/);
-  assert.match(html, /id="chatActions"/);
-  const m = html.match(/<script>([\s\S]*?)<\/script>/);
-  assert.ok(m, "inline script must exist");
-  assert.doesNotThrow(() => new Function(m[1]), "Studio inline script must be syntactically valid JS");
+  assert.match(html, /id="root"/);
+  assert.ok(html.length > 50000, `expected compiled React bundle, got ${html.length} bytes`);
+  assert.doesNotMatch(html, /cdn\.jsdelivr|unpkg\.com|fonts\.googleapis\.com/, "Studio bundle must stay zero-CDN");
 });

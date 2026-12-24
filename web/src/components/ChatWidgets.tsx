@@ -1,0 +1,338 @@
+import { useState } from "react";
+import {
+  ChevronDown, ChevronRight, Download, ExternalLink, Globe,
+  MapPin, RotateCw, Scale, Sparkles, CheckCircle2, XCircle
+} from "lucide-react";
+import type {
+  ActionCardData, ClarifyQuestion, CouncilAgent, FlashcardItem,
+  QuizQuestion, SourceItem, ThinkingStep
+} from "../lib/types";
+import { formatBytes } from "../lib/api";
+
+export function ThinkingTimeline({ steps }: { steps: ThinkingStep[] }) {
+  const [open, setOpen] = useState(false);
+  if (!steps.length) return null;
+  return (
+    <div className="nx-thinking-box">
+      <button className="nx-thinking-toggle" onClick={() => setOpen((o) => !o)}>
+        {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+        <span>{open ? "Hide thinking steps" : `Thought for ${steps.length} step${steps.length === 1 ? "" : "s"}`}</span>
+      </button>
+      {open && (
+        <div className="nx-thinking-steps">
+          {steps.map((s, i) => (
+            <div className="nx-step-row" key={i}>
+              <span className="nx-step-dot" />
+              <div>
+                <div style={{ fontWeight: 550 }}>{s.title || `Step ${i + 1}`}</div>
+                {s.detail && <div className="nx-muted">{s.detail}</div>}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function SourcesStrip({ sources }: { sources: SourceItem[] }) {
+  const [open, setOpen] = useState(false);
+  if (!sources.length) return null;
+  return (
+    <div className="nx-col" style={{ gap: 6 }}>
+      <div className="nx-row" style={{ gap: 6 }}>
+        <button className="nx-chip" onClick={() => setOpen((o) => !o)}>
+          <Globe size={12} /> {sources.length} Source{sources.length === 1 ? "" : "s"}
+          {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+        </button>
+        {!open &&
+          sources.slice(0, 4).map((s, i) => (
+            <a
+              key={i}
+              className="nx-chip"
+              href={s.url || "#"}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{ textDecoration: "none" }}
+            >
+              <span style={{ color: "var(--accent)", fontWeight: 700 }}>{i + 1}</span>
+              <span>{(s.title || s.url || "Link").slice(0, 26)}</span>
+            </a>
+          ))}
+      </div>
+      {open && (
+        <div className="nx-grid-2" style={{ gap: 8 }}>
+          {sources.map((s, i) => (
+            <a
+              key={i}
+              href={s.url || "#"}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="nx-item-card"
+              style={{ textDecoration: "none", color: "inherit" }}
+            >
+              <div className="nx-row-nowrap" style={{ justifyContent: "space-between" }}>
+                <strong style={{ fontSize: 12.8 }}>{i + 1}. {s.title || "Source"}</strong>
+                <ExternalLink size={12} color="var(--text-muted)" />
+              </div>
+              {s.snippet && <div className="nx-muted" style={{ fontSize: 12 }}>{s.snippet.slice(0, 140)}</div>}
+              {s.url && <div style={{ fontSize: 11, color: "var(--text-muted)", wordBreak: "break-all" }}>{s.url}</div>}
+            </a>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function CouncilGrid({
+  agents,
+  disagreements,
+  confidence
+}: {
+  agents: CouncilAgent[];
+  disagreements?: string[];
+  confidence?: number;
+}) {
+  if (!agents.length) return null;
+  return (
+    <div className="nx-col" style={{ gap: 8 }}>
+      <div className="nx-row" style={{ gap: 8 }}>
+        <span className="nx-badge accent"><Scale size={11} /> 4-Agent Council</span>
+        {typeof confidence === "number" && (
+          <span className="nx-badge ok">{Math.round(confidence * 100)}% confidence</span>
+        )}
+      </div>
+      <div className="nx-grid-3">
+        {agents.map((a, i) => (
+          <div className="nx-item-card" key={i}>
+            <div style={{ fontWeight: 600, fontSize: 13 }}>{a.label || a.role || `Agent ${i + 1}`}</div>
+            <div className="nx-muted" style={{ fontSize: 11 }}>{a.model || "auto"}</div>
+            <div style={{ fontSize: 12.8, lineHeight: 1.5, color: "var(--text-secondary)" }}>
+              {a.perspective}
+            </div>
+          </div>
+        ))}
+      </div>
+      {disagreements && disagreements.length > 0 && (
+        <div className="nx-muted" style={{ fontSize: 12 }}>
+          <strong>Key differences:</strong> {disagreements.join(" · ")}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function ActionCardWidget({ card }: { card: ActionCardData }) {
+  if (!card?.items?.length) return null;
+  return (
+    <div className="nx-col" style={{ gap: 8 }}>
+      <div className="nx-row">
+        <span className="nx-badge accent">{card.type?.toUpperCase() || "CARD"}</span>
+        <strong style={{ fontSize: 13.5 }}>{card.title}</strong>
+      </div>
+      <div className="nx-grid-2" style={{ gap: 10 }}>
+        {card.items.slice(0, 6).map((it, i) => (
+          <div className="nx-item-card" key={it.id || i}>
+            <div style={{ fontWeight: 600, fontSize: 13.5 }}>{it.name}</div>
+            <div className="nx-muted">
+              {[it.category, it.price, it.rating ? `★ ${it.rating}` : "", it.foundOn].filter(Boolean).join(" · ")}
+            </div>
+            {it.address && (
+              <div className="nx-row-nowrap nx-muted" style={{ fontSize: 12, gap: 4 }}>
+                <MapPin size={12} /> <span>{it.address}</span>
+              </div>
+            )}
+            {it.highlights?.length ? (
+              <div className="nx-muted" style={{ fontSize: 12 }}>{it.highlights.slice(0, 2).join(" • ")}</div>
+            ) : null}
+            <div className="nx-row" style={{ gap: 6, marginTop: 2 }}>
+              {it.mapsUrl && (
+                <a className="nx-chip" href={it.mapsUrl} target="_blank" rel="noopener noreferrer">Maps</a>
+              )}
+              {it.osmUrl && (
+                <a className="nx-chip" href={it.osmUrl} target="_blank" rel="noopener noreferrer">OSM</a>
+              )}
+              {it.stores?.map((s, si) => (
+                <a key={si} className="nx-chip" href={s.url} target="_blank" rel="noopener noreferrer">{s.store}</a>
+              ))}
+              {!it.mapsUrl && !it.stores?.length && it.url && (
+                <a className="nx-chip" href={it.url} target="_blank" rel="noopener noreferrer">Open</a>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+      {card.budgetTip && <div className="nx-muted" style={{ fontSize: 12 }}>Tip: {card.budgetTip}</div>}
+    </div>
+  );
+}
+
+export function ClarifyWidget({
+  questions,
+  onSubmit
+}: {
+  questions: ClarifyQuestion[];
+  onSubmit: (summary: string) => void;
+}) {
+  const [picks, setPicks] = useState<Record<number, string>>({});
+  if (!questions.length) return null;
+  return (
+    <div className="nx-panel" style={{ gap: 12 }}>
+      <div className="nx-row-nowrap" style={{ gap: 6 }}>
+        <Sparkles size={14} color="var(--accent)" />
+        <strong style={{ fontSize: 13.5 }}>Quick clarifications</strong>
+      </div>
+      {questions.map((q, qi) => (
+        <div key={qi} className="nx-col" style={{ gap: 6 }}>
+          <div style={{ fontSize: 13.2, fontWeight: 500 }}>{qi + 1}. {q.question}</div>
+          <div className="nx-row">
+            {q.options.map((opt, oi) => (
+              <button
+                key={oi}
+                className={`nx-chip${picks[qi] === opt ? " active" : ""}`}
+                onClick={() => setPicks((p) => ({ ...p, [qi]: opt }))}
+              >
+                {opt}
+              </button>
+            ))}
+          </div>
+        </div>
+      ))}
+      <button
+        className="nx-btn primary sm"
+        style={{ alignSelf: "flex-start" }}
+        onClick={() => {
+          const text = questions.map((q, i) => `${q.question}: ${picks[i] || "You decide"}`).join("\n");
+          onSubmit(text);
+        }}
+      >
+        Continue with answers
+      </button>
+    </div>
+  );
+}
+
+export function FlashcardsWidget({ cards }: { cards: FlashcardItem[] }) {
+  const [idx, setIdx] = useState(0);
+  const [flipped, setFlipped] = useState(false);
+  if (!cards.length) return null;
+  const c = cards[idx % cards.length];
+  return (
+    <div className="nx-col" style={{ gap: 8 }}>
+      <div className="nx-flashcard" onClick={() => setFlipped((f) => !f)}>
+        <span className="nx-badge">{flipped ? "Answer" : "Question"} · {idx + 1} / {cards.length}</span>
+        <div style={{ fontSize: 15, fontWeight: flipped ? 450 : 600, maxWidth: 520 }}>
+          {flipped ? c.back : c.front}
+        </div>
+        <span className="nx-muted" style={{ fontSize: 11.5 }}>Click card to flip</span>
+      </div>
+      <div className="nx-row" style={{ justifyContent: "space-between" }}>
+        <button className="nx-btn sm" onClick={() => { setIdx((idx - 1 + cards.length) % cards.length); setFlipped(false); }}>Prev</button>
+        <button className="nx-btn sm" onClick={() => setFlipped((f) => !f)}><RotateCw size={13} /> Flip</button>
+        <button className="nx-btn sm" onClick={() => { setIdx((idx + 1) % cards.length); setFlipped(false); }}>Next</button>
+      </div>
+    </div>
+  );
+}
+
+export function QuizWidget({ questions }: { questions: QuizQuestion[] }) {
+  const [chosen, setChosen] = useState<Record<number, number>>({});
+  if (!questions.length) return null;
+  const answered = Object.keys(chosen).length;
+  const score = questions.reduce((acc, q, i) => {
+    const correct = q.answer ?? q.correctIndex ?? 0;
+    return acc + (chosen[i] === correct ? 1 : 0);
+  }, 0);
+  return (
+    <div className="nx-panel" style={{ gap: 14 }}>
+      <div className="nx-row" style={{ justifyContent: "space-between" }}>
+        <strong style={{ fontSize: 13.5 }}>Interactive Quiz</strong>
+        <span className="nx-badge ok">Score: {score} / {answered || questions.length}</span>
+      </div>
+      {questions.map((q, qi) => {
+        const correct = q.answer ?? q.correctIndex ?? 0;
+        const pick = chosen[qi];
+        return (
+          <div key={qi} className="nx-col" style={{ gap: 6 }}>
+            <div style={{ fontSize: 13.5, fontWeight: 550 }}>{qi + 1}. {q.question}</div>
+            <div className="nx-col" style={{ gap: 5 }}>
+              {q.options.map((opt, oi) => {
+                const isPick = pick === oi;
+                const isRight = pick !== undefined && oi === correct;
+                const isWrong = isPick && oi !== correct;
+                return (
+                  <button
+                    key={oi}
+                    className="nx-btn sm"
+                    style={{
+                      justifyContent: "flex-start",
+                      textAlign: "left",
+                      borderColor: isRight ? "var(--ok)" : isWrong ? "var(--err)" : undefined,
+                      background: isRight ? "var(--ok-soft)" : isWrong ? "var(--err-soft)" : undefined
+                    }}
+                    onClick={() => pick === undefined && setChosen((c) => ({ ...c, [qi]: oi }))}
+                  >
+                    {isRight && <CheckCircle2 size={14} color="var(--ok)" />}
+                    {isWrong && <XCircle size={14} color="var(--err)" />}
+                    <span>{opt}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {pick !== undefined && q.explanation && (
+              <div className="nx-muted" style={{ fontSize: 12 }}>{q.explanation}</div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export function DiffBlock({ diff, stats }: { diff: string; stats?: { additions: number; deletions: number } }) {
+  return (
+    <div className="nx-code-block">
+      <div className="nx-code-head">
+        <span>Unified Diff</span>
+        {stats && (
+          <span className="nx-row-nowrap" style={{ gap: 8 }}>
+            <span style={{ color: "var(--ok)" }}>+{stats.additions}</span>
+            <span style={{ color: "var(--err)" }}>-{stats.deletions}</span>
+          </span>
+        )}
+      </div>
+      <div style={{ padding: "8px 0", overflowX: "auto" }}>
+        {diff.split("\n").map((line, i) => {
+          const cls = line.startsWith("+") && !line.startsWith("+++")
+            ? "nx-diff-line nx-diff-add"
+            : line.startsWith("-") && !line.startsWith("---")
+              ? "nx-diff-line nx-diff-del"
+              : "nx-diff-line";
+          return <div key={i} className={cls}>{line || " "}</div>;
+        })}
+      </div>
+    </div>
+  );
+}
+
+export function FileDownloadCard({ url, fileName, sizeBytes }: { url: string; fileName?: string; sizeBytes?: number }) {
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="nx-item-card"
+      style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", textDecoration: "none", color: "inherit" }}
+    >
+      <div className="nx-row-nowrap" style={{ gap: 10 }}>
+        <Download size={16} color="var(--accent)" />
+        <div>
+          <div style={{ fontWeight: 600, fontSize: 13.5 }}>{fileName || "Download File"}</div>
+          <div className="nx-muted" style={{ fontSize: 11.5 }}>{formatBytes(sizeBytes) || "Ready to download"}</div>
+        </div>
+      </div>
+      <span className="nx-btn sm primary">Open</span>
+    </a>
+  );
+}

@@ -1,0 +1,308 @@
+import type { ClientCredentials, ChatMode, ResponseStyle, EffortLevel } from "./types";
+
+const LS_UID = "nx_uid";
+const LS_KEY = "nx_key";
+const LS_ADM = "nx_adm";
+const LS_THEME = "nx_theme";
+const LS_SERIF = "nx_serif";
+const LS_CHATS = "nx_local_chats_v3";
+
+export function loadCredentials(): ClientCredentials {
+  try {
+    return {
+      userId: localStorage.getItem(LS_UID) || "web-studio-user",
+      apiKey: localStorage.getItem(LS_KEY) || "nexus-web",
+      adminToken: localStorage.getItem(LS_ADM) || ""
+    };
+  } catch {
+    return { userId: "web-studio-user", apiKey: "nexus-web", adminToken: "" };
+  }
+}
+
+export function saveCredentials(c: ClientCredentials) {
+  try {
+    localStorage.setItem(LS_UID, c.userId.trim() || "web-studio-user");
+    localStorage.setItem(LS_KEY, c.apiKey.trim() || "nexus-web");
+    if (c.adminToken.trim()) localStorage.setItem(LS_ADM, c.adminToken.trim());
+    else localStorage.removeItem(LS_ADM);
+  } catch {}
+}
+
+export function loadTheme(): "dark" | "light" {
+  try {
+    const t = localStorage.getItem(LS_THEME);
+    return t === "light" ? "light" : "dark";
+  } catch {
+    return "dark";
+  }
+}
+
+export function saveTheme(t: "dark" | "light") {
+  try {
+    localStorage.setItem(LS_THEME, t);
+    document.documentElement.setAttribute("data-theme", t);
+  } catch {}
+}
+
+export function loadSerifPref(): boolean {
+  try {
+    return localStorage.getItem(LS_SERIF) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function saveSerifPref(v: boolean) {
+  try {
+    localStorage.setItem(LS_SERIF, v ? "1" : "0");
+  } catch {}
+}
+
+export function loadLocalChats<T>(): T[] {
+  try {
+    const raw = localStorage.getItem(LS_CHATS);
+    return raw ? (JSON.parse(raw) as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalChats(list: unknown[]) {
+  try {
+    localStorage.setItem(LS_CHATS, JSON.stringify(list.slice(0, 40)));
+  } catch {}
+}
+
+export function buildHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  const c = loadCredentials();
+  const h: Record<string, string> = {
+    "Content-Type": "application/json",
+    "X-API-Key": c.apiKey,
+    "X-User-ID": c.userId,
+    ...extra
+  };
+  if (c.adminToken) h["X-Admin-Token"] = c.adminToken;
+  return h;
+}
+
+export async function api<T = any>(payload: Record<string, any>, signal?: AbortSignal): Promise<T> {
+  const res = await fetch("/api", {
+    method: "POST",
+    headers: buildHeaders(),
+    body: JSON.stringify(payload),
+    signal
+  });
+  const text = await res.text();
+  let data: any = null;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    data = { success: false, error: text.slice(0, 300) || `HTTP ${res.status}` };
+  }
+  if (!res.ok && data && typeof data === "object" && data.error === undefined) {
+    data.error = `HTTP ${res.status}`;
+  }
+  return data as T;
+}
+
+export async function getJson<T = any>(path: string): Promise<T> {
+  const res = await fetch(path, { headers: buildHeaders() });
+  return (await res.json()) as T;
+}
+
+export interface StreamCallbacks {
+  onDelta: (fullText: string) => void;
+  onThinking?: (stepText: string) => void;
+  onCard?: (cardType: string, payload: any) => void;
+  onFinal?: (payload: any) => void;
+}
+
+export async function streamChatSSE(
+  opts: {
+    message: string;
+    conversationId?: string | null;
+    mode: ChatMode;
+    style: ResponseStyle;
+    effort: EffortLevel;
+    temporary: boolean;
+    rag: boolean;
+    projectId?: string | null;
+  },
+  cb: StreamCallbacks,
+  signal?: AbortSignal
+): Promise<any> {
+  if (opts.mode !== "chat") {
+    const payload =
+      opts.mode === "council"
+        ? { action: "council", question: opts.message, message: opts.message }
+        : opts.mode === "deeper_search"
+          ? { action: "deeper_search", query: opts.message, message: opts.message }
+          : opts.mode === "deep_research"
+            ? { action: "deep_research", message: opts.message }
+            : { action: "big_brain", message: opts.message, effort: "xhigh" };
+    const data = await api(payload, signal);
+    const full = data?.consensus || data?.response || data?.error || "";
+    if (full) cb.onDelta(full);
+    cb.onFinal?.(data);
+    return data;
+  }
+
+  const body: Record<string, any> = {
+    action: "chat",
+    message: opts.message,
+    stream: true,
+    style: opts.style,
+    effort: opts.effort
+  };
+  if (!opts.temporary && opts.conversationId) body.conversationId = opts.conversationId;
+  if (opts.temporary) body.temporary = true;
+  if (opts.rag) body.rag = true;
+  if (opts.projectId) body.projectId = opts.projectId;
+
+  const res = await fetch("/api", {
+    method: "POST",
+    headers: buildHeaders({
+      Accept: "text/event-stream, application/json",
+      "X-Stream-Mode": "sse"
+    }),
+    body: JSON.stringify(body),
+    signal
+  });
+
+  if (!res.ok) {
+    const txt = await res.text().catch(() => "");
+    let obj: any = { error: txt || `HTTP ${res.status}` };
+    try { obj = JSON.parse(txt); } catch {}
+    throw new Error(obj.error || obj.message || `HTTP ${res.status}`);
+  }
+
+  const ct = res.headers.get("Content-Type") || "";
+  if (!ct.includes("event-stream") || !res.body) {
+    const data = await res.json();
+    const full = data?.response || data?.consensus || data?.error || "";
+    if (full) cb.onDelta(full);
+    cb.onFinal?.(data);
+    return data;
+  }
+
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  let acc = "";
+  let finalPayload: any = null;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    const lines = buf.split("\n");
+    buf = lines.pop() || "";
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith(":")) continue;
+      const raw = line.startsWith("data:") ? line.slice(5).trim() : line;
+      if (!raw || raw === "[DONE]") continue;
+      try {
+        const evt = JSON.parse(raw);
+        if (evt.type === "thinking" && evt.content) {
+          cb.onThinking?.(String(evt.content));
+        } else if (evt.type === "card" || evt.type === "auto_route") {
+          cb.onCard?.(evt.cardType || evt.route || evt.type, evt);
+        } else if (typeof evt.delta === "string" && evt.delta.length) {
+          acc += evt.delta;
+          cb.onDelta(acc);
+        } else if (typeof evt.token === "string" && evt.token.length) {
+          acc += evt.token;
+          cb.onDelta(acc);
+        } else if (evt.type === "chunk" && typeof evt.content === "string") {
+          acc += evt.content;
+          cb.onDelta(acc);
+        } else if (evt.type === "done" || evt.type === "complete" || evt.type === "final" || evt.done === true) {
+          finalPayload = evt;
+          if (!acc && typeof evt.response === "string") {
+            acc = evt.response;
+            cb.onDelta(acc);
+          }
+        } else if (typeof evt.response === "string" && !evt.delta) {
+          finalPayload = evt;
+          if (!acc) {
+            acc = evt.response;
+            cb.onDelta(acc);
+          }
+        }
+      } catch {
+        // Ignore non-JSON SSE keepalives
+      }
+    }
+  }
+
+  const out = finalPayload
+    ? { ...finalPayload, response: finalPayload.response || acc }
+    : { response: acc };
+  cb.onFinal?.(out);
+  return out;
+}
+
+export function uid(prefix = "id"): string {
+  return `${prefix}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function extractArtifactFromCode(code: string, lang: string, title?: string) {
+  const l = (lang || "").toLowerCase();
+  if (l === "html" || l === "htm" || /<(!DOCTYPE|html|body|script|style)/i.test(code)) {
+    return { kind: "html" as const, language: "html", title: title || "Interactive Preview", content: code };
+  }
+  if (l === "svg" || code.trim().startsWith("<svg")) {
+    return { kind: "svg" as const, language: "svg", title: title || "SVG Graphic", content: code };
+  }
+  return { kind: "code" as const, language: l || "text", title: title || `${(l || "code").toUpperCase()} Snippet`, content: code };
+}
+
+export function copyText(text: string): Promise<boolean> {
+  if (navigator.clipboard?.writeText) {
+    return navigator.clipboard.writeText(text).then(() => true).catch(() => false);
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return Promise.resolve(ok);
+  } catch {
+    return Promise.resolve(false);
+  }
+}
+
+export function formatBytes(n?: number): string {
+  if (!n || n <= 0) return "";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => {
+      const res = String(r.result || "");
+      const idx = res.indexOf(",");
+      resolve(idx >= 0 ? res.slice(idx + 1) : res);
+    };
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(file);
+  });
+}
+
+export function downloadTextFile(name: string, content: string, mime = "text/plain;charset=utf-8") {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
