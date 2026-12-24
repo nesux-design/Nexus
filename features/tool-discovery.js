@@ -467,6 +467,56 @@ export const NEXUS_CAPABILITY_REGISTRY = [
     ["self test", "diagnostics", "health check", "status check"],
     {},
     {},
+    { risk: "low", autoExecutable: true }),
+
+  // 14. Apex v3.0 Superpowers (Telemetry, Prompt Studio, Finance Math, Dev Tools, Variants, Focus)
+  cap("smart_calc", "apex_tools", "India Finance & FX Calculators (Exact Math)",
+    "Zero-hallucination deterministic math for Loan EMI, SIP wealth + inflation, GST (CGST/SGST), India Income Tax (New vs Old FY 26-27 slabs), FD, Goal SIP, and live currency conversion.",
+    ["emi", "sip", "gst", "tax", "income tax", "old vs new regime", "fd", "loan", "currency", "usd to inr", "calculator", "hisab", "interest"],
+    { mode: "'emi'|'sip'|'gst'|'tax_india'|'goal'|'fd'|'currency'", principal: "number", annualRate: "number", tenureMonths: "number", monthlyInvestment: "number", years: "number", amount: "number", annualIncome: "number", from: "string", to: "string" },
+    { mode: "emi", principal: 1000000, annualRate: 8.5, tenureMonths: 120 },
+    { risk: "low", autoExecutable: true }),
+  cap("dev_tools", "apex_tools", "Developer Utility Belt (Deterministic)",
+    "Exact zero-LLM tools: JSON format/minify, Base64 encode/decode, JWT decode (unverified warning), Regex tester, Cron explainer + next 5 UTC/IST runs, SHA-256 hash, Timestamp/IST converter, and URL parser.",
+    ["json format", "minify", "base64", "jwt", "decode jwt", "regex", "cron", "cron explain", "sha256", "hash", "timestamp", "url parse", "dev tool"],
+    { tool: "'json_format'|'json_minify'|'base64_encode'|'base64_decode'|'jwt_decode'|'regex_test'|'cron_explain'|'sha256'|'timestamp'|'url_parse'", input: "string (required)", pattern: "string (for regex_test)" },
+    { tool: "cron_explain", input: "0 9 * * 1-5" },
+    { risk: "low", autoExecutable: true }),
+  cap("prompt_enhance", "apex_tools", "Smart Prompt Enhancer",
+    "Transforms a vague idea into a sharp, structured, high-signal mega-prompt with role, format, constraints, and edge cases.",
+    ["enhance prompt", "improve prompt", "better prompt", "mega prompt", "prompt engineering", "prompt banao"],
+    { prompt: "string (required)", target: "'chat'|'coding'|'image'|'research'|'writing'", language: "'auto'|'hinglish'|'en'" },
+    { prompt: "build me a SaaS landing page", target: "coding" },
+    { risk: "low", autoExecutable: true }),
+  cap("prompt_templates", "apex_tools", "12 India-First Prompt Templates",
+    "Ready-to-use expert templates: Startup Pitch, Resume ATS Audit, PR Review, Exam Plan, Freelance INR Proposal, Cold Email, SQL Optimizer, Contract Scan, Reels Script, Budget Diet, 50/30/20 Budget, Bug RCA.",
+    ["templates", "prompt templates", "pitch template", "resume prompt", "reel script template"],
+    { category: "string (optional)" },
+    {},
+    { risk: "low", autoExecutable: true }),
+  cap("regenerate_variants", "apex_tools", "3-Tone Regenerate Variants",
+    "Generates Concise, Detailed, and Friendly Hinglish versions of an answer in parallel so users can pick the best tone.",
+    ["variants", "3 tones", "rewrite", "concise and detailed", "hinglish version", "different tones"],
+    { prompt: "string (required)" },
+    { prompt: "Explain Kubernetes pods simply" },
+    { risk: "low", autoExecutable: true }),
+  cap("answer_feedback", "apex_tools", "Answer Quality Feedback (Thumbs Up/Down)",
+    "Logs thumbs up/down + model + latency to improve adaptive routing telemetry.",
+    ["feedback", "thumbs up", "thumbs down", "rate answer", "helpful"],
+    { rating: "'up'|'down'", model: "string", taskType: "string", latencyMs: "number" },
+    { rating: "up", model: "gemini", taskType: "chat" },
+    { risk: "low", autoExecutable: true }),
+  cap("router_insights", "apex_tools", "Adaptive Model Router Insights",
+    "Shows live win-rate %, vote totals, and average latency across LLM providers and task types.",
+    ["router insights", "model stats", "win rate", "best model", "telemetry", "latency stats"],
+    { days: "number 1-14 (default 7)" },
+    { days: 7 },
+    { risk: "low", autoExecutable: true }),
+  cap("focus_session", "apex_tools", "Deep-Work Focus Timer & Streak",
+    "Starts, completes, and tracks Pomodoro focus sessions with persistent daily streak counter.",
+    ["pomodoro", "focus timer", "deep work", "streak", "study timer", "timer"],
+    { op: "'start'|'complete'|'stats'", minutes: "number", label: "string" },
+    { op: "start", minutes: 25, label: "Build feature" },
     { risk: "low", autoExecutable: true })
 ];
 
@@ -628,6 +678,40 @@ export function isCapabilityDiscoveryQuestion(message) {
   const s = String(message || "").trim();
   if (!s || s.length > 220) return false;
   return /(?:what\s+(?:can\s+you\s+do|(?:features|tools|superpowers|capabilities)\s+(?:do\s+)?you\s+have)|list\s+your\s+features|show\s+(?:me\s+)?(?:all\s+)?(?:your\s+)?features|kya\s+kya\s+kar\s+sak\w*|apne\s+features\s+bata\w*|tumhare\s+paas\s+kya|kaun\s*sa\s+feature\w*|what\s+are\s+your\s+capabilities)/i.test(s);
+}
+
+/**
+ * Deterministic nudge for explicit superpower artifact requests so the planner LLM
+ * never accidentally falls back to plain text instead of generating real XLSX/DOCX/PDF/Podcast/Live App/Council/Calc.
+ */
+export function detectStrongCapabilityHint(message) {
+  const s = String(message || "").trim();
+  if (!s || s.length > 1500) return null;
+  if (/\b(downloadable\s+excel|excel\s+(?:file|sheet)|\.xlsx|spreadsheet\s+(?:file|bana)|word\s+(?:file|doc)|\.docx|downloadable\s+pdf|pdf\s+(?:file|report)\s+bana|hindi\s+print)\b/i.test(s)) {
+    return { action: "discover_capabilities", args: { query: /excel|xlsx|spreadsheet/i.test(s) ? "excel xlsx export" : /word|docx/i.test(s) ? "word docx export" : "pdf export" } };
+  }
+  if (/\b(2[- ]host\s+podcast|audio\s+overview|hinglish\s+podcast|podcast\s+(?:banao|bana\s+do|generate))\b/i.test(s)) {
+    return { action: "discover_capabilities", args: { query: "2 host hinglish podcast" } };
+  }
+  if (/\b(habit\s+tracker|kanban\s+(?:board|app)|scoreboard\s+app|live\s+app\s+bana)\b/i.test(s)) {
+    return { action: "discover_capabilities", args: { query: "habit tracker live app" } };
+  }
+  if (/\b(4\s+agents?\s+(?:se\s+)?debate|council\s+debate|run\s+council)\b/i.test(s)) {
+    return { action: "discover_capabilities", args: { query: "4 agent debate council" } };
+  }
+  if (/\b(living\s+wiki|wiki\s+(?:banao|bana\s+do|create))\b/i.test(s)) {
+    return { action: "discover_capabilities", args: { query: "living wiki create" } };
+  }
+  if (/\b(enhance\s+(?:this|my)\s+prompt|prompt\s+(?:better|improve|enhance)\s+karo)\b/i.test(s)) {
+    return { action: "discover_capabilities", args: { query: "prompt enhance" } };
+  }
+  if (/\b(?:emi|sip|gst|income\s+tax)\s+(?:calc|calculator|kitni|kitna|nikalo|calculate|batao)|calculate\s+(?:my\s+)?(?:emi|sip|gst|income\s+tax)|old\s+vs\s+new\s+regime\b/i.test(s)) {
+    return { action: "discover_capabilities", args: { query: "smart calc emi sip gst tax" } };
+  }
+  if (/\b(decode\s+jwt|jwt\s+decode|explain\s+cron|cron\s+explain|sha[- ]?256\s+hash)\b/i.test(s)) {
+    return { action: "discover_capabilities", args: { query: "dev tools jwt cron sha256" } };
+  }
+  return null;
 }
 
 export async function handleCapabilitiesSearch(env, auth, body, deps = {}) {
@@ -874,7 +958,7 @@ Rules:
     data = { success: status < 400, response: "Feature executed." };
   }
 
-  const outResponse = data?.response || data?.consensus || (data?.downloadUrl ? `File ready: ${data.downloadUrl}` : data?.url ? `Ready: ${data.url}` : data?.error || "Completed.");
+  const outResponse = data?.response || data?.consensus || (data?.downloadUrl ? `File ready: [${data.fileName || "Download File"}](${data.downloadUrl})${data.sizeBytes ? ` (${data.sizeBytes} bytes)` : ""}` : data?.url ? `Ready: [Open Link](${data.url})` : data?.error || "Completed.");
   return {
     handled: true,
     status,

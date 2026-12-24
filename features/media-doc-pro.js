@@ -232,14 +232,46 @@ pre{white-space:pre-wrap;font-family:inherit;font-size:15px}
 <pre>${escapeHtml(content)}</pre>${tblHtml}</body></html>`;
 }
 
+function parseStructuredRowsFromText(content) {
+  const lines = String(content || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) return { headers: [], rows: [] };
+
+  // 1) Markdown table: | Col1 | Col2 |
+  const mdLines = lines.filter((l) => /^\|.*\|$/.test(l));
+  if (mdLines.length >= 2) {
+    const clean = mdLines.filter((l) => !/^\|[\s:|\-]+\|$/.test(l)).map((l) => l.slice(1, -1).split("|").map((c) => c.trim()));
+    if (clean.length >= 2) return { headers: clean[0], rows: clean.slice(1) };
+  }
+  // 2) CSV or TSV
+  const sep = lines.every((l) => l.includes("\t")) ? "\t" : (lines.filter((l) => l.includes(",")).length >= Math.min(2, lines.length) ? "," : null);
+  if (sep) {
+    const parsed = lines.map((l) => l.split(sep).map((c) => c.trim().replace(/^"|"$/g, "")));
+    if (parsed[0]?.length >= 2) return { headers: parsed[0], rows: parsed.slice(1) };
+  }
+  // 3) Key: Value / Key - Number (e.g. Rent: 18000)
+  const kv = lines.map((l) => l.match(/^([^:–\-]{2,40})[:–\-]\s*(?:₹|INR|Rs\.?)?\s*([0-9][0-9,.\s]*)$/i)).filter(Boolean);
+  if (kv.length >= 2) {
+    const rows = kv.map((m) => [m[1].trim(), Number(m[2].replace(/[,\s]/g, ""))]);
+    return { headers: ["Item", "Amount"], rows };
+  }
+  return { headers: ["#", "Content"], rows: lines.map((l, i) => [i + 1, l]) };
+}
+
 export async function handleDocExport(env, auth, body, workerBase = "https://nexus-a1.apikeyakhilka.workers.dev") {
   if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
   const format = String(body.format || "docx").toLowerCase().trim();
   const title = sanitizeText(body.title || "NEXUS Document", 100);
-  const content = String(body.content || body.text || "").slice(0, 100000);
-  const headers = Array.isArray(body.headers) ? body.headers : [];
-  const rows = Array.isArray(body.rows) ? body.rows : [];
-  const tables = Array.isArray(body.tables) ? body.tables : (headers.length ? [{ headers, rows }] : []);
+  const content = String(body.content || body.text || (body._fromMetaTool ? body.message : "") || "").slice(0, 100000);
+  const parsedTbl = (!Array.isArray(body.headers) || !body.headers.length) && (!Array.isArray(body.rows) || !body.rows.length)
+    ? parseStructuredRowsFromText(content)
+    : { headers: [], rows: [] };
+  const headers = Array.isArray(body.headers) && body.headers.length ? body.headers : parsedTbl.headers;
+  const rows = Array.isArray(body.rows) && body.rows.length ? body.rows : parsedTbl.rows;
+  const tables = Array.isArray(body.tables) && body.tables.length
+    ? body.tables
+    : (headers.length && rows.length && (format === "docx" || format === "html_print" || format === "html") && headers[0] !== "#"
+      ? [{ headers, rows }]
+      : []);
   const slug = slugify(title, 40);
 
   let bytes = null;
@@ -251,7 +283,17 @@ export async function handleDocExport(env, auth, body, workerBase = "https://nex
     bytes = generateDocxBytes({ title, paragraphs: content.split(/\r?\n/), tables });
     mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
   } else if (format === "xlsx") {
-    bytes = generateXlsxBytes({ sheetName: body.sheetName || title.slice(0, 24) || "Sheet1", headers: headers.length ? headers : ["Item", "Value"], rows: rows.length ? rows : content.split("\n").filter(Boolean).map((l, i) => [i + 1, l]) });
+    let finalRows = rows.length ? rows.map((r) => r.map((cell) => {
+      if (typeof cell === "string" && /^-?\d+(\.\d+)?$/.test(cell.trim()) && cell.trim().length <= 15) {
+        return Number(cell.trim());
+      }
+      return cell;
+    })) : [];
+    // Add live Excel =SUM formula row when column 2 is numeric across 2+ rows
+    if (finalRows.length >= 2 && headers.length >= 2 && finalRows.every((r) => typeof r[1] === "number" && Number.isFinite(r[1]))) {
+      finalRows.push(["TOTAL", `=SUM(B2:B${finalRows.length + 1})`]);
+    }
+    bytes = generateXlsxBytes({ sheetName: body.sheetName || title.slice(0, 24) || "Sheet1", headers: headers.length ? headers : ["Item", "Value"], rows: finalRows });
     mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
   } else if (format === "pdf") {
     bytes = generateMultiPagePdfBytes(title, content || rows.map((r) => r.join(" | ")).join("\n"));

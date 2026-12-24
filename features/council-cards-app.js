@@ -304,7 +304,7 @@ ${type === "shopping"
 export function buildFeaturesManifest(workerBase = "https://nexus-a1.apikeyakhilka.workers.dev") {
   return {
     name: "NEXUS AI",
-    version: "v2.5-godlevel",
+    version: "v3.0-apex",
     baseUrl: workerBase,
     consoleUrl: `${workerBase}/app`,
     plans: listCanonicalPlans(),
@@ -328,7 +328,8 @@ export function buildFeaturesManifest(workerBase = "https://nexus-a1.apikeyakhil
       razorpayWebhook: "/billing/razorpay/webhook"
     },
     actions: {
-      core: ["chat", "deep_research", "deeper_search", "big_brain", "council", "verify_citations", "clarify", "flashcards", "quiz", "code_edit", "capabilities_search", "capability_schema"],
+      core: ["chat", "deep_research", "deeper_search", "big_brain", "council", "verify_citations", "clarify", "flashcards", "quiz", "code_edit", "capabilities_search", "capability_schema", "regenerate_variants"],
+      apexTools: ["smart_calc", "dev_tools", "prompt_enhance", "prompt_templates", "answer_feedback", "router_insights", "focus_session", "chat_export"],
       bots: ["bot_create", "bot_update", "bot_list", "bot_get", "bot_history", "bot_rollback", "bot_chat", "bot_handoff", "bot_delete"],
       wiki: ["wiki_create", "wiki_update", "wiki_refresh", "wiki_list", "wiki_get", "wiki_rollback", "wiki_share", "wiki_delete"],
       cards: ["action_card", "card_react", "card_saved_list", "shopping"],
@@ -379,9 +380,10 @@ main{max-width:1040px;width:100%;margin:0 auto;padding:16px;flex:1}
 a{color:#7dd3fc}
 </style></head><body>
 <header>
-  <div><span class="brand">⚡ NEXUS AI</span><span class="badge">v2.5 Studio</span></div>
+  <div><span class="brand">⚡ NEXUS AI</span><span class="badge">v3.0 Apex Studio</span></div>
   <div class="tabs">
     <button class="tab act" onclick="tab('chat',this)">Chat / Council</button>
+    <button class="tab" onclick="tab('tools',this)">Apex Tools</button>
     <button class="tab" onclick="tab('cards',this)">Cards & Wiki</button>
     <button class="tab" onclick="tab('agents',this)">Agents & Memory</button>
     <button class="tab" onclick="tab('studio',this)">Docs & Audio</button>
@@ -404,7 +406,100 @@ a{color:#7dd3fc}
         <button class="pri" onclick="runChat()">Send</button>
       </div>
       <div id="chatOut" class="out">Ready. Set User ID in Auth for personal memory, Dreaming, and rolling 5h quotas.</div>
+      <div id="chatActions" class="row" style="margin-top:8px;display:none">
+        <button onclick="sendFeedback('up')">👍 Helpful</button>
+        <button onclick="sendFeedback('down')">👎 Improve</button>
+        <button onclick="copyLastChat()">Copy</button>
+        <button onclick="quickExport('pdf')">Export PDF</button>
+        <button onclick="quickExport('xlsx')">Export Excel</button>
+        <button onclick="quickFollow('podcast')">2-Host Podcast</button>
+        <button onclick="quickFollow('council')">Verify w/ Council</button>
+        <button onclick="quickFollow('variants')">3 Tones</button>
+      </div>
+      <div id="chatQuickOut" style="margin-top:8px"></div>
       <div id="councilGrid" class="grid" style="margin-top:10px"></div>
+    </div>
+  </section>
+
+  <section id="p-tools" class="panel">
+    <div class="card">
+      <h3>Live Capability Discovery (72+ Superpowers)</h3>
+      <div class="row">
+        <input id="capQ" placeholder="Search capabilities (e.g. podcast, excel, jwt, tax, wiki)..." style="flex:1;min-width:200px" onkeydown="if(event.key==='Enter')runCapSearch()">
+        <button class="pri" onclick="runCapSearch()">Search</button>
+      </div>
+      <div id="capOut" class="out" style="display:none"></div>
+    </div>
+    <div class="card">
+      <h3>Prompt Studio (Enhancer &amp; 12 India-First Templates)</h3>
+      <div class="row">
+        <select id="ptSel" onchange="pickTemplate()" style="max-width:240px"><option value="">Load a template...</option></select>
+        <select id="peTarget"><option value="chat">Chat</option><option value="coding">Coding</option><option value="writing">Writing</option><option value="research">Research</option><option value="image">Image</option></select>
+        <button class="pri" onclick="runPromptEnhance()">Enhance Prompt</button>
+      </div>
+      <textarea id="peIn" rows="3" style="width:100%;margin-top:8px" placeholder="Type a rough idea to turn into a structured mega-prompt..."></textarea>
+      <div id="peOut" class="out" style="display:none"></div>
+    </div>
+    <div class="grid">
+      <div class="card">
+        <h3>India Finance &amp; FX Calculator</h3>
+        <div class="row">
+          <select id="calcMode" onchange="syncCalcHint()">
+            <option value="emi">Loan EMI</option>
+            <option value="sip">SIP Wealth</option>
+            <option value="gst">GST (CGST/SGST)</option>
+            <option value="tax_india">Income Tax (FY 26-27)</option>
+            <option value="fd">Fixed Deposit</option>
+            <option value="goal">Goal SIP</option>
+            <option value="currency">Live FX (USD→INR)</option>
+          </select>
+          <input id="calcAmt" type="number" value="1000000" placeholder="Amount / Income" style="width:135px">
+          <input id="calcRate" type="number" value="8.5" step="0.1" placeholder="Rate %" style="width:85px">
+          <input id="calcYears" type="number" value="10" placeholder="Years" style="width:75px">
+          <button class="pri" onclick="runCalc()">Calc</button>
+        </div>
+        <div id="calcHint" class="muted" style="margin-top:6px">EMI: principal ₹, annual rate %, tenure years.</div>
+        <div id="calcOut" class="out" style="display:none"></div>
+      </div>
+      <div class="card">
+        <h3>Developer Utility Belt</h3>
+        <div class="row">
+          <select id="devTool">
+            <option value="json_format">JSON Format</option>
+            <option value="json_minify">JSON Minify</option>
+            <option value="cron_explain">Cron Explain + IST</option>
+            <option value="jwt_decode">JWT Decode</option>
+            <option value="sha256">SHA-256 Hash</option>
+            <option value="base64_encode">Base64 Encode</option>
+            <option value="base64_decode">Base64 Decode</option>
+            <option value="timestamp">Timestamp / IST</option>
+            <option value="url_parse">URL Parse</option>
+          </select>
+          <button class="pri" onclick="runDevTool()">Run</button>
+        </div>
+        <textarea id="devIn" rows="3" style="width:100%;margin-top:8px" placeholder='Paste JSON, JWT, URL, or cron (e.g. 0 9 * * 1-5)...'></textarea>
+        <div id="devOut" class="out" style="display:none"></div>
+      </div>
+    </div>
+    <div class="grid">
+      <div class="card">
+        <h3>Adaptive Router Insights</h3>
+        <div class="row">
+          <button class="pri" onclick="loadInsights()">Refresh 7d Telemetry</button>
+        </div>
+        <div id="insOut" class="out" style="display:none"></div>
+      </div>
+      <div class="card">
+        <h3>Deep-Work Focus Timer &amp; Streak</h3>
+        <div class="row">
+          <input id="focLabel" placeholder="Task label..." value="Deep Work" style="flex:1;min-width:130px">
+          <input id="focMin" type="number" value="25" style="width:70px">
+          <button class="pri" onclick="runFocus('start')">Start</button>
+          <button onclick="runFocus('complete')">Complete</button>
+          <button onclick="runFocus('stats')">Stats</button>
+        </div>
+        <div id="focOut" class="out" style="display:none"></div>
+      </div>
     </div>
   </section>
 
@@ -509,7 +604,7 @@ const toast = m => { const t = $("toast"); t.textContent = m; t.style.display = 
 const cfg = () => ({ uid: localStorage.getItem("nx_uid") || "web-guest", key: localStorage.getItem("nx_key") || "nexus-web", adm: localStorage.getItem("nx_adm") || "" });
 const saveCfg = () => { localStorage.setItem("nx_uid", $("cfgUid").value.trim()); localStorage.setItem("nx_key", $("cfgKey").value.trim()); localStorage.setItem("nx_adm", $("cfgAdm").value.trim()); toast("Credentials saved locally"); };
 window.addEventListener("load", () => { const c = cfg(); $("cfgUid").value = c.uid; $("cfgKey").value = c.key; $("cfgAdm").value = c.adm; });
-function tab(id, btn){ document.querySelectorAll(".panel").forEach(p=>p.classList.remove("act")); document.querySelectorAll(".tab").forEach(b=>b.classList.remove("act")); $("p-"+id).classList.add("act"); btn.classList.add("act"); if (id === "plans") loadQuota(); }
+function tab(id, btn){ document.querySelectorAll(".panel").forEach(p=>p.classList.remove("act")); document.querySelectorAll(".tab").forEach(b=>b.classList.remove("act")); $("p-"+id).classList.add("act"); btn.classList.add("act"); if (id === "plans") loadQuota(); if (id === "tools") initApexTools(); }
 async function api(body){
   const c = cfg();
   const h = { "Content-Type": "application/json", "X-API-Key": c.key, "X-User-ID": c.uid };
@@ -517,11 +612,16 @@ async function api(body){
   const r = await fetch("/api", { method: "POST", headers: h, body: JSON.stringify(body) });
   return await r.json().catch(()=>({error:"Bad JSON"}));
 }
+window._lastChat = { prompt: "", response: "", model: "auto", intent: "chat", latency: 0 };
 async function runChat(){
   const mode = $("chatMode").value, msg = $("chatMsg").value.trim(); if(!msg) return;
-  $("chatOut").textContent = "Thinking..."; $("councilGrid").innerHTML = "";
+  $("chatOut").textContent = "Thinking..."; $("councilGrid").innerHTML = ""; $("chatQuickOut").innerHTML = ""; $("chatActions").style.display = "none";
+  const t0 = Date.now();
   const d = await api(mode === "chat" ? { action: "chat", message: msg } : { action: mode, message: msg, question: msg, query: msg });
-  $("chatOut").textContent = d.response || d.consensus || d.error || JSON.stringify(d, null, 2);
+  const text = d.response || d.consensus || d.error || JSON.stringify(d, null, 2);
+  $("chatOut").textContent = text;
+  window._lastChat = { prompt: msg, response: text, model: d.model || "auto", intent: d.intent || mode, latency: d.latency || (Date.now() - t0) };
+  $("chatActions").style.display = "flex";
   if (Array.isArray(d.agents)) {
     d.agents.forEach(a => {
       const m = document.createElement("div"); m.className = "mini";
@@ -530,6 +630,102 @@ async function runChat(){
       m.append(h, p); $("councilGrid").appendChild(m);
     });
   }
+}
+async function sendFeedback(rating){
+  const lc = window._lastChat || {};
+  const d = await api({ action: "answer_feedback", rating, model: lc.model, taskType: lc.intent, latencyMs: lc.latency, messagePreview: (lc.prompt || "").slice(0, 80) });
+  toast(d.success ? (rating === "up" ? "Thanks! Logged thumbs up" : "Noted! Logged for router tuning") : (d.error || "Feedback failed"));
+}
+function copyLastChat(){
+  const txt = (window._lastChat && window._lastChat.response) || "";
+  if (!txt) return;
+  if (navigator.clipboard) navigator.clipboard.writeText(txt).then(() => toast("Copied answer!")).catch(() => toast("Copy blocked"));
+}
+async function quickExport(fmt){
+  const lc = window._lastChat || {}; if (!lc.response) return;
+  $("chatQuickOut").textContent = "Generating " + fmt.toUpperCase() + "...";
+  const d = await api({ action: "chat_export", format: fmt, title: (lc.prompt || "NEXUS Export").slice(0, 48), content: lc.response });
+  $("chatQuickOut").innerHTML = "";
+  const a = document.createElement("a"); a.className = "pill"; a.href = d.downloadUrl || "#"; a.target = "_blank";
+  a.textContent = d.downloadUrl ? ("Download " + (d.fileName || fmt) + " (" + (d.sizeBytes || 0) + " bytes)") : (d.error || "Export failed");
+  $("chatQuickOut").appendChild(a);
+}
+async function quickFollow(kind){
+  const lc = window._lastChat || {}; if (!lc.prompt) return;
+  $("chatQuickOut").textContent = "Running " + kind + "...";
+  if (kind === "podcast") {
+    const d = await api({ action: "audio_overview", topic: lc.prompt.slice(0, 120), duration: "short" });
+    $("chatQuickOut").innerHTML = "";
+    const a = document.createElement("a"); a.className = "pill"; a.href = d.url || "#"; a.target = "_blank"; a.textContent = d.url ? "Open 2-Host Podcast" : (d.error || "Podcast failed");
+    $("chatQuickOut").appendChild(a);
+  } else if (kind === "council") {
+    const d = await api({ action: "council", question: lc.prompt });
+    $("chatQuickOut").textContent = "";
+    const pre = document.createElement("div"); pre.className = "out"; pre.textContent = d.consensus || d.response || d.error || "Failed";
+    $("chatQuickOut").appendChild(pre);
+  } else if (kind === "variants") {
+    const d = await api({ action: "regenerate_variants", prompt: lc.prompt });
+    $("chatQuickOut").textContent = "";
+    const pre = document.createElement("div"); pre.className = "out"; pre.textContent = d.response || d.error || "Failed";
+    $("chatQuickOut").appendChild(pre);
+  }
+}
+window._tplMap = {};
+async function initApexTools(){
+  if (Object.keys(window._tplMap).length) return;
+  const d = await api({ action: "prompt_templates" });
+  const sel = $("ptSel");
+  (d.templates || []).forEach(t => {
+    window._tplMap[t.id] = t.prompt;
+    const o = document.createElement("option"); o.value = t.id; o.textContent = "[" + t.category + "] " + t.title; sel.appendChild(o);
+  });
+}
+function pickTemplate(){ const id = $("ptSel").value; if (id && window._tplMap[id]) $("peIn").value = window._tplMap[id]; }
+async function runCapSearch(){
+  const q = $("capQ").value.trim() || "all";
+  const box = $("capOut"); box.style.display = "block"; box.textContent = "Searching...";
+  const d = await api({ action: "capabilities_search", query: q, limit: 20 });
+  const rows = (d.matches || []).map(m => "• " + m.title + " (" + m.id + ", " + (m.creditCost || 0) + " cr) — " + m.description);
+  box.textContent = "Found " + (d.matches?.length || 0) + " / " + (d.totalCatalogFeatures || 0) + " superpowers:\\n\\n" + rows.join("\\n");
+}
+async function runPromptEnhance(){
+  const prompt = $("peIn").value.trim(); if (!prompt) return toast("Enter a prompt first");
+  const box = $("peOut"); box.style.display = "block"; box.textContent = "Enhancing...";
+  const d = await api({ action: "prompt_enhance", prompt, target: $("peTarget").value });
+  box.textContent = d.enhancedPrompt || d.error || JSON.stringify(d, null, 2);
+}
+function syncCalcHint(){
+  const m = $("calcMode").value;
+  const hints = { emi: "EMI: principal ₹, annual rate %, tenure years.", sip: "SIP: monthly ₹, expected return %, years.", gst: "GST: amount ₹, GST rate % (5/12/18/28).", tax_india: "Tax FY26-27: annual salary ₹ (Rate=80C ₹, Years=other ded ₹).", fd: "FD: principal ₹, annual rate %, years.", goal: "Goal SIP: target corpus ₹, return %, years.", currency: "Live FX: amount USD (converts USD → INR)." };
+  $("calcHint").textContent = hints[m] || "";
+}
+async function runCalc(){
+  const mode = $("calcMode").value, amt = Number($("calcAmt").value) || 0, rate = Number($("calcRate").value) || 0, yrs = Number($("calcYears").value) || 1;
+  const box = $("calcOut"); box.style.display = "block"; box.textContent = "Calculating...";
+  const payload = mode === "emi" ? { action: "smart_calc", mode, principal: amt, annualRate: rate, tenureMonths: yrs * 12 }
+    : mode === "sip" ? { action: "smart_calc", mode, monthlyInvestment: amt, annualReturn: rate, years: yrs }
+    : mode === "gst" ? { action: "smart_calc", mode, amount: amt, rate: rate || 18 }
+    : mode === "tax_india" ? { action: "smart_calc", mode, annualIncome: amt, deductions80c: rate, otherDeductions: yrs }
+    : mode === "goal" ? { action: "smart_calc", mode, targetCorpus: amt, annualReturn: rate || 12, years: yrs }
+    : mode === "currency" ? { action: "smart_calc", mode, amount: amt || 1, from: "USD", to: "INR" }
+    : { action: "smart_calc", mode, principal: amt, annualRate: rate || 7, years: yrs };
+  const d = await api(payload);
+  box.textContent = d.response || d.error || JSON.stringify(d, null, 2);
+}
+async function runDevTool(){
+  const box = $("devOut"); box.style.display = "block"; box.textContent = "Running...";
+  const d = await api({ action: "dev_tools", tool: $("devTool").value, input: $("devIn").value });
+  box.textContent = d.result ? JSON.stringify(d.result, null, 2) : (d.error || "Error");
+}
+async function loadInsights(){
+  const box = $("insOut"); box.style.display = "block"; box.textContent = "Loading telemetry...";
+  const d = await api({ action: "router_insights", days: 7 });
+  box.textContent = JSON.stringify(d, null, 2);
+}
+async function runFocus(op){
+  const box = $("focOut"); box.style.display = "block"; box.textContent = "Updating...";
+  const d = await api({ action: "focus_session", op, label: $("focLabel").value, minutes: Number($("focMin").value) || 25 });
+  box.textContent = d.response || JSON.stringify(d, null, 2);
 }
 async function runCard(){
   $("cardGrid").innerHTML = ""; $("cardOut").style.display = "block"; $("cardOut").textContent = "Fetching live data...";

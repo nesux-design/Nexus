@@ -301,10 +301,22 @@ import {
 import {
   getMetaToolDeclarations,
   isCapabilityDiscoveryQuestion,
+  detectStrongCapabilityHint,
   handleCapabilitiesSearch,
   handleCapabilitySchema,
   runMetaCapabilityFlow
 } from "./features/tool-discovery.js";
+import {
+  handleAnswerFeedback,
+  handleRouterInsights,
+  handlePromptTemplates,
+  handlePromptEnhance,
+  handleSmartCalc,
+  handleDevTools,
+  handleRegenerateVariants,
+  handleFocusSession,
+  buildSmartNextActions
+} from "./features/apex-upgrades.js";
 var __defProp2 = Object.defineProperty;
 var __name2 = /* @__PURE__ */ __name((target, value) => __defProp2(target, "name", { value, configurable: true }), "__name");
 var __defProp22 = Object.defineProperty;
@@ -6183,7 +6195,8 @@ ${response}` }], false);
     language: responseLanguage,
     ...(typeof _researchPlan !== "undefined" ? { researchPlan: _researchPlan } : {}),
     ...(config.style ? { style: config.style } : {}),
-    ...(config.effort ? { effort: config.effort } : {})
+    ...(config.effort ? { effort: config.effort } : {}),
+    nextActions: buildSmartNextActions(reasoning.plan?.approach || "general_chat", response)
   };
 }
 __name(quantumResponse, "quantumResponse");
@@ -6420,7 +6433,8 @@ async function quantumStreaming(gen, stream, mode, metadata, onComplete) {
       thinking_steps: thinkingSteps,
       searchPerformed,
       sources: sourceList,
-      presentation: buildPresentationHint(fullResponse, sourceList, streamArtifact, completionMetadata.relatedQuestions || [])
+      presentation: buildPresentationHint(fullResponse, sourceList, streamArtifact, completionMetadata.relatedQuestions || []),
+      nextActions: buildSmartNextActions((metadata && metadata.intent) || "general_chat", fullResponse)
     });
     return fullResponse;
   } catch (e) {
@@ -7012,20 +7026,27 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
       } catch (mcpStreamErr) {
         console.error("stream mcp force", mcpStreamErr && mcpStreamErr.message);
       }
+      const streamStrongHint = (decision.intent === "general_chat" || decision.intent === "web_search")
+        ? detectStrongCapabilityHint(message)
+        : null;
       if (
         decision.intent === "discover_capabilities" ||
         decision.intent === "capability_schema" ||
         decision.intent === "invoke_capability" ||
+        streamStrongHint ||
         ((decision.intent === "general_chat" || decision.intent === "web_search") && isCapabilityDiscoveryQuestion(message))
       ) {
         try {
           const sAuth = { userId, isPremium: !!options.isPremium, plan: options.plan || (options.isPremium ? "pro" : "free") };
+          const metaThinking = streamStrongHint
+            ? { action: streamStrongHint.action, args: streamStrongHint.args || {} }
+            : { action: decision.intent, args: decision.args || {} };
           const metaStreamOut = await runMetaCapabilityFlow({
             env: env2,
             request: null,
             auth: sAuth,
             message,
-            thinking: { action: decision.intent, args: decision.args || {} },
+            thinking: metaThinking,
             params: {},
             ctx: null,
             body: { message },
@@ -7040,12 +7061,13 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
           });
           if (metaStreamOut?.handled && metaStreamOut.payload) {
             const mText = String(metaStreamOut.payload.response || "");
+            const mNext = buildSmartNextActions(metaStreamOut.payload.intent || "", mText);
             ultra.thinking("Self-discovery: " + (metaStreamOut.payload.metaDiscovery?.invokedAction || metaStreamOut.payload.intent || "capabilities"));
             ultra.chunk(mText);
             if (userId !== "anonymous" && !options.temporary) {
               await addMessage(env2, ip, userId, sessionId, message, mText, false);
             }
-            ultra.done(mText, metaStreamOut.payload);
+            ultra.done(mText, { ...metaStreamOut.payload, nextActions: mNext });
             return;
           }
         } catch (metaStreamErr) {
@@ -9486,6 +9508,27 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       });
     case "capability_schema":
       return await handleCapabilitySchema(env2, auth, body);
+    case "answer_feedback":
+      return await handleAnswerFeedback(env2, auth, body);
+    case "router_insights":
+      return await handleRouterInsights(env2, auth, body);
+    case "prompt_templates":
+      return handlePromptTemplates(body);
+    case "prompt_enhance":
+      return await handlePromptEnhance(env2, auth, body, buildFrontierV2Deps(env2));
+    case "smart_calc":
+      return await handleSmartCalc(env2, auth, body);
+    case "dev_tools":
+      return await handleDevTools(env2, auth, body);
+    case "regenerate_variants":
+      return await handleRegenerateVariants(env2, auth, body, buildFrontierV2Deps(env2));
+    case "focus_session":
+      return await handleFocusSession(env2, auth, body);
+    case "chat_export": {
+      const cr = await consumeCredits(env2, auth, "doc_export");
+      if (!cr.allowed) return apiError("CREDITS_EXHAUSTED", cr.upgradeMessage, 402, cr);
+      return await handleDocExport(env2, auth, { format: body.format || "pdf", title: body.title || "NEXUS Chat Export", content: body.content || body.text || "" }, CONFIG.WORKER_URL);
+    }
     case "credits_balance": {
       const uRowBal = devUserOk(auth) ? await getUser(env2, auth.userId).catch(() => ({})) : {};
       return await handleCreditsBalance(env2, auth, uRowBal);
@@ -10448,19 +10491,26 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     const mcpSources = (typeof extractMcpSourcesFromResult === "function") ? extractMcpSourcesFromResult({ data: combinedData }, 8) : [];
     return new Response(JSON.stringify({ response: natural, thinking_steps: steps, intent: "execute_mcp", mcp: { connector, tool: toolName, result: mcpResult, steps: mcpTrace.length }, model: "mcp+llm", presentation: buildPresentationHint(natural, mcpSources, null, []), sources: mcpSources, relatedQuestions: [], searchPerformed: false, latency: Date.now() - startTime, streamingAvailable: true, conversationId: typeof conversationId !== "undefined" ? conversationId : null, ...buildSchemaV2Meta(auth, _snap.usage) }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   }
+  const chatStrongHint = (!body?._fromMetaTool && (thinking.action === "general_chat" || thinking.action === "web_search"))
+    ? detectStrongCapabilityHint(message)
+    : null;
   if (!body?._fromMetaTool && (
     thinking.action === "discover_capabilities" ||
     thinking.action === "capability_schema" ||
     thinking.action === "invoke_capability" ||
+    chatStrongHint ||
     ((thinking.action === "general_chat" || thinking.action === "web_search") && isCapabilityDiscoveryQuestion(message))
   )) {
     try {
+      const metaThinking = chatStrongHint
+        ? { ...thinking, action: chatStrongHint.action, args: chatStrongHint.args || {} }
+        : thinking;
       const metaOut = await runMetaCapabilityFlow({
         env: env2,
         request,
         auth,
         message,
-        thinking,
+        thinking: metaThinking,
         params,
         ctx,
         body,
@@ -10474,13 +10524,15 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
         }
       });
       if (metaOut?.handled && metaOut.payload) {
+        const metaRespText = String(metaOut.payload.response || "");
         if (!isTemporaryChat) {
-          await addMessage(env2, ip, auth.userId, sessionId, message, String(metaOut.payload.response || ""), false);
+          await addMessage(env2, ip, auth.userId, sessionId, message, metaRespText, false);
         }
         const _snapM = await getUsageSnapshot2026(env2, auth.userId).catch(() => ({ usage: null }));
         return new Response(JSON.stringify({
           success: true,
           ...metaOut.payload,
+          nextActions: buildSmartNextActions(metaOut.payload.intent || "", metaRespText),
           latency: Date.now() - startTime,
           conversationId: typeof conversationId !== "undefined" ? conversationId : null,
           ...buildSchemaV2Meta(auth, _snapM.usage)
