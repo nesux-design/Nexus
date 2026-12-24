@@ -328,7 +328,7 @@ export function buildFeaturesManifest(workerBase = "https://nexus-a1.apikeyakhil
       razorpayWebhook: "/billing/razorpay/webhook"
     },
     actions: {
-      core: ["chat", "deep_research", "deeper_search", "big_brain", "council", "verify_citations", "clarify", "flashcards", "quiz", "code_edit"],
+      core: ["chat", "deep_research", "deeper_search", "big_brain", "council", "verify_citations", "clarify", "flashcards", "quiz", "code_edit", "capabilities_search", "capability_schema"],
       bots: ["bot_create", "bot_update", "bot_list", "bot_get", "bot_history", "bot_rollback", "bot_chat", "bot_handoff", "bot_delete"],
       wiki: ["wiki_create", "wiki_update", "wiki_refresh", "wiki_list", "wiki_get", "wiki_rollback", "wiki_share", "wiki_delete"],
       cards: ["action_card", "card_react", "card_saved_list", "shopping"],

@@ -298,6 +298,13 @@ import {
   buildFeaturesManifest,
   renderWebConsoleHtml
 } from "./features/council-cards-app.js";
+import {
+  getMetaToolDeclarations,
+  isCapabilityDiscoveryQuestion,
+  handleCapabilitiesSearch,
+  handleCapabilitySchema,
+  runMetaCapabilityFlow
+} from "./features/tool-discovery.js";
 var __defProp2 = Object.defineProperty;
 var __name2 = /* @__PURE__ */ __name((target, value) => __defProp2(target, "name", { value, configurable: true }), "__name");
 var __defProp22 = Object.defineProperty;
@@ -7005,6 +7012,46 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
       } catch (mcpStreamErr) {
         console.error("stream mcp force", mcpStreamErr && mcpStreamErr.message);
       }
+      if (
+        decision.intent === "discover_capabilities" ||
+        decision.intent === "capability_schema" ||
+        decision.intent === "invoke_capability" ||
+        ((decision.intent === "general_chat" || decision.intent === "web_search") && isCapabilityDiscoveryQuestion(message))
+      ) {
+        try {
+          const sAuth = { userId, isPremium: !!options.isPremium, plan: options.plan || (options.isPremium ? "pro" : "free") };
+          const metaStreamOut = await runMetaCapabilityFlow({
+            env: env2,
+            request: null,
+            auth: sAuth,
+            message,
+            thinking: { action: decision.intent, args: decision.args || {} },
+            params: {},
+            ctx: null,
+            body: { message },
+            handleAction,
+            deps: {
+              ...buildFrontierV2Deps(env2),
+              getCreditsSummary: async (e, a) => {
+                const snap = await getRollingQuotaSnapshot(e, a.userId, a.plan || "free", false);
+                return { plan: snap?.plan || a.plan || "free", rolling5hRemaining: snap?.rolling5h?.remaining, creditsRemaining: snap?.credits?.remaining };
+              }
+            }
+          });
+          if (metaStreamOut?.handled && metaStreamOut.payload) {
+            const mText = String(metaStreamOut.payload.response || "");
+            ultra.thinking("Self-discovery: " + (metaStreamOut.payload.metaDiscovery?.invokedAction || metaStreamOut.payload.intent || "capabilities"));
+            ultra.chunk(mText);
+            if (userId !== "anonymous" && !options.temporary) {
+              await addMessage(env2, ip, userId, sessionId, message, mText, false);
+            }
+            ultra.done(mText, metaStreamOut.payload);
+            return;
+          }
+        } catch (metaStreamErr) {
+          console.error("stream meta discovery", metaStreamErr && metaStreamErr.message);
+        }
+      }
       if (decision.intent === "reminder") {
         const reminderText = decision.args?.reminder_text || message;
         const reminderTime = decision.args?.time_text || message;
@@ -8344,7 +8391,8 @@ function getToolDeclarations() {
         },
         required: ["text_to_translate"]
       }
-    }
+    },
+    ...(typeof getMetaToolDeclarations === "function" ? getMetaToolDeclarations() : [])
   ];
 }
 __name(getToolDeclarations, "getToolDeclarations");
@@ -8362,7 +8410,10 @@ const TOOL_NAME_TO_ACTION = {
   code_help: "code_help",
   voice_interaction: "voice_interaction",
   analyze_file: "file_analysis",
-  translate_text: "translation"
+  translate_text: "translation",
+  discover_nexus_capabilities: "discover_capabilities",
+  get_capability_schema: "capability_schema",
+  invoke_nexus_capability: "invoke_capability"
 };
 function getOpenAIStyleTools() {
   return getToolDeclarations().map((t) => ({
@@ -9428,6 +9479,13 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       return await handleAudioSfx(env2, auth, body, CONFIG.WORKER_URL);
     case "features_manifest":
       return jsonResponse({ success: true, ...buildFeaturesManifest(CONFIG.WORKER_URL), schemaVersion: 2 });
+    case "capabilities_search":
+      return await handleCapabilitiesSearch(env2, auth, body, {
+        getConnectedTools: async (e, uid) => (typeof getPluginToolsForUser === "function" ? await getPluginToolsForUser(e, uid, listIntegrations) : []),
+        getMcpTools: async (e, uid) => (typeof loadMcpToolsForUser === "function" ? ((await loadMcpToolsForUser(e, uid, { limit: 15 }))?.tools || []) : [])
+      });
+    case "capability_schema":
+      return await handleCapabilitySchema(env2, auth, body);
     case "credits_balance": {
       const uRowBal = devUserOk(auth) ? await getUser(env2, auth.userId).catch(() => ({})) : {};
       return await handleCreditsBalance(env2, auth, uRowBal);
@@ -10389,6 +10447,48 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     const _snap = await getUsageSnapshot2026(env2, auth.userId);
     const mcpSources = (typeof extractMcpSourcesFromResult === "function") ? extractMcpSourcesFromResult({ data: combinedData }, 8) : [];
     return new Response(JSON.stringify({ response: natural, thinking_steps: steps, intent: "execute_mcp", mcp: { connector, tool: toolName, result: mcpResult, steps: mcpTrace.length }, model: "mcp+llm", presentation: buildPresentationHint(natural, mcpSources, null, []), sources: mcpSources, relatedQuestions: [], searchPerformed: false, latency: Date.now() - startTime, streamingAvailable: true, conversationId: typeof conversationId !== "undefined" ? conversationId : null, ...buildSchemaV2Meta(auth, _snap.usage) }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+  }
+  if (!body?._fromMetaTool && (
+    thinking.action === "discover_capabilities" ||
+    thinking.action === "capability_schema" ||
+    thinking.action === "invoke_capability" ||
+    ((thinking.action === "general_chat" || thinking.action === "web_search") && isCapabilityDiscoveryQuestion(message))
+  )) {
+    try {
+      const metaOut = await runMetaCapabilityFlow({
+        env: env2,
+        request,
+        auth,
+        message,
+        thinking,
+        params,
+        ctx,
+        body,
+        handleAction,
+        deps: {
+          ...buildFrontierV2Deps(env2),
+          getCreditsSummary: async (e, a) => {
+            const snap = await getRollingQuotaSnapshot(e, a.userId, a.plan || "free", isVerifiedAdminAuth(a));
+            return { plan: snap?.plan || a.plan || "free", rolling5hRemaining: snap?.rolling5h?.remaining, creditsRemaining: snap?.credits?.remaining };
+          }
+        }
+      });
+      if (metaOut?.handled && metaOut.payload) {
+        if (!isTemporaryChat) {
+          await addMessage(env2, ip, auth.userId, sessionId, message, String(metaOut.payload.response || ""), false);
+        }
+        const _snapM = await getUsageSnapshot2026(env2, auth.userId).catch(() => ({ usage: null }));
+        return new Response(JSON.stringify({
+          success: true,
+          ...metaOut.payload,
+          latency: Date.now() - startTime,
+          conversationId: typeof conversationId !== "undefined" ? conversationId : null,
+          ...buildSchemaV2Meta(auth, _snapM.usage)
+        }), { status: metaOut.status || 200, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+      }
+    } catch (metaErr) {
+      console.error("meta discovery flow err", metaErr && metaErr.message);
+    }
   }
   if (thinking.action === "real_photo") {
     const searchResult = await unifiedRealPhotoSearch(thinking.args?.photo_query || thinking.prompt || message);
