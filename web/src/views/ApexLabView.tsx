@@ -119,14 +119,14 @@ export function ApexLabView({ onRunInChat, toast }: { onRunInChat: (prompt: stri
             <div className="nx-grid-3">
               {caps.map((c) => (
                 <div className="nx-item-card" key={c.id}>
-                  <div className="nx-row" style={{ justifyContent: "space-between" }}>
+                  <div className="nx-row-nowrap" style={{ justifyContent: "space-between", alignItems: "flex-start" }}>
                     <strong style={{ fontSize: 13 }}>{c.title}</strong>
-                    <span className="nx-badge">{c.creditCost ? `${c.creditCost} cr` : "free"}</span>
+                    <span className="nx-badge" style={{ flexShrink: 0 }}>{c.creditCost ? `${c.creditCost} cr` : "free"}</span>
                   </div>
                   <div className="nx-muted" style={{ fontSize: 12 }}>{c.description}</div>
-                  <div className="nx-row" style={{ justifyContent: "space-between", marginTop: "auto" }}>
-                    <code style={{ fontSize: 11, color: "var(--text-muted)" }}>{c.id}</code>
-                    <button className="nx-chip" onClick={() => onRunInChat(`Use ${c.id} (${c.title})`)}>Try in Chat</button>
+                  <div className="nx-row-nowrap" style={{ justifyContent: "space-between", marginTop: "auto", gap: 6 }}>
+                    <code style={{ fontSize: 11, color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>{c.id}</code>
+                    <button className="nx-chip" style={{ flexShrink: 0 }} onClick={() => onRunInChat(`Use ${c.id} (${c.title})`)}>Try in Chat</button>
                   </div>
                 </div>
               ))}

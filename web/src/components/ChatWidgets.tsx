@@ -139,8 +139,8 @@ export function ActionCardWidget({ card }: { card: ActionCardData }) {
               {[it.category, it.price, it.rating ? `★ ${it.rating}` : "", it.foundOn].filter(Boolean).join(" · ")}
             </div>
             {it.address && (
-              <div className="nx-row-nowrap nx-muted" style={{ fontSize: 12, gap: 4 }}>
-                <MapPin size={12} /> <span>{it.address}</span>
+              <div className="nx-row-nowrap nx-muted" style={{ fontSize: 12, gap: 4, alignItems: "flex-start" }}>
+                <MapPin size={12} style={{ flexShrink: 0, marginTop: 2 }} /> <span>{it.address}</span>
               </div>
             )}
             {it.highlights?.length ? (

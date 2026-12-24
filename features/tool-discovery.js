@@ -595,7 +595,7 @@ export function getMetaToolDeclarations() {
 export function discoverCapabilities(query = "", opts = {}) {
   const qRaw = String(query || "").trim().toLowerCase();
   const category = String(opts.category || "").trim().toLowerCase();
-  const limit = Math.min(Math.max(Number(opts.limit) || 8, 1), 25);
+  const limit = Math.min(Math.max(Number(opts.limit) || 8, 1), 100);
   const connectedTools = Array.isArray(opts.connectedTools) ? opts.connectedTools : [];
   const mcpTools = Array.isArray(opts.mcpTools) ? opts.mcpTools : [];
 
@@ -958,7 +958,7 @@ Rules:
     data = { success: status < 400, response: "Feature executed." };
   }
 
-  const outResponse = data?.response || data?.consensus || (data?.downloadUrl ? `File ready: [${data.fileName || "Download File"}](${data.downloadUrl})${data.sizeBytes ? ` (${data.sizeBytes} bytes)` : ""}` : data?.url ? `Ready: [Open Link](${data.url})` : data?.error || "Completed.");
+  const outResponse = data?.response || data?.consensus || (data?.downloadUrl ? `File ready: [${data.fileName || "Download File"}](${data.downloadUrl})${data.sizeBytes ? ` (${data.sizeBytes} bytes)` : ""}` : (data?.base64 && data?.fileName) ? `File ready: **${data.fileName}**${data.sizeBytes ? ` (${data.sizeBytes} bytes)` : ""} — click **Open** below to download.` : data?.url ? `Ready: [Open Link](${data.url})` : data?.error || "Completed.");
   return {
     handled: true,
     status,

@@ -206,6 +206,7 @@ export async function streamChatSSE(
   const dec = new TextDecoder();
   let buf = "";
   let acc = "";
+  let sawToken = false;
   let finalPayload: any = null;
 
   while (true) {
@@ -221,23 +222,29 @@ export async function streamChatSSE(
       if (!raw || raw === "[DONE]") continue;
       try {
         const evt = JSON.parse(raw);
-        if (evt.type === "thinking" && evt.content) {
-          cb.onThinking?.(String(evt.content));
+        if (evt.type === "thinking" && (evt.reason || evt.content)) {
+          cb.onThinking?.(String(evt.reason || evt.content));
         } else if (evt.type === "card" || evt.type === "auto_route") {
           cb.onCard?.(evt.cardType || evt.route || evt.type, evt);
+        } else if (evt.type === "token" && typeof evt.text === "string" && evt.text.length) {
+          sawToken = true;
+          acc += evt.text;
+          cb.onDelta(acc);
+        } else if (evt.type === "chunk" && !sawToken && typeof (evt.text ?? evt.content) === "string") {
+          acc += String(evt.text ?? evt.content);
+          cb.onDelta(acc);
         } else if (typeof evt.delta === "string" && evt.delta.length) {
           acc += evt.delta;
           cb.onDelta(acc);
         } else if (typeof evt.token === "string" && evt.token.length) {
           acc += evt.token;
           cb.onDelta(acc);
-        } else if (evt.type === "chunk" && typeof evt.content === "string") {
-          acc += evt.content;
-          cb.onDelta(acc);
         } else if (evt.type === "done" || evt.type === "complete" || evt.type === "final" || evt.done === true) {
-          finalPayload = evt;
-          if (!acc && typeof evt.response === "string") {
-            acc = evt.response;
+          const meta = evt.metadata && typeof evt.metadata === "object" ? evt.metadata : {};
+          const fullText = typeof evt.fullResponse === "string" ? evt.fullResponse : (typeof evt.response === "string" ? evt.response : (typeof meta.response === "string" ? meta.response : acc));
+          finalPayload = { ...meta, ...evt, response: fullText, latency: evt.stats?.time || meta.latency };
+          if (fullText) {
+            acc = fullText;
             cb.onDelta(acc);
           }
         } else if (typeof evt.response === "string" && !evt.delta) {
