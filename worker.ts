@@ -9105,11 +9105,15 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
     case "quiz":
       return await handleQuizAction(env2, auth, body);
     case "styles_list":
-      return jsonResponse({ success: true, styles: RESPONSE_STYLES_CATALOG, efforts: ["low", "medium", "high"], schemaVersion: 2 });
+      return jsonResponse({ success: true, styles: RESPONSE_STYLES_CATALOG, efforts: ["low", "medium", "high", "xhigh"], schemaVersion: 2 });
     case "canvas_templates":
       return jsonResponse({
         success: true,
         templates: [
+          { id: "slides", name: "Presentation Slides", description: "Keyboard/tap slide deck with progress bar and speaker notes", action: "artifact_studio", param: "template: 'slides', prompt" },
+          { id: "dashboard", name: "Data Dashboard", description: "KPI cards, inline SVG bar/line charts, and sortable table", action: "artifact_studio", param: "template: 'dashboard', prompt" },
+          { id: "sheet", name: "Interactive Sheet", description: "Editable mini-spreadsheet with live SUM/AVG/MIN/MAX formulas", action: "artifact_studio", param: "template: 'sheet', prompt" },
+          { id: "three3d", name: "3D Interactive Viewer", description: "Zero-CDN 3D perspective viewer with drag rotate, zoom, wireframe", action: "artifact_studio", param: "template: 'three3d', prompt" },
           { id: "flashcards", name: "Interactive Flashcards", description: "Flip-card deck with shuffle, hints, and progress counter", action: "flashcards", param: "asCanvas: true" },
           { id: "quiz", name: "Interactive Quiz", description: "Self-grading multiple choice quiz with explanations", action: "quiz", param: "asCanvas: true" },
           { id: "html", name: "Custom HTML/CSS/JS", description: "Sandboxed live web preview", action: "canvas", param: "html, css, js" }
@@ -9167,6 +9171,29 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
     // #7 Voice Note -> Summary + Action Items + Flashcards
     case "voice_notes":
       return await handleVoiceNotesAction(env2, auth, body);
+    // Frontier 2026-12 (#1-#6)
+    case "deeper_search":
+      return await handleDeeperSearchAction(env2, auth, body);
+    case "history_search":
+      return await handleHistorySearchAction(env2, auth, body);
+    case "big_brain":
+      return await handleBigBrainAction(env2, auth, body);
+    case "artifact_studio":
+      return await handleArtifactStudioAction(env2, auth, body);
+    case "workflow_create":
+      return await handleWorkflowCreate(env2, auth, body);
+    case "workflow_list":
+      return await handleWorkflowList(env2, auth);
+    case "workflow_run":
+      return await handleWorkflowRun(env2, auth, body);
+    case "workflow_delete":
+      return await handleWorkflowDelete(env2, auth, body);
+    case "approvals_list":
+      return await handleApprovalsList(env2, auth);
+    case "approval_decide":
+      return await handleApprovalDecide(env2, auth, body);
+    case "verify_citations":
+      return await handleVerifyCitationsAction(env2, auth, body);
         case "mcp_connectors": {
       let remote = [];
       try { remote = await listMcpConnectors(env2, auth.userId); } catch (_) {}
@@ -9448,7 +9475,18 @@ case "integration_status": {
           "briefing_delete",
           "briefing_inbox",
           "code_edit",
-          "voice_notes"
+          "voice_notes",
+          "deeper_search",
+          "history_search",
+          "big_brain",
+          "artifact_studio",
+          "workflow_create",
+          "workflow_list",
+          "workflow_run",
+          "workflow_delete",
+          "approvals_list",
+          "approval_decide",
+          "verify_citations"
         ]
       }), { status: 400, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   }
@@ -9503,13 +9541,19 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   // Flagship flags: temporary/incognito, response style, effort, clarify cards, project workspace
   const isTemporaryChat = body.temporary === true || body.incognito === true;
   const responseStyle = normalizeResponseStyle(request.headers.get("X-Response-Style") || body.style || (body.mode === "study" ? "study" : "normal"));
-  const responseEffort = ["low", "medium", "high"].includes(String(body.effort || "").toLowerCase()) ? String(body.effort).toLowerCase() : (body.deepResearch === true || body.mode === "deep_research" ? "high" : "medium");
+  const responseEffort = ["low", "medium", "high", "xhigh"].includes(String(body.effort || "").toLowerCase()) ? String(body.effort).toLowerCase() : (body.bigBrain === true || body.mode === "think" ? "xhigh" : (body.deepResearch === true || body.mode === "deep_research" ? "high" : "medium"));
   if (body.clarifyAnswers && typeof body.clarifyAnswers === "object" && message) {
     const _ansPairs = Object.entries(body.clarifyAnswers).map(([k, v]) => "- " + k + ": " + (Array.isArray(v) ? v.join(", ") : String(v))).join("\n");
     if (_ansPairs) message = String(message) + "\n\n**User preferences from clarifying cards:**\n" + _ansPairs;
   }
   if (message && (body.clarify === true || body.mode === "clarify") && !body.clarifyAnswers) {
     return await handleClarifyAction(env2, auth, { ...body, message });
+  }
+  if (message && !image && (body.deeperSearch === true || body.mode === "deeper_search")) {
+    return await handleDeeperSearchAction(env2, auth, { ...body, query: message });
+  }
+  if (message && !image && (body.bigBrain === true || body.mode === "think" || responseEffort === "xhigh") && streamMode === "normal") {
+    return await handleBigBrainAction(env2, auth, { ...body, message, style: responseStyle });
   }
   if (message && !image && !body.clarifyAnswers && body.autoRoute !== false && streamMode === "normal") {
     const _arMsg = String(message).trim();
@@ -9646,6 +9690,18 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     }
   } catch (threadLoadErr) {
     console.error("thread load error", threadLoadErr && threadLoadErr.message);
+  }
+  // #2 Automatic Cross-Chat Semantic Recall when user refers to past conversations
+  let _recalledChats = [];
+  if (!isTemporaryChat && message && auth.userId && auth.userId !== "anonymous" && (body.recallHistory === true || /\b(last time|previously|earlier we|past chat|pichle chat|pichli baar|humne pehle|before we discussed|remember when we|we talked about|we fixed|previous conversation)\b/i.test(String(message)))) {
+    try {
+      const _histHits = await searchChatHistoryForUser(env2, auth.userId, message, 4);
+      if (_histHits.length) {
+        _recalledChats = _histHits;
+        const _histBlock = _histHits.map((h, i) => "[past:" + (i + 1) + "] (" + String(h.title || "Chat") + " · " + String(h.ts || "").slice(0, 10) + ")\nUser: " + h.user + "\nAssistant: " + h.assistant).join("\n\n");
+        sessionContext = (sessionContext ? sessionContext + "\n\n" : "") + "**RECALLED PAST CHATS (cite naturally when relevant):**\n" + _histBlock;
+      }
+    } catch (_) {}
   }
   // RAG auto-inject when body.rag === true or body.useRag === true
   let _ragSources = [];
@@ -10157,7 +10213,12 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   } catch (threadSaveErr) {
     console.error("thread save error", threadSaveErr && threadSaveErr.message);
   }
-  if (!isTemporaryChat) await saveToVectorDB(env2, auth.userId, message, { response: response.response?.substring(0, 500), type: "chat", intent: thinking.action });
+  if (!isTemporaryChat) {
+    await saveToVectorDB(env2, auth.userId, message, { response: response.response?.substring(0, 500), type: "chat", kind: "chat_turn", conversationId: conversationId || null, title: conversationTitle || String(message || "").slice(0, 60), intent: thinking.action });
+    if (auth.userId && auth.userId !== "anonymous") {
+      try { await appendHistoryRecallIndex(env2, auth.userId, { conversationId: conversationId || null, title: conversationTitle || String(message || "").slice(0, 60), user: String(message || "").slice(0, 500), assistant: String(response.response || "").slice(0, 700) }); } catch (_) {}
+    }
+  }
   const shouldReturnTTS = body.tts === true || request.headers.get("X-TTS") === "true";
   if (shouldReturnTTS) {
     const startTTS = Date.now();
@@ -10238,6 +10299,8 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     cached: _fromCache,
     autoRoute: _autoRoute,
     ...(_ragSources.length ? { ragSources: _ragSources } : {}),
+    ...(_recalledChats.length ? { recalledChats: _recalledChats } : {}),
+    ...(body.verifyCitations === true && Array.isArray(response.sources) && response.sources.length ? { citations: verifyClaimsAgainstSources(response.response, response.sources) } : {}),
     ...(body.projectId ? { projectId: String(body.projectId) } : {}),
     ...(response.researchPlan ? { researchPlan: response.researchPlan } : {}),
     latency: Date.now() - startTime,
@@ -12909,6 +12972,7 @@ function getResponseStylePrompt(style) {
 function getEffortPrompt(effort) {
   const e = String(effort || "medium").toLowerCase();
   if (e === "low") return "**EFFORT: LOW** — Respond quickly and directly without exhaustive elaboration.";
+  if (e === "xhigh") return "**EFFORT: XHIGH (BIG BRAIN)** — Perform rigorous multi-angle verification of logic, numbers, constraints, and edge cases before finalizing.";
   if (e === "high") return "**EFFORT: HIGH** — Think deeply before answering. Double-check edge cases, numbers, trade-offs, and structure thoroughly.";
   return "";
 }
@@ -13787,6 +13851,890 @@ async function handleVoiceNotesAction(env2, auth, body) {
   } catch (e) {
     return apiError("VOICE_NOTES_FAILED", e && e.message ? e.message : "failed", 502);
   }
+}
+
+// ── Frontier Pack 2026-12 Part 1 (#1 DeeperSearch, #2 Cross-Chat Recall, #3 Big Brain, #6 Citation Verifier) ──
+
+function stripHtmlTagsLite(s) {
+  return String(s || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+}
+
+// #6 Deterministic Claim-to-Quote Citation Verifier
+function verifyClaimsAgainstSources(answerText, sources) {
+  const ans = String(answerText || "").trim();
+  const srcList = (Array.isArray(sources) ? sources : []).map((s, idx) => ({
+    index: idx + 1,
+    title: String((s && (s.title || s.name)) || ("Source " + (idx + 1))),
+    url: String((s && (s.url || s.href || s.link)) || ""),
+    snippet: stripHtmlTagsLite((s && (s.snippet || s.content || s.text || s.description)) || "")
+  }));
+  if (!ans || !srcList.length) return { groundingScore: 0, claims: [], unverifiedNumbers: [], sourceCount: srcList.length };
+
+  const stop = new Set(["this","that","with","from","have","were","been","they","their","about","which","when","where","will","would","could","should","into","also","more","than","some","such","only","very","over","after","before","between","through","other","your","there","these","those","each","many","most","much","does","what","then"]);
+  const tokenize = (t) => String(t || "").toLowerCase().split(/[^a-z0-9\u0900-\u097f.%]+/).filter((w) => w.length >= 3 && !stop.has(w));
+  const rawSentences = ans.replace(/```[\s\S]*?```/g, " ").split(/(?<=[.!?।])\s+|\n+/).map((x) => x.replace(/^[-*#\d.)\s]+/, "").trim()).filter((x) => x.length >= 25 && x.length <= 320 && !/^sources?:/i.test(x));
+  const picked = rawSentences.slice(0, 8);
+  const allSnippetText = srcList.map((s) => s.snippet.toLowerCase()).join(" ");
+  const numMatches = [...new Set((ans.match(/\b\d{2,}(?:[.,]\d+)?%?\b/g) || []).filter((n) => n !== "2026" && n !== "2027" && n !== "2025"))].slice(0, 12);
+  const unverifiedNumbers = numMatches.filter((n) => !allSnippetText.includes(n.toLowerCase().replace(/,/g, "")) && !allSnippetText.includes(n.toLowerCase()));
+
+  const claims = picked.map((claim) => {
+    const cTokens = [...new Set(tokenize(claim))];
+    if (!cTokens.length) return { claim, status: "unverified", confidence: 0, sourceIndex: null, sourceTitle: null, sourceUrl: null, quote: null };
+    let best = null;
+    for (const s of srcList) {
+      if (!s.snippet) continue;
+      const sLow = s.snippet.toLowerCase();
+      let hits = 0;
+      for (const tok of cTokens) if (sLow.includes(tok)) hits++;
+      const score = hits / cTokens.length;
+      if (!best || score > best.score) best = { src: s, score, hits };
+    }
+    const conf = best ? Number(Math.min(1, best.score).toFixed(2)) : 0;
+    const status = conf >= 0.45 ? "supported" : (conf >= 0.22 ? "partial" : "unverified");
+    let quote = null;
+    if (best && best.src.snippet && status !== "unverified") {
+      const sParts = best.src.snippet.split(/(?<=[.!?])\s+/);
+      let bSent = sParts[0] || best.src.snippet;
+      let bHit = -1;
+      for (const sp of sParts) {
+        const spL = sp.toLowerCase();
+        const h = cTokens.reduce((acc, tok) => acc + (spL.includes(tok) ? 1 : 0), 0);
+        if (h > bHit) { bHit = h; bSent = sp; }
+      }
+      quote = bSent.trim().slice(0, 220);
+    }
+    return {
+      claim: claim.slice(0, 260),
+      status,
+      confidence: conf,
+      sourceIndex: best ? best.src.index : null,
+      sourceTitle: best ? best.src.title : null,
+      sourceUrl: best ? best.src.url : null,
+      quote
+    };
+  });
+  const totalWeight = claims.reduce((a, c) => a + (c.status === "supported" ? 1 : (c.status === "partial" ? 0.5 : 0)), 0);
+  const groundingScore = claims.length ? Math.round((totalWeight / claims.length) * 100) : 0;
+  return { groundingScore, supportedCount: claims.filter((c) => c.status === "supported").length, partialCount: claims.filter((c) => c.status === "partial").length, unverifiedCount: claims.filter((c) => c.status === "unverified").length, unverifiedNumbers, claims, sourceCount: srcList.length };
+}
+
+async function handleVerifyCitationsAction(env2, auth, body) {
+  const answer = String(body.answer || body.text || body.response || "").trim();
+  const sources = Array.isArray(body.sources) ? body.sources : [];
+  if (!answer || !sources.length) return apiError("VERIFY_INPUT_REQUIRED", "answer and non-empty sources array are required", 400);
+  const result = verifyClaimsAgainstSources(answer, sources);
+  return jsonResponse({ success: true, action: "verify_citations", ...result, schemaVersion: 2 });
+}
+
+// #1 Grok DeeperSearch + Live Social Pulse (HN Algolia + Reddit + 2-round gap loop)
+async function fetchSocialPulse(query) {
+  const q = encodeURIComponent(String(query || "").trim());
+  const items = [];
+  const [hnRes, rdRes] = await Promise.allSettled([
+    fetch("https://hn.algolia.com/api/v1/search?query=" + q + "&hitsPerPage=6", { signal: AbortSignal.timeout(5000) }).then((r) => r.ok ? r.json() : null),
+    fetch("https://www.reddit.com/search.json?q=" + q + "&sort=relevance&t=year&limit=5", { headers: { "User-Agent": "NexusAI/8.2 (+https://nexus-a1.apikeyakhilka.workers.dev)" }, signal: AbortSignal.timeout(5000) }).then((r) => r.ok ? r.json() : null)
+  ]);
+  if (hnRes.status === "fulfilled" && hnRes.value && Array.isArray(hnRes.value.hits)) {
+    for (const h of hnRes.value.hits.slice(0, 5)) {
+      const title = String(h.title || h.story_title || "").trim();
+      const url = h.url || ("https://news.ycombinator.com/item?id=" + h.objectID);
+      if (!title) continue;
+      items.push({ platform: "HackerNews", title, url, points: Number(h.points || 0), comments: Number(h.num_comments || 0), snippet: title + " (" + Number(h.points || 0) + " pts, " + Number(h.num_comments || 0) + " comments on HN)" });
+    }
+  }
+  if (rdRes.status === "fulfilled" && rdRes.value && rdRes.value.data && Array.isArray(rdRes.value.data.children)) {
+    for (const ch of rdRes.value.data.children.slice(0, 5)) {
+      const d = ch && ch.data;
+      if (!d || !d.title) continue;
+      const bodySnip = stripHtmlTagsLite(d.selftext || "").slice(0, 220);
+      items.push({ platform: "Reddit", title: String(d.title), url: "https://www.reddit.com" + String(d.permalink || ""), points: Number(d.score || 0), comments: Number(d.num_comments || 0), snippet: ("r/" + (d.subreddit || "") + ": " + d.title + (bodySnip ? " — " + bodySnip : "")).slice(0, 320) });
+    }
+  }
+  return items;
+}
+
+async function handleDeeperSearchAction(env2, auth, body) {
+  const query = String(body.query || body.message || "").trim();
+  if (!query) return apiError("QUERY_REQUIRED", "query or message is required", 400);
+  const started = Date.now();
+  const sources = [];
+  const seenUrls = new Set();
+  const pushSrc = (s) => {
+    const url = String((s && (s.url || s.href || s.link)) || "").trim();
+    const key = url || String((s && s.title) || "");
+    if (!key || seenUrls.has(key)) return;
+    seenUrls.add(key);
+    sources.push({ title: String((s && s.title) || url || "Source"), url, snippet: stripHtmlTagsLite((s && (s.snippet || s.content || s.text || s.description)) || "").slice(0, 500), platform: (s && s.platform) || "Web" });
+  };
+
+  // Round 1: Parallel web search + Live Social Pulse (HN + Reddit)
+  const [web1, social] = await Promise.allSettled([
+    Promise.race([performWebSearch(query), new Promise((_, rej) => setTimeout(() => rej(new Error("web1_timeout")), 7000))]),
+    fetchSocialPulse(query)
+  ]);
+  let scratchpad = "";
+  let webHits = 0;
+  if (web1.status === "fulfilled" && web1.value && web1.value.content) {
+    scratchpad += "## Round 1 — Web Findings\n" + String(web1.value.content).slice(0, 3500) + "\n\n";
+    for (const s of (web1.value.sources || [])) { pushSrc(s); webHits++; }
+  }
+  const socialItems = (social.status === "fulfilled" && Array.isArray(social.value)) ? social.value : [];
+  if (socialItems.length) {
+    scratchpad += "## Live Community Discourse (HN / Reddit)\n" + socialItems.map((it) => "- [" + it.platform + "] " + it.snippet + " (" + it.url + ")").join("\n") + "\n\n";
+    for (const it of socialItems) pushSrc(it);
+  }
+
+  // Gap Planner: ask fast LLM for 2 targeted follow-up gap queries
+  let gapQueries = [];
+  try {
+    const gapPrompt = "You are Grok DeeperSearch planner. Given query: " + JSON.stringify(query) + "\nFindings so far:\n" + scratchpad.slice(0, 1800) + "\nReturn ONLY a JSON array of exactly 2 concise follow-up web search queries that fill missing facts, benchmarks, or criticisms.";
+    const gapOut = await quantumAIOrchestrator(gapPrompt, [{ role: "user", content: gapPrompt }], { webSearch: false, priority: "speed", taskType: "general", env2 });
+    const parsed = tryParseJSON(String((gapOut && gapOut.response) || "").replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim());
+    if (Array.isArray(parsed)) gapQueries = parsed.map(String).filter((x) => x.length >= 4).slice(0, 2);
+  } catch (_) {}
+  if (!gapQueries.length) {
+    const yr = getCurrentDate().year;
+    gapQueries = [query + " benchmarks numbers " + yr, query + " criticisms limitations real world experience"];
+  }
+
+  // Round 2: Parallel gap-fill searches
+  const round2 = await Promise.allSettled(
+    gapQueries.map((gq) => Promise.race([performWebSearch(gq), new Promise((_, rej) => setTimeout(() => rej(new Error("gap_timeout")), 6000))]))
+  );
+  for (let i = 0; i < round2.length; i++) {
+    const r = round2[i];
+    if (r.status === "fulfilled" && r.value && r.value.content) {
+      scratchpad += "## Round 2 — Gap Fill: " + gapQueries[i] + "\n" + String(r.value.content).slice(0, 2400) + "\n\n";
+      for (const s of (r.value.sources || [])) { pushSrc(s); webHits++; }
+    }
+  }
+
+  const numbered = sources.slice(0, 14).map((s, i) => "[" + (i + 1) + "] (" + s.platform + ") " + s.title + " — " + s.url + (s.snippet ? "\n    " + s.snippet.slice(0, 220) : "")).join("\n");
+  const sys = getMasterPrompt() + "\n\nYou are running DeeperSearch (iterative multi-round research + live community sentiment).\nRequired GFM format:\n1. 3-sentence Executive Summary.\n2. `## Key Findings` (bullets + comparison table where helpful, inline `[1]`, `[2]` citations).\n3. `## Community Sentiment & Discourse` (summarize what developers/users say on Hacker News / Reddit, or note if limited).\n4. `## Gaps & Caveats`.\n5. `## Sources` with clickable `[Title](url)` links.\nNever invent numbers or URLs. Today: " + getCurrentDate().full;
+  const usr = "**Query:** " + query + "\n\n**Scratchpad:**\n" + scratchpad.slice(0, 7500) + "\n\n**Numbered Sources:**\n" + numbered;
+  const synth = await quantumAIOrchestrator(sys + "\n\n" + usr, [{ role: "system", content: sys }, { role: "user", content: usr }], { webSearch: false, priority: "quality", taskType: "general", env2 });
+  const report = String((synth && synth.response) || "").replace(/\u3010[^\u3011]*\u3011/g, "").trim();
+  const citations = verifyClaimsAgainstSources(report, sources.slice(0, 14));
+  const platforms = [...new Set(socialItems.map((x) => x.platform))];
+  return jsonResponse({
+    success: true,
+    action: "deeper_search",
+    query,
+    response: report,
+    report,
+    researchTrace: { rounds: 2, gapQueries, webHits, socialHits: socialItems.length, latencyMs: Date.now() - started },
+    sentiment: { platforms, discussions: socialItems.slice(0, 6) },
+    sources: sources.slice(0, 14),
+    citations,
+    presentation: buildPresentationHint(report, sources.slice(0, 14), null, []),
+    model: (synth && synth.model) || "auto",
+    schemaVersion: 2
+  });
+}
+
+// #2 Claude Chat History Search (Semantic Cross-Chat Recall)
+async function appendHistoryRecallIndex(env2, userId, turn) {
+  const key = "history_idx:" + userId;
+  const cur = (await env2.KV.get(key, { type: "json" })) || [];
+  const item = { id: crypto.randomUUID(), conversationId: turn.conversationId || null, title: String(turn.title || "Chat").slice(0, 80), user: String(turn.user || "").slice(0, 450), assistant: String(turn.assistant || "").slice(0, 650), ts: new Date().toISOString() };
+  await env2.KV.put(key, JSON.stringify([item].concat(Array.isArray(cur) ? cur : []).slice(0, 40)));
+}
+
+async function searchChatHistoryForUser(env2, userId, query, topK = 5) {
+  const results = [];
+  const seen = new Set();
+  if (env2.VECTOR && query) {
+    try {
+      const emb = await generateEmbedding(env2, query);
+      if (emb) {
+        const vals = Array.isArray(emb) ? emb : Object.values(emb);
+        const qRes = await env2.VECTOR.query(vals, { topK: 20, returnMetadata: "all" });
+        for (const m of (qRes && qRes.matches) || []) {
+          const md = m && m.metadata;
+          if (!md || md.userId !== userId) continue;
+          if (md.kind === "rag_doc") continue;
+          if (md.kind && md.kind !== "chat_turn" && md.type !== "chat") continue;
+          const sig = String(md.text || "").slice(0, 80).toLowerCase();
+          if (!sig || seen.has(sig)) continue;
+          seen.add(sig);
+          results.push({ conversationId: md.conversationId || null, title: String(md.title || "Past Chat"), user: String(md.text || ""), assistant: String(md.response || ""), ts: md.timestamp ? new Date(Number(md.timestamp)).toISOString() : "", score: Number((m.score || 0).toFixed(4)), source: "vectorize" });
+        }
+      }
+    } catch (_) {}
+  }
+  if (results.length < topK) {
+    try {
+      const idx = (await env2.KV.get("history_idx:" + userId, { type: "json" })) || [];
+      const lex = [];
+      for (const it of (Array.isArray(idx) ? idx : [])) {
+        const sig = String(it.user || "").slice(0, 80).toLowerCase();
+        if (!sig || seen.has(sig)) continue;
+        const sc = lexicalRagScore(query, (it.title || "") + " " + (it.user || "") + " " + (it.assistant || ""));
+        if (sc > 0) lex.push({ ...it, score: Number(sc.toFixed(4)), source: "lexical" });
+      }
+      lex.sort((a, b) => b.score - a.score);
+      for (const h of lex) {
+        if (results.length >= topK) break;
+        results.push(h);
+      }
+    } catch (_) {}
+  }
+  return results.sort((a, b) => b.score - a.score).slice(0, topK);
+}
+
+async function handleHistorySearchAction(env2, auth, body) {
+  if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const query = String(body.query || body.message || "").trim();
+  if (!query) return apiError("QUERY_REQUIRED", "query is required", 400);
+  const topK = Math.min(Math.max(Number(body.topK) || 5, 1), 15);
+  const results = await searchChatHistoryForUser(env2, auth.userId, query, topK);
+  return jsonResponse({ success: true, action: "history_search", query, results, total: results.length, schemaVersion: 2 });
+}
+
+// #3 Grok Think / Big Brain Multi-Pass Verify Loop (Draft -> Critique -> Refine)
+async function handleBigBrainAction(env2, auth, body) {
+  const message = String(body.message || body.prompt || body.query || "").trim();
+  if (!message) return apiError("MESSAGE_REQUIRED", "message is required", 400);
+  const styleHint = getResponseStylePrompt(body.style || "normal");
+  const sys = getMasterPrompt() + (styleHint ? "\n\n" + styleHint : "") + "\n\n**BIG BRAIN DRAFT:** Solve carefully, show exact reasoning steps where helpful, and check edge cases.";
+  const draftOut = await quantumAIOrchestrator(sys + "\n\n" + message, [{ role: "system", content: sys }, { role: "user", content: message }], { webSearch: false, priority: "quality", taskType: /code|bug|function|sql|api|typescript|python|js/i.test(message) ? "code" : "general", env2 });
+  const draft = String((draftOut && draftOut.response) || "").trim();
+  if (!draft) return apiError("BIG_BRAIN_FAILED", "Draft generation failed", 502);
+
+  let issues = [];
+  let confidence = 0.85;
+  let needsRevision = false;
+  let critiqueSummary = "Passed self-verification without material defects.";
+  try {
+    const critPrompt = "You are a strict independent reviewer. Audit this draft answer for factual errors, math/logic mistakes, broken code, missed edge cases, or unclear formatting.\nQuestion: " + JSON.stringify(message) + "\nDraft:\n" + draft.slice(0, 6000) + '\nReturn ONLY valid JSON: {"needsRevision":true/false,"confidence":0.0-1.0,"summary":"1-line verdict","issues":["specific issue 1"]}';
+    const critOut = await quantumAIOrchestrator(critPrompt, [{ role: "user", content: critPrompt }], { webSearch: false, priority: "speed", taskType: "general", env2 });
+    const parsed = parseJsonObjectFromText(critOut && critOut.response);
+    if (parsed) {
+      issues = Array.isArray(parsed.issues) ? parsed.issues.map(String).filter(Boolean).slice(0, 6) : [];
+      confidence = Math.min(Math.max(Number(parsed.confidence) || 0.8, 0), 1);
+      needsRevision = !!parsed.needsRevision || issues.length > 0;
+      if (parsed.summary) critiqueSummary = String(parsed.summary);
+    }
+  } catch (_) {}
+
+  let finalAnswer = draft;
+  let revised = false;
+  let passes = 2;
+  if (needsRevision) {
+    passes = 3;
+    try {
+      const refSys = getMasterPrompt() + "\n\nRevise the draft to fix every listed issue cleanly. Output ONLY the improved final answer in crisp GFM (do not mention the review process).";
+      const refUsr = "Question: " + message + "\n\nDraft:\n" + draft.slice(0, 6000) + "\n\nIssues to fix:\n" + issues.map((x) => "- " + x).join("\n");
+      const refOut = await quantumAIOrchestrator(refSys + "\n\n" + refUsr, [{ role: "system", content: refSys }, { role: "user", content: refUsr }], { webSearch: false, priority: "quality", taskType: "general", env2 });
+      const refTxt = String((refOut && refOut.response) || "").trim();
+      if (refTxt.length >= 2) { finalAnswer = refTxt; revised = true; }
+    } catch (_) {}
+  }
+
+  return jsonResponse({
+    success: true,
+    action: "big_brain",
+    response: finalAnswer,
+    effort: "xhigh",
+    verificationTrace: { mode: "big_brain", passes, issuesFound: issues, verdict: critiqueSummary, revised, confidence },
+    presentation: buildPresentationHint(finalAnswer, [], null, []),
+    model: (draftOut && draftOut.model) || "auto",
+    schemaVersion: 2
+  });
+}
+
+// ── Frontier Pack 2026-12 Part 2 (#4 Artifact Studio, #5 Cowork Workflows & Approvals) ──
+
+function safeJsonForScript(obj) {
+  return JSON.stringify(obj == null ? null : obj)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
+async function saveStandaloneStudioCanvas(env2, html) {
+  const canvasId = generateId();
+  await env2.KV.put("canvas:" + canvasId, html, { expirationTtl: 86400 });
+  const baseUrl = (typeof CONFIG !== "undefined" && CONFIG.WORKER_URL) ? CONFIG.WORKER_URL : "https://nexus-a1.apikeyakhilka.workers.dev";
+  return { canvasId, url: baseUrl + "/canvas/" + canvasId };
+}
+
+function buildSlidesCanvasHtml(spec) {
+  const title = String((spec && spec.title) || "Presentation Deck");
+  const subtitle = String((spec && spec.subtitle) || "Generated by NEXUS Artifact Studio");
+  const slides = (spec && Array.isArray(spec.slides) && spec.slides.length)
+    ? spec.slides.slice(0, 20)
+    : [
+        { title, subtitle, bullets: ["Executive overview", "Key highlights & takeaways", "Next steps"], note: "Opening slide" },
+        { title: "Key Takeaways", bullets: ["Structured zero-CDN deck", "Use arrows or tap buttons to navigate", "Press N for speaker notes"], note: "Summary slide" }
+      ];
+  const dataJson = safeJsonForScript({ title, subtitle, slides });
+  return [
+    '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
+    '<title>' + escapeHtmlCanvas(title) + '</title>',
+    '<style>',
+    '*{box-sizing:border-box}html,body{margin:0;height:100%;background:#070b14;color:#e2e8f0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}',
+    '.shell{display:flex;flex-direction:column;min-height:100vh;padding:18px;max-width:1040px;margin:0 auto;gap:14px}',
+    '.top{display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:13px;color:#94a3b8}',
+    '.brand{font-weight:700;color:#c7d2fe;letter-spacing:.03em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+    '.bar{height:4px;background:#1e293b;border-radius:99px;overflow:hidden}.fill{height:100%;background:linear-gradient(90deg,#6366f1,#22d3ee);transition:width .25s ease}',
+    '.stage{flex:1;display:flex;align-items:center;justify-content:center;min-height:360px}',
+    '.slide{width:100%;min-height:360px;background:radial-gradient(circle at top right,rgba(99,102,241,.22),transparent 48%),linear-gradient(155deg,#111827,#0b1120);border:1px solid #273449;border-radius:22px;padding:38px 34px;box-shadow:0 24px 60px rgba(0,0,0,.45);display:flex;flex-direction:column;justify-content:center}',
+    '.kicker{font-size:12px;text-transform:uppercase;letter-spacing:.12em;color:#818cf8;margin-bottom:10px;font-weight:700}',
+    'h1{margin:0 0 12px;font-size:clamp(24px,4vw,40px);line-height:1.15;color:#f8fafc}',
+    '.sub{font-size:16px;color:#94a3b8;margin-bottom:20px;line-height:1.45}',
+    'ul{margin:0;padding-left:22px;display:flex;flex-direction:column;gap:12px}li{font-size:clamp(15px,2vw,19px);line-height:1.45;color:#e2e8f0}',
+    '.notes{background:#0f172a;border:1px solid #334155;border-radius:14px;padding:12px 16px;font-size:13px;color:#cbd5e1;display:none}.notes.open{display:block}',
+    '.controls{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center}',
+    '.grp{display:flex;gap:8px;flex-wrap:wrap}',
+    'button{background:#111827;color:#e2e8f0;border:1px solid #334155;border-radius:10px;padding:9px 14px;cursor:pointer;font-size:13px;font-weight:600}',
+    'button:hover{border-color:#6366f1}button.pri{background:#4f46e5;border-color:#6366f1}',
+    '.grid{display:none;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px}.grid.open{display:grid}',
+    '.thumb{background:#0f172a;border:1px solid #334155;border-radius:12px;padding:12px;cursor:pointer;text-align:left}',
+    '.thumb.active{border-color:#6366f1;background:#1e1b4b}.thumb .tn{font-size:11px;color:#818cf8;margin-bottom:4px}.thumb .tt{font-size:13px;font-weight:600;color:#f1f5f9}',
+    '@media(max-width:600px){.slide{padding:24px 20px;min-height:320px}}',
+    '</style></head><body>',
+    '<div class="shell">',
+    '<div class="top"><span class="brand" id="deckTitle"></span><span id="cnt">1 / 1</span></div>',
+    '<div class="bar"><div class="fill" id="fill"></div></div>',
+    '<div class="stage" id="stage"><div class="slide" id="slide"></div></div>',
+    '<div class="grid" id="grid"></div>',
+    '<div class="notes" id="notes"></div>',
+    '<div class="controls"><div class="grp"><button id="prevBtn">Prev</button><button class="pri" id="nextBtn">Next</button></div><div class="grp"><button id="gridBtn">Overview</button><button id="notesBtn">Notes</button></div></div>',
+    '</div>',
+    '<script>',
+    'const DATA=' + dataJson + ';',
+    'const slides=Array.isArray(DATA.slides)?DATA.slides:[];',
+    'let idx=0,showNotes=false,showGrid=false;',
+    'const $=id=>document.getElementById(id);',
+    '$("deckTitle").textContent=DATA.title||"Presentation";',
+    'function render(){',
+    '  if(!slides.length)return;',
+    '  const s=slides[idx];',
+    '  $("cnt").textContent=(idx+1)+" / "+slides.length;',
+    '  $("fill").style.width=(((idx+1)/slides.length)*100).toFixed(1)+"%";',
+    '  const box=$("slide");box.textContent="";',
+    '  const k=document.createElement("div");k.className="kicker";k.textContent="Slide "+(idx+1)+(s.tag?" · "+s.tag:"");box.appendChild(k);',
+    '  const h=document.createElement("h1");h.textContent=s.title||"Untitled";box.appendChild(h);',
+    '  if(s.subtitle){const sb=document.createElement("div");sb.className="sub";sb.textContent=s.subtitle;box.appendChild(sb);}',
+    '  const bullets=Array.isArray(s.bullets)?s.bullets:[];',
+    '  if(bullets.length){const ul=document.createElement("ul");bullets.forEach(b=>{const li=document.createElement("li");li.textContent=String(b);ul.appendChild(li);});box.appendChild(ul);}',
+    '  const n=$("notes");n.textContent="Speaker notes: "+(s.note||"No notes for this slide.");n.classList.toggle("open",showNotes);',
+    '  $("stage").style.display=showGrid?"none":"flex";',
+    '  const g=$("grid");g.classList.toggle("open",showGrid);',
+    '  if(showGrid){g.textContent="";slides.forEach((sl,si)=>{const btn=document.createElement("button");btn.className="thumb"+(si===idx?" active":"");const tn=document.createElement("div");tn.className="tn";tn.textContent="Slide "+(si+1);const tt=document.createElement("div");tt.className="tt";tt.textContent=sl.title||"Untitled";btn.appendChild(tn);btn.appendChild(tt);btn.onclick=()=>{idx=si;showGrid=false;render();};g.appendChild(btn);});}',
+    '}',
+    'function go(d){if(!slides.length)return;idx=(idx+d+slides.length)%slides.length;render();}',
+    '$("prevBtn").onclick=()=>go(-1);',
+    '$("nextBtn").onclick=()=>go(1);',
+    '$("notesBtn").onclick=()=>{showNotes=!showNotes;render();};',
+    '$("gridBtn").onclick=()=>{showGrid=!showGrid;render();};',
+    'document.addEventListener("keydown",e=>{if(e.key==="ArrowRight"||e.key===" "){e.preventDefault();go(1);}else if(e.key==="ArrowLeft"){go(-1);}else if(e.key.toLowerCase()==="n"){showNotes=!showNotes;render();}else if(e.key.toLowerCase()==="g"){showGrid=!showGrid;render();}});',
+    'let tx=null;document.addEventListener("touchstart",e=>{tx=e.changedTouches[0].screenX;},{passive:true});',
+    'document.addEventListener("touchend",e=>{if(tx===null)return;const dx=e.changedTouches[0].screenX-tx;if(Math.abs(dx)>45)go(dx<0?1:-1);tx=null;},{passive:true});',
+    'render();',
+    '</script></body></html>'
+  ].join("");
+}
+
+function buildDashboardCanvasHtml(spec) {
+  const title = String((spec && spec.title) || "Analytics Dashboard");
+  const subtitle = String((spec && spec.subtitle) || "Interactive Zero-CDN Dashboard");
+  const kpis = (spec && Array.isArray(spec.kpis) && spec.kpis.length) ? spec.kpis.slice(0, 6) : [{ label: "Total Records", value: "1,240", delta: "+12%", positive: true }];
+  const barChart = (spec && spec.barChart && Array.isArray(spec.barChart.labels) && Array.isArray(spec.barChart.values)) ? spec.barChart : { title: "Breakdown", labels: ["Q1", "Q2", "Q3", "Q4"], values: [28, 44, 52, 68] };
+  const lineChart = (spec && spec.lineChart && Array.isArray(spec.lineChart.labels) && Array.isArray(spec.lineChart.values)) ? spec.lineChart : { title: "Trend", labels: ["Jan", "Feb", "Mar", "Apr", "May", "Jun"], values: [20, 26, 24, 34, 41, 49] };
+  const table = (spec && spec.table && Array.isArray(spec.table.columns) && Array.isArray(spec.table.rows)) ? spec.table : { title: "Details", columns: ["Segment", "Metric", "Status"], rows: [["Core", "68", "Active"]] };
+  const dataJson = safeJsonForScript({ title, subtitle, kpis, barChart, lineChart, table });
+  return [
+    '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
+    '<title>' + escapeHtmlCanvas(title) + '</title>',
+    '<style>',
+    '*{box-sizing:border-box}body{margin:0;background:#070b14;color:#e2e8f0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:20px}',
+    '.wrap{max-width:1120px;margin:0 auto;display:flex;flex-direction:column;gap:16px}',
+    'h1{margin:0;font-size:24px;color:#f8fafc}.sub{margin:4px 0 0;color:#94a3b8;font-size:13px}',
+    '.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:12px}',
+    '.card{background:#0f172a;border:1px solid #243044;border-radius:16px;padding:16px}',
+    '.kl{font-size:12px;color:#94a3b8;text-transform:uppercase;letter-spacing:.06em}.kv{font-size:26px;font-weight:800;margin:6px 0;color:#f8fafc}',
+    '.kd{display:inline-block;font-size:12px;font-weight:700;padding:2px 8px;border-radius:99px}.pos{background:rgba(34,197,94,.16);color:#4ade80}.neg{background:rgba(239,68,68,.16);color:#f87171}',
+    '.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}',
+    '.ctitle{font-size:14px;font-weight:700;color:#c7d2fe;margin-bottom:10px}svg{width:100%;height:auto;display:block}',
+    '.tbar{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}',
+    'input.srch{background:#020617;border:1px solid #334155;color:#e2e8f0;border-radius:10px;padding:8px 12px;font-size:13px;min-width:180px}',
+    '.twrap{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:10px 12px;border-bottom:1px solid #1e293b}',
+    'th{color:#94a3b8;cursor:pointer;user-select:none;white-space:nowrap}th:hover{color:#c7d2fe}tr:hover td{background:rgba(99,102,241,.06)}',
+    '</style></head><body>',
+    '<div class="wrap">',
+    '<div><h1 id="title"></h1><p class="sub" id="subtitle"></p></div>',
+    '<div class="kpis" id="kpis"></div>',
+    '<div class="charts"><div class="card"><div class="ctitle" id="barTitle"></div><div id="barBox"></div></div><div class="card"><div class="ctitle" id="lineTitle"></div><div id="lineBox"></div></div></div>',
+    '<div class="card"><div class="tbar"><div class="ctitle" style="margin:0" id="tblTitle"></div><input class="srch" id="srch" placeholder="Filter rows..."></div><div class="twrap"><table><thead id="thead"></thead><tbody id="tbody"></tbody></table></div></div>',
+    '</div>',
+    '<script>',
+    'const DATA=' + dataJson + ';',
+    'const $=id=>document.getElementById(id);',
+    'const SVG_NS="http://www.w3.org/2000/svg";',
+    'function elSvg(tag,attrs){const n=document.createElementNS(SVG_NS,tag);for(const k in attrs)n.setAttribute(k,String(attrs[k]));return n;}',
+    '$("title").textContent=DATA.title||"Dashboard";$("subtitle").textContent=DATA.subtitle||"";',
+    '(DATA.kpis||[]).forEach(k=>{const c=document.createElement("div");c.className="card";const l=document.createElement("div");l.className="kl";l.textContent=k.label||"";const v=document.createElement("div");v.className="kv";v.textContent=String(k.value??"");c.appendChild(l);c.appendChild(v);if(k.delta!=null){const d=document.createElement("span");const pos=k.positive!==false&&!String(k.delta).trim().startsWith("-");d.className="kd "+(pos?"pos":"neg");d.textContent=String(k.delta);c.appendChild(d);}$("kpis").appendChild(c);});',
+    'function drawBar(cfg,box){const labels=cfg.labels||[];const vals=(cfg.values||[]).map(v=>Number(v)||0);if(!vals.length)return;const W=460,H=220,pad=34,maxV=Math.max(1,...vals);const svg=elSvg("svg",{viewBox:"0 0 "+W+" "+H});for(let g=0;g<=3;g++){const y=pad+(H-pad*2)*(g/3);svg.appendChild(elSvg("line",{x1:pad,y1:y,x2:W-16,y2:y,stroke:"#1e293b","stroke-width":1}));}const slot=(W-pad-18)/vals.length;const bw=Math.max(12,slot*0.58);vals.forEach((v,i)=>{const bh=((v/maxV)*(H-pad*2));const x=pad+i*slot+(slot-bw)/2;const y=H-pad-bh;const r=elSvg("rect",{x:x.toFixed(1),y:y.toFixed(1),width:bw.toFixed(1),height:Math.max(2,bh).toFixed(1),rx:5,fill:"#6366f1"});const t=elSvg("title",{});t.textContent=(labels[i]||"")+": "+v;r.appendChild(t);svg.appendChild(r);const vl=elSvg("text",{x:(x+bw/2).toFixed(1),y:(y-6).toFixed(1),"text-anchor":"middle",fill:"#cbd5e1","font-size":10});vl.textContent=String(v);svg.appendChild(vl);const lb=elSvg("text",{x:(x+bw/2).toFixed(1),y:H-12,"text-anchor":"middle",fill:"#94a3b8","font-size":10});lb.textContent=String(labels[i]||"").slice(0,10);svg.appendChild(lb);});box.appendChild(svg);}',
+    'function drawLine(cfg,box){const labels=cfg.labels||[];const vals=(cfg.values||[]).map(v=>Number(v)||0);if(!vals.length)return;const W=460,H=220,pad=34,maxV=Math.max(1,...vals),minV=Math.min(0,...vals),span=Math.max(1,maxV-minV);const svg=elSvg("svg",{viewBox:"0 0 "+W+" "+H});for(let g=0;g<=3;g++){const y=pad+(H-pad*2)*(g/3);svg.appendChild(elSvg("line",{x1:pad,y1:y,x2:W-16,y2:y,stroke:"#1e293b","stroke-width":1}));}const step=vals.length>1?(W-pad-20)/(vals.length-1):0;const pts=vals.map((v,i)=>({x:pad+i*step,y:H-pad-((v-minV)/span)*(H-pad*2),v,l:labels[i]||""}));const lineD=pts.map((p,i)=>(i?"L":"M")+p.x.toFixed(1)+" "+p.y.toFixed(1)).join(" ");const areaD=lineD+" L"+pts[pts.length-1].x.toFixed(1)+" "+(H-pad)+" L"+pts[0].x.toFixed(1)+" "+(H-pad)+" Z";svg.appendChild(elSvg("path",{d:areaD,fill:"rgba(34,211,238,.14)"}));svg.appendChild(elSvg("path",{d:lineD,fill:"none",stroke:"#22d3ee","stroke-width":2.5,"stroke-linejoin":"round"}));pts.forEach(p=>{const c=elSvg("circle",{cx:p.x.toFixed(1),cy:p.y.toFixed(1),r:3.5,fill:"#f8fafc",stroke:"#22d3ee","stroke-width":2});const t=elSvg("title",{});t.textContent=p.l+": "+p.v;c.appendChild(t);svg.appendChild(c);const lb=elSvg("text",{x:p.x.toFixed(1),y:H-12,"text-anchor":"middle",fill:"#94a3b8","font-size":10});lb.textContent=String(p.l).slice(0,8);svg.appendChild(lb);});box.appendChild(svg);}',
+    '$("barTitle").textContent=(DATA.barChart&&DATA.barChart.title)||"Bar Chart";drawBar(DATA.barChart||{},$("barBox"));',
+    '$("lineTitle").textContent=(DATA.lineChart&&DATA.lineChart.title)||"Line Trend";drawLine(DATA.lineChart||{},$("lineBox"));',
+    'const cols=(DATA.table&&DATA.table.columns)||[];const rawRows=(DATA.table&&DATA.table.rows)||[];$("tblTitle").textContent=(DATA.table&&DATA.table.title)||"Table";',
+    'let sortCol=-1,sortAsc=true,filterTxt="";',
+    'function renderTable(){const th=$("thead"),tb=$("tbody");th.textContent="";tb.textContent="";const hr=document.createElement("tr");cols.forEach((c,ci)=>{const h=document.createElement("th");h.textContent=c+(sortCol===ci?(sortAsc?" ▲":" ▼"):"");h.onclick=()=>{if(sortCol===ci)sortAsc=!sortAsc;else{sortCol=ci;sortAsc=true;}renderTable();};hr.appendChild(h);});th.appendChild(hr);let rows=rawRows.slice();if(filterTxt){const q=filterTxt.toLowerCase();rows=rows.filter(r=>r.some(cell=>String(cell??"").toLowerCase().includes(q)));}if(sortCol>=0){rows.sort((a,b)=>{const av=a[sortCol]??"",bv=b[sortCol]??"";const an=Number(av),bn=Number(bv);if(!isNaN(an)&&!isNaN(bn)&&av!==""&&bv!=="")return sortAsc?an-bn:bn-an;return sortAsc?String(av).localeCompare(String(bv)):String(bv).localeCompare(String(av));});}rows.forEach(r=>{const tr=document.createElement("tr");cols.forEach((_,ci)=>{const td=document.createElement("td");td.textContent=String(r[ci]??"");tr.appendChild(td);});tb.appendChild(tr);});}',
+    '$("srch").oninput=e=>{filterTxt=e.target.value||"";renderTable();};renderTable();',
+    '</script></body></html>'
+  ].join("");
+}
+
+function buildSheetCanvasHtml(spec) {
+  const title = String((spec && spec.title) || "Interactive Sheet");
+  const columns = (spec && Array.isArray(spec.columns) && spec.columns.length) ? spec.columns.slice(0, 12) : ["Item", "Qty", "Price", "Total"];
+  const rows = (spec && Array.isArray(spec.rows) && spec.rows.length) ? spec.rows.slice(0, 30) : [["Alpha", 2, 150, "=B1*C1"], ["Beta", 4, 80, "=B2*C2"], ["Total", "=SUM(B1:B2)", "", "=SUM(D1:D2)"]];
+  const dataJson = safeJsonForScript({ title, columns, rows });
+  return [
+    '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
+    '<title>' + escapeHtmlCanvas(title) + '</title>',
+    '<style>',
+    '*{box-sizing:border-box}body{margin:0;background:#070b14;color:#e2e8f0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:18px}',
+    '.wrap{max-width:1080px;margin:0 auto;display:flex;flex-direction:column;gap:12px}',
+    '.head{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px}h1{margin:0;font-size:21px;color:#f8fafc}',
+    '.btns{display:flex;gap:8px;flex-wrap:wrap}button{background:#111827;color:#e2e8f0;border:1px solid #334155;border-radius:10px;padding:8px 13px;cursor:pointer;font-size:13px;font-weight:600}button.pri{background:#4f46e5;border-color:#6366f1}',
+    '.fbar{display:flex;align-items:center;gap:8px;background:#0f172a;border:1px solid #334155;border-radius:12px;padding:8px 12px}.cref{font-family:ui-monospace,monospace;color:#818cf8;font-weight:700;min-width:44px}.finput{flex:1;background:transparent;border:none;color:#f8fafc;font-family:ui-monospace,monospace;font-size:13px;outline:none}',
+    '.swrap{overflow:auto;border:1px solid #243044;border-radius:14px;background:#0f172a}',
+    'table{width:100%;border-collapse:collapse;min-width:520px}th,td{border:1px solid #1e293b;padding:0;min-width:96px}th{background:#111827;color:#94a3b8;font-size:12px;padding:8px 10px;text-align:left;font-weight:700}th.rn,td.rn{min-width:40px;width:40px;text-align:center;background:#111827;color:#64748b;font-size:12px;padding:6px}',
+    'td input{width:100%;border:none;background:transparent;color:#f1f5f9;padding:8px 10px;font-size:13px;outline:none}td input:focus{background:rgba(99,102,241,.14);box-shadow:inset 0 0 0 1.5px #6366f1}td.num input{color:#67e8f9;font-variant-numeric:tabular-nums}',
+    '.hint{font-size:12px;color:#64748b}',
+    '</style></head><body>',
+    '<div class="wrap">',
+    '<div class="head"><h1 id="title"></h1><div class="btns"><button id="addRow">+ Row</button><button class="pri" id="csvBtn">Export CSV</button></div></div>',
+    '<div class="fbar"><span class="cref" id="cref">A1</span><input class="finput" id="finput" placeholder="Select a cell or enter =SUM(B1:B3)"></div>',
+    '<div class="swrap"><table id="tbl"></table></div>',
+    '<div class="hint">Supported live formulas: =SUM(A1:A4), =AVG(A1:A4), =MIN(...), =MAX(...), =COUNT(...), and arithmetic like =B1*C1 or =B1+B2.</div>',
+    '</div>',
+    '<script>',
+    'const DATA=' + dataJson + ';',
+    'const cols=(DATA.columns||[]).slice();',
+    'const grid=(DATA.rows||[]).map(r=>cols.map((_,ci)=>r[ci]==null?"":String(r[ci])));',
+    'const $=id=>document.getElementById(id);',
+    '$("title").textContent=DATA.title||"Interactive Sheet";',
+    'let selR=0,selC=0;',
+    'const colName=c=>String.fromCharCode(65+c);',
+    'function parseRef(ref){const m=/^([A-Z]+)(\\d+)$/i.exec(ref.trim());if(!m)return null;const c=m[1].toUpperCase().charCodeAt(0)-65;const r=parseInt(m[2],10)-1;return(r>=0&&c>=0&&r<grid.length&&c<cols.length)?{r,c}:null;}',
+    'function expandRange(rng){const parts=rng.split(":");if(parts.length===1){const p=parseRef(parts[0]);return p?[p]:[];}const a=parseRef(parts[0]),b=parseRef(parts[1]);if(!a||!b)return[];const out=[];for(let r=Math.min(a.r,b.r);r<=Math.max(a.r,b.r);r++)for(let c=Math.min(a.c,b.c);c<=Math.max(a.c,b.c);c++)out.push({r,c});return out;}',
+    'function evalCell(r,c,seen){const raw=String((grid[r]&&grid[r][c])??"").trim();if(!raw.startsWith("="))return raw;const key=r+":"+c;if(seen.has(key))return"#CYCLE";seen.add(key);const expr=raw.slice(1).trim();const fnM=/^(SUM|AVG|AVERAGE|MIN|MAX|COUNT)\\(([^)]+)\\)$/i.exec(expr);if(fnM){const fn=fnM[1].toUpperCase();const cells=expandRange(fnM[2]);const nums=cells.map(p=>Number(evalCell(p.r,p.c,new Set(seen)))).filter(n=>!isNaN(n)&&isFinite(n));if(fn==="COUNT")return String(nums.length);if(!nums.length)return"0";if(fn==="SUM")return fmt(nums.reduce((a,b)=>a+b,0));if(fn==="AVG"||fn==="AVERAGE")return fmt(nums.reduce((a,b)=>a+b,0)/nums.length);if(fn==="MIN")return fmt(Math.min(...nums));if(fn==="MAX")return fmt(Math.max(...nums));}const replaced=expr.replace(/[A-Z]+\\d+/gi,tok=>{const p=parseRef(tok);if(!p)return"0";const v=Number(evalCell(p.r,p.c,new Set(seen)));return isNaN(v)?"0":String(v);});if(!/^[0-9.+\\-*/()\\s]+$/.test(replaced))return"#ERR";const val=calcArith(replaced);return val===null?"#ERR":fmt(val);}',
+    'function fmt(n){return Math.abs(n-Math.round(n))<1e-9?String(Math.round(n)):n.toFixed(2).replace(/\\.?0+$/,"");}',
+    'function calcArith(s){const toks=s.match(/\\d*\\.\\d+|\\d+|[()+\\-*/]/g)||[];let i=0;function parseE(){let v=parseT();while(toks[i]==="+"||toks[i]==="-"){const op=toks[i++];const r=parseT();v=op==="+"?v+r:v-r;}return v;}function parseT(){let v=parseF();while(toks[i]==="*"||toks[i]==="/"){const op=toks[i++];const r=parseF();v=op==="*"?v*r:(r===0?NaN:v/r);}return v;}function parseF(){if(toks[i]==="("){i++;const v=parseE();i++;return v;}if(toks[i]==="-"){i++;return -parseF();}return parseFloat(toks[i++]);}try{const out=parseE();return(i===toks.length&&isFinite(out))?out:null;}catch(_){return null;}}',
+    'function render(){const tbl=$("tbl");tbl.textContent="";const thead=document.createElement("thead");const hr=document.createElement("tr");const corner=document.createElement("th");corner.className="rn";corner.textContent="#";hr.appendChild(corner);cols.forEach((cn,ci)=>{const th=document.createElement("th");th.textContent=colName(ci)+" · "+cn;hr.appendChild(th);});thead.appendChild(hr);tbl.appendChild(thead);const tbody=document.createElement("tbody");grid.forEach((row,ri)=>{const tr=document.createElement("tr");const rn=document.createElement("td");rn.className="rn";rn.textContent=String(ri+1);tr.appendChild(rn);cols.forEach((_,ci)=>{const td=document.createElement("td");const raw=row[ci];const val=evalCell(ri,ci,new Set());if(String(raw).startsWith("="))td.className="num";const inp=document.createElement("input");inp.value=val;inp.onfocus=()=>{selR=ri;selC=ci;$("cref").textContent=colName(ci)+(ri+1);$("finput").value=grid[ri][ci];inp.value=grid[ri][ci];};inp.onblur=()=>{grid[ri][ci]=inp.value;render();};inp.onkeydown=e=>{if(e.key==="Enter"){inp.blur();}};td.appendChild(inp);tr.appendChild(td);});tbody.appendChild(tr);});tbl.appendChild(tbody);$("cref").textContent=colName(selC)+(selR+1);$("finput").value=(grid[selR]&&grid[selR][selC])||"";}',
+    '$("finput").onkeydown=e=>{if(e.key==="Enter"&&grid[selR]){grid[selR][selC]=$("finput").value;render();}};',
+    '$("addRow").onclick=()=>{grid.push(cols.map(()=>""));render();};',
+    '$("csvBtn").onclick=()=>{const lines=[cols.join(",")];grid.forEach((_,ri)=>lines.push(cols.map((__,ci)=>JSON.stringify(evalCell(ri,ci,new Set()))).join(",")));const blob=new Blob([lines.join("\\n")],{type:"text/csv"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="nexus-sheet.csv";a.click();};',
+    'render();',
+    '</script></body></html>'
+  ].join("");
+}
+
+function buildThree3dCanvasHtml(spec) {
+  const title = String((spec && spec.title) || "3D Interactive Viewer");
+  const subtitle = String((spec && spec.subtitle) || "Zero-CDN perspective engine — drag to orbit, scroll to zoom");
+  const validShapes = ["cube", "pyramid", "octahedron", "torus", "sphere", "helix", "bars3d"];
+  const shape = validShapes.includes(String((spec && spec.shape) || "").toLowerCase()) ? String(spec.shape).toLowerCase() : "octahedron";
+  const accentColor = /^#[0-9a-f]{6}$/i.test(String((spec && spec.accentColor) || "")) ? String(spec.accentColor) : "#6366f1";
+  const caption = String((spec && spec.caption) || "Drag to rotate in 3D");
+  const dataJson = safeJsonForScript({ title, subtitle, shape, accentColor, caption });
+  return [
+    '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
+    '<title>' + escapeHtmlCanvas(title) + '</title>',
+    '<style>',
+    '*{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(circle at top,#17203a,#070b14 65%);color:#e2e8f0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;display:flex;flex-direction:column;padding:16px;gap:12px}',
+    '.head{display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:8px;max-width:1000px;width:100%;margin:0 auto}',
+    'h1{margin:0;font-size:21px;color:#f8fafc}.sub{margin:3px 0 0;font-size:12px;color:#94a3b8}',
+    '.stage{flex:1;max-width:1000px;width:100%;margin:0 auto;position:relative;border:1px solid #243044;border-radius:20px;overflow:hidden;background:rgba(11,17,32,.75);min-height:380px}',
+    'canvas{display:block;width:100%;height:100%;min-height:380px;touch-action:none;cursor:grab}canvas:active{cursor:grabbing}',
+    '.cap{position:absolute;left:14px;bottom:12px;font-size:12px;color:#cbd5e1;background:rgba(2,6,23,.65);padding:5px 10px;border-radius:99px;border:1px solid #334155}',
+    '.bar{max-width:1000px;width:100%;margin:0 auto;display:flex;gap:8px;flex-wrap:wrap;align-items:center}',
+    'button,select{background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:10px;padding:8px 12px;font-size:13px;font-weight:600;cursor:pointer}button.on{background:#4f46e5;border-color:#6366f1}',
+    '</style></head><body>',
+    '<div class="head"><div><h1 id="title"></h1><p class="sub" id="subtitle"></p></div><select id="shapeSel"><option value="cube">Cube</option><option value="octahedron">Octahedron</option><option value="pyramid">Pyramid</option><option value="torus">Torus</option><option value="sphere">Sphere</option><option value="helix">DNA Helix</option><option value="bars3d">3D Bars</option></select></div>',
+    '<div class="stage"><canvas id="cv"></canvas><div class="cap" id="cap"></div></div>',
+    '<div class="bar"><button id="spinBtn" class="on">Auto-Rotate</button><button id="wireBtn">Wireframe</button><button id="zinBtn">Zoom +</button><button id="zoutBtn">Zoom -</button><button id="resetBtn">Reset</button></div>',
+    '<script>',
+    'const DATA=' + dataJson + ';',
+    'const $=id=>document.getElementById(id);',
+    '$("title").textContent=DATA.title||"3D Viewer";$("subtitle").textContent=DATA.subtitle||"";$("cap").textContent=DATA.caption||"";',
+    'const cv=$("cv"),ctx=cv.getContext("2d");',
+    'let rx=0.45,ry=0.65,zoom=1.0,autoSpin=true,wire=false,curShape=DATA.shape||"octahedron";',
+    '$("shapeSel").value=curShape;',
+    'function hexRgb(h){const s=h.replace("#","");return[parseInt(s.slice(0,2),16)||99,parseInt(s.slice(2,4),16)||102,parseInt(s.slice(4,6),16)||241];}',
+    'const baseRgb=hexRgb(DATA.accentColor||"#6366f1");',
+    'function makeMesh(kind){const v=[],f=[],e=[];const addQuad=(a,b,c,d)=>{f.push([a,b,c],[a,c,d]);};if(kind==="cube"){for(const x of[-1,1])for(const y of[-1,1])for(const z of[-1,1])v.push([x,y,z]);const q=[[0,1,3,2],[4,6,7,5],[0,4,5,1],[2,3,7,6],[0,2,6,4],[1,5,7,3]];q.forEach(p=>addQuad(...p));}else if(kind==="pyramid"){v.push([-1.1,-0.9,-1.1],[1.1,-0.9,-1.1],[1.1,-0.9,1.1],[-1.1,-0.9,1.1],[0,1.3,0]);f.push([0,1,4],[1,2,4],[2,3,4],[3,0,4],[0,3,2],[0,2,1]);}else if(kind==="octahedron"){v.push([1.4,0,0],[-1.4,0,0],[0,1.4,0],[0,-1.4,0],[0,0,1.4],[0,0,-1.4]);f.push([0,2,4],[4,2,1],[1,2,5],[5,2,0],[0,4,3],[4,1,3],[1,5,3],[5,0,3]);}else if(kind==="torus"){const R=1.15,r=0.42,nu=20,nv=12;for(let i=0;i<nu;i++){const u=i/nu*Math.PI*2;for(let j=0;j<nv;j++){const w=j/nv*Math.PI*2;v.push([(R+r*Math.cos(w))*Math.cos(u),r*Math.sin(w),(R+r*Math.cos(w))*Math.sin(u)]);}}for(let i=0;i<nu;i++)for(let j=0;j<nv;j++){const a=i*nv+j,b=((i+1)%nu)*nv+j,c=((i+1)%nu)*nv+((j+1)%nv),d=i*nv+((j+1)%nv);addQuad(a,b,c,d);}}else if(kind==="sphere"){const la=12,lo=18,rad=1.25;for(let i=0;i<=la;i++){const t=i/la*Math.PI;for(let j=0;j<lo;j++){const p=j/lo*Math.PI*2;v.push([rad*Math.sin(t)*Math.cos(p),rad*Math.cos(t),rad*Math.sin(t)*Math.sin(p)]);}}for(let i=0;i<la;i++)for(let j=0;j<lo;j++){const a=i*lo+j,b=(i+1)*lo+j,c=(i+1)*lo+((j+1)%lo),d=i*lo+((j+1)%lo);addQuad(a,b,c,d);}}else if(kind==="helix"){const n=30;for(let i=0;i<n;i++){const t=i/(n-1)*Math.PI*4;const y=(i/(n-1)-0.5)*2.8;const a=v.length;v.push([Math.cos(t),y,Math.sin(t)],[Math.cos(t+Math.PI),y,Math.sin(t+Math.PI)]);e.push([a,a+1]);if(i>0){e.push([a-2,a],[a-1,a+1]);}}}else if(kind==="bars3d"){const vals=[0.6,1.1,1.7,1.3,2.0];vals.forEach((h,i)=>{const ox=(i-2)*0.65,w=0.22,b=v.length;v.push([ox-w,-1,-w],[ox+w,-1,-w],[ox+w,-1,w],[ox-w,-1,w],[ox-w,-1+h,-w],[ox+w,-1+h,-w],[ox+w,-1+h,w],[ox-w,-1+h,w]);addQuad(b,b+1,b+5,b+4);addQuad(b+1,b+2,b+6,b+5);addQuad(b+2,b+3,b+7,b+6);addQuad(b+3,b,b+4,b+7);addQuad(b+4,b+5,b+6,b+7);});}return{v,f,e};}',
+    'let mesh=makeMesh(curShape);',
+    'function rot(p){const cy=Math.cos(ry),sy=Math.sin(ry),cx=Math.cos(rx),sx=Math.sin(rx);const x1=p[0]*cy-p[2]*sy,z1=p[0]*sy+p[2]*cy;const y2=p[1]*cx-z1*sx,z2=p[1]*sx+z1*cx;return[x1,y2,z2];}',
+    'function proj(p,w,h){const fov=Math.min(w,h)*0.85*zoom;const z=p[2]+4.4;const s=fov/Math.max(0.6,z);return[w/2+p[0]*s,h/2-p[1]*s,z];}',
+    'function resize(){const rect=cv.parentElement.getBoundingClientRect();const dpr=Math.min(2,window.devicePixelRatio||1);cv.width=Math.max(320,Math.floor(rect.width*dpr));cv.height=Math.max(320,Math.floor(rect.height*dpr));ctx.setTransform(dpr,0,0,dpr,0,0);}',
+    'function draw(){const w=cv.clientWidth||600,h=cv.clientHeight||380;ctx.clearRect(0,0,w,h);if(autoSpin)ry+=0.009;const tr=mesh.v.map(rot);const pr=tr.map(p=>proj(p,w,h));if(mesh.f.length){const tris=mesh.f.map(tri=>{const p0=tr[tri[0]],p1=tr[tri[1]],p2=tr[tri[2]];const ux=p1[0]-p0[0],uy=p1[1]-p0[1],uz=p1[2]-p0[2];const vx=p2[0]-p0[0],vy=p2[1]-p0[1],vz=p2[2]-p0[2];const nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;const nl=Math.hypot(nx,ny,nz)||1;const shade=Math.max(0.2,Math.min(1,(nx*0.35+ny*0.55-nz*0.75)/nl*0.5+0.55));const zAvg=(p0[2]+p1[2]+p2[2])/3;return{tri,shade,zAvg};}).sort((a,b)=>b.zAvg-a.zAvg);tris.forEach(t=>{const a=pr[t.tri[0]],b=pr[t.tri[1]],c=pr[t.tri[2]];ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.lineTo(c[0],c[1]);ctx.closePath();if(!wire){const r=Math.round(baseRgb[0]*t.shade),g=Math.round(baseRgb[1]*t.shade),bl=Math.round(baseRgb[2]*t.shade);ctx.fillStyle="rgba("+r+","+g+","+bl+",0.86)";ctx.fill();}ctx.strokeStyle=wire?"#818cf8":"rgba(255,255,255,.16)";ctx.lineWidth=wire?1.2:0.7;ctx.stroke();});}else{ctx.strokeStyle="#22d3ee";ctx.lineWidth=2.4;mesh.e.forEach(ed=>{const a=pr[ed[0]],b=pr[ed[1]];ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();});pr.forEach((p,i)=>{ctx.beginPath();ctx.arc(p[0],p[1],4.5,0,Math.PI*2);ctx.fillStyle=i%2===0?"#818cf8":"#22d3ee";ctx.fill();});}requestAnimationFrame(draw);}',
+    'let drag=false,lx=0,ly=0;cv.onpointerdown=e=>{drag=true;lx=e.clientX;ly=e.clientY;cv.setPointerCapture(e.pointerId);};cv.onpointermove=e=>{if(!drag)return;ry+=(e.clientX-lx)*0.01;rx+=(e.clientY-ly)*0.01;lx=e.clientX;ly=e.clientY;};cv.onpointerup=()=>{drag=false;};cv.onwheel=e=>{e.preventDefault();zoom=Math.max(0.45,Math.min(2.4,zoom*(e.deltaY>0?0.9:1.1)));};',
+    '$("spinBtn").onclick=()=>{autoSpin=!autoSpin;$("spinBtn").classList.toggle("on",autoSpin);};',
+    '$("wireBtn").onclick=()=>{wire=!wire;$("wireBtn").classList.toggle("on",wire);};',
+    '$("zinBtn").onclick=()=>{zoom=Math.min(2.4,zoom*1.18);};',
+    '$("zoutBtn").onclick=()=>{zoom=Math.max(0.45,zoom*0.85);};',
+    '$("resetBtn").onclick=()=>{rx=0.45;ry=0.65;zoom=1.0;autoSpin=true;$("spinBtn").classList.add("on");};',
+    '$("shapeSel").onchange=e=>{curShape=e.target.value;mesh=makeMesh(curShape);};',
+    'window.addEventListener("resize",resize);resize();requestAnimationFrame(draw);',
+    '</script></body></html>'
+  ].join("");
+}
+
+function defaultStudioData(template, prompt) {
+  const topic = String(prompt || "Overview").slice(0, 60);
+  if (template === "slides") {
+    return {
+      title: topic,
+      subtitle: "Generated by NEXUS Artifact Studio",
+      slides: [
+        { title: topic, subtitle: "Executive Deck", bullets: ["Problem & objective", "Core insights", "Recommended action plan"], note: "Introduce the topic clearly." },
+        { title: "Core Insights", bullets: ["Primary driver identified", "Key trade-offs mapped", "Measurable target outcomes"], note: "Highlight the strongest supporting point." },
+        { title: "Action Plan", bullets: ["Phase 1: Validate assumptions", "Phase 2: Build & ship MVP", "Phase 3: Measure & iterate"], note: "Close with clear owners and dates." }
+      ]
+    };
+  }
+  if (template === "dashboard") {
+    return {
+      title: topic + " Dashboard",
+      subtitle: "Interactive metrics preview",
+      kpis: [
+        { label: "Total Reach", value: "24.8K", delta: "+14.2%", positive: true },
+        { label: "Conversion", value: "4.6%", delta: "+0.8%", positive: true },
+        { label: "Latency", value: "182ms", delta: "-18%", positive: true },
+        { label: "Open Issues", value: "7", delta: "-2", positive: true }
+      ],
+      barChart: { title: "Quarterly Performance", labels: ["Q1", "Q2", "Q3", "Q4"], values: [32, 48, 61, 79] },
+      lineChart: { title: "Monthly Growth", labels: ["Jan", "Feb", "Mar", "Apr", "May", "Jun"], values: [18, 25, 29, 38, 44, 56] },
+      table: { title: "Key Segments", columns: ["Segment", "Value", "Growth", "Status"], rows: [["Mobile", "14,200", "+18%", "Healthy"], ["Web", "8,900", "+11%", "Growing"], ["API", "1,700", "+29%", "Scaling"]] }
+    };
+  }
+  if (template === "sheet") {
+    return {
+      title: topic + " Sheet",
+      columns: ["Item", "Qty", "Unit Cost", "Line Total"],
+      rows: [["Item A", 3, 1200, "=B1*C1"], ["Item B", 2, 2500, "=B2*C2"], ["Item C", 5, 400, "=B3*C3"], ["Total", "=SUM(B1:B3)", "", "=SUM(D1:D3)"]]
+    };
+  }
+  const shapeGuess = /helix|dna/i.test(topic) ? "helix" : /torus|donut|ring/i.test(topic) ? "torus" : /sphere|globe|planet|earth/i.test(topic) ? "sphere" : /pyramid/i.test(topic) ? "pyramid" : /bar|chart|graph/i.test(topic) ? "bars3d" : /cube|box/i.test(topic) ? "cube" : "octahedron";
+  return { title: topic + " (3D)", subtitle: "Zero-CDN perspective viewer", shape: shapeGuess, accentColor: "#6366f1", caption: "Drag to rotate · Scroll to zoom" };
+}
+
+async function handleArtifactStudioAction(env2, auth, body) {
+  const template = String(body.template || body.kind || "slides").toLowerCase().trim();
+  const allowed = ["slides", "dashboard", "sheet", "three3d"];
+  if (!allowed.includes(template)) {
+    return apiError("INVALID_TEMPLATE", "template must be one of: " + allowed.join(", "), 400);
+  }
+  const prompt = String(body.prompt || body.message || body.topic || body.title || "").trim();
+  if (!prompt && !body.data) {
+    return apiError("PROMPT_REQUIRED", "prompt (or data object) is required", 400);
+  }
+
+  let spec = (body.data && typeof body.data === "object") ? body.data : null;
+  let modelUsed = "direct";
+  if (!spec) {
+    const schemaHints = {
+      slides: '{"title":"...","subtitle":"...","slides":[{"title":"...","subtitle":"optional","bullets":["point 1","point 2","point 3"],"note":"speaker note"}]} (4-6 crisp slides)',
+      dashboard: '{"title":"...","subtitle":"...","kpis":[{"label":"...","value":"...","delta":"+12%","positive":true}],"barChart":{"title":"...","labels":["A","B","C","D"],"values":[10,20,30,40]},"lineChart":{"title":"...","labels":["Jan","Feb","Mar","Apr"],"values":[12,19,27,35]},"table":{"title":"...","columns":["Col1","Col2","Col3"],"rows":[["x","10","OK"]]}}',
+      sheet: '{"title":"...","columns":["Item","Qty","Unit Price","Total"],"rows":[["Item 1",2,100,"=B1*C1"],["Item 2",5,40,"=B2*C2"],["Total","=SUM(B1:B2)","","=SUM(D1:D2)"]]}',
+      three3d: '{"title":"...","subtitle":"...","shape":"cube|pyramid|octahedron|torus|sphere|helix|bars3d","accentColor":"#6366f1","caption":"short interactive caption"}'
+    };
+    const aiPrompt = "Generate structured JSON for a zero-CDN interactive " + template + " artifact.\nRequest: " + JSON.stringify(prompt) + "\nReply in the same language as the request.\nReturn ONLY valid JSON matching:\n" + schemaHints[template];
+    try {
+      const aiOut = await quantumAIOrchestrator(aiPrompt, [{ role: "user", content: aiPrompt }], { webSearch: false, priority: "speed", taskType: "general", env2 });
+      const parsed = parseJsonObjectFromText(aiOut && aiOut.response);
+      if (parsed && typeof parsed === "object") {
+        spec = parsed;
+        modelUsed = (aiOut && aiOut.model) || "auto";
+      }
+    } catch (_) {}
+  }
+  if (!spec) spec = defaultStudioData(template, prompt);
+  if (body.title) spec.title = String(body.title).slice(0, 100);
+
+  let html = "";
+  if (template === "slides") html = buildSlidesCanvasHtml(spec);
+  else if (template === "dashboard") html = buildDashboardCanvasHtml(spec);
+  else if (template === "sheet") html = buildSheetCanvasHtml(spec);
+  else html = buildThree3dCanvasHtml(spec);
+
+  const canvas = await saveStandaloneStudioCanvas(env2, html);
+  const title = String(spec.title || (template + " artifact"));
+  const md = "## " + title + " (*" + template + "*)\n[Open interactive " + template + "](" + canvas.url + ")\n\nZero-CDN sandboxed interactive artifact is ready (24h link).";
+  return jsonResponse({
+    success: true,
+    action: "artifact_studio",
+    template,
+    title,
+    canvas,
+    data: spec,
+    response: md,
+    presentation: { version: 1, kind: "artifact_studio", features: { hasCanvas: true, hasArtifact: true, template } },
+    model: modelUsed,
+    schemaVersion: 2
+  });
+}
+
+// ── #5 Cowork Multi-Step Workflows & Human-in-the-Loop Approvals Queue (0 KV.list()) ──
+
+async function saveWorkflowRecord(env2, userId, wf) {
+  await env2.KV.put("workflow:" + userId + ":" + wf.id, JSON.stringify(wf));
+  const idxKey = "workflows:user:" + userId;
+  const idx = (await env2.KV.get(idxKey, { type: "json" })) || [];
+  const meta = { id: wf.id, name: wf.name, description: wf.description || "", stepCount: Array.isArray(wf.steps) ? wf.steps.length : 0, lastStatus: wf.lastRun ? wf.lastRun.status : "idle", updatedAt: wf.updatedAt };
+  const next = [meta].concat((Array.isArray(idx) ? idx : []).filter((w) => w && w.id !== wf.id)).slice(0, 50);
+  await env2.KV.put(idxKey, JSON.stringify(next));
+}
+
+async function saveApprovalRecord(env2, userId, appr) {
+  await env2.KV.put("approval:" + userId + ":" + appr.id, JSON.stringify(appr));
+  const idxKey = "approvals:user:" + userId;
+  const idx = (await env2.KV.get(idxKey, { type: "json" })) || [];
+  const meta = { id: appr.id, workflowId: appr.workflowId, workflowName: appr.workflowName, runId: appr.runId, stepIndex: appr.stepIndex, stepName: appr.stepName, stepType: appr.stepType, preview: String(appr.preview || "").slice(0, 240), status: appr.status, decision: appr.decision || null, createdAt: appr.createdAt, decidedAt: appr.decidedAt || null };
+  const next = [meta].concat((Array.isArray(idx) ? idx : []).filter((a) => a && a.id !== appr.id)).slice(0, 50);
+  await env2.KV.put(idxKey, JSON.stringify(next));
+}
+
+async function runWorkflowFromStep(env2, auth, wf, run, startIdx, approvedStepIdx) {
+  const steps = Array.isArray(wf.steps) ? wf.steps : [];
+  for (let i = startIdx; i < steps.length; i++) {
+    const st = steps[i] || {};
+    const stepName = String(st.name || st.title || ("Step " + (i + 1)));
+    const stepType = String(st.type || (st.action ? "action" : "ai")).toLowerCase();
+    const needsGate = (approvedStepIdx !== i) && (
+      stepType === "approval" ||
+      st.requireApproval === true ||
+      (stepType === "action" && st.requireApproval !== false)
+    );
+    const prevContext = run.outputs.map((o) => "[" + o.stepName + "]: " + String(o.output || "").slice(0, 600)).join("\n");
+    const stepPrompt = String(st.prompt || st.description || stepName).replace(/\{\{input\}\}/g, String(run.input || ""));
+
+    if (needsGate) {
+      const apprId = "apr-" + crypto.randomUUID().slice(0, 12);
+      const preview = st.action
+        ? ("Execute action '" + st.action + "' for step '" + stepName + "'")
+        : (stepPrompt.slice(0, 220) || ("Approval required before: " + stepName));
+      const approval = {
+        id: apprId,
+        userId: auth.userId,
+        workflowId: wf.id,
+        workflowName: wf.name,
+        runId: run.id,
+        stepIndex: i,
+        stepName,
+        stepType,
+        action: st.action || null,
+        params: st.params || null,
+        preview,
+        status: "pending",
+        decision: null,
+        note: null,
+        createdAt: new Date().toISOString(),
+        decidedAt: null
+      };
+      run.status = "awaiting_approval";
+      run.pausedStepIndex = i;
+      run.pendingApprovalId = apprId;
+      run.updatedAt = new Date().toISOString();
+      wf.lastRun = run;
+      wf.updatedAt = run.updatedAt;
+      await saveApprovalRecord(env2, auth.userId, approval);
+      await saveWorkflowRecord(env2, auth.userId, wf);
+      return { status: "awaiting_approval", run, approval, pausedAtStep: stepName };
+    }
+
+    let outputText = "";
+    let stepMeta = {};
+    if (stepType === "note" || stepType === "approval") {
+      outputText = stepType === "approval"
+        ? ("Approved: " + stepName)
+        : (stepPrompt || ("Completed note step: " + stepName));
+    } else if (stepType === "search") {
+      try {
+        const sr = await Promise.race([performWebSearch(stepPrompt || wf.name), new Promise((_, rej) => setTimeout(() => rej(new Error("search_timeout")), 7000))]);
+        outputText = String((sr && sr.content) || "No search results.").slice(0, 1800);
+        stepMeta = { sourceCount: Array.isArray(sr && sr.sources) ? sr.sources.length : 0 };
+      } catch (e) {
+        outputText = "Search step skipped: " + String(e && e.message ? e.message : "error");
+      }
+    } else if (stepType === "action") {
+      const act = String(st.action || "log").toLowerCase();
+      if (act === "briefing_create" && st.params && st.params.title && st.params.prompt) {
+        const res = await handleBriefingCreate(env2, auth, st.params);
+        outputText = "Created briefing: " + st.params.title;
+        stepMeta = { status: res.status };
+      } else if (act === "deck_save" && st.params && Array.isArray(st.params.cards)) {
+        const saved = await saveSm2DeckRecord(env2, auth.userId, st.params);
+        outputText = "Saved SM-2 deck: " + saved.title + " (" + saved.cards.length + " cards)";
+        stepMeta = { deckId: saved.id };
+      } else {
+        outputText = "Approved action executed (audit log): " + act;
+        stepMeta = { executed: true, action: act, approved: true };
+      }
+    } else {
+      const prompt = (prevContext ? "Prior context:\n" + prevContext + "\n\n" : "") + (run.input ? "Workflow input: " + run.input + "\n\n" : "") + "Step task: " + stepPrompt;
+      try {
+        const aiOut = await quantumAIOrchestrator(prompt, [{ role: "user", content: prompt }], { webSearch: false, priority: "speed", taskType: "general", env2 });
+        outputText = String((aiOut && aiOut.response) || "").slice(0, 2000);
+        stepMeta = { model: (aiOut && aiOut.model) || "auto" };
+      } catch (e) {
+        outputText = "AI step failed: " + String(e && e.message ? e.message : "error");
+      }
+    }
+    run.outputs.push({ stepIndex: i, stepName, stepType, output: outputText, meta: stepMeta, completedAt: new Date().toISOString() });
+  }
+
+  run.status = "completed";
+  run.pausedStepIndex = null;
+  run.pendingApprovalId = null;
+  run.completedAt = new Date().toISOString();
+  run.updatedAt = run.completedAt;
+  wf.lastRun = run;
+  wf.updatedAt = run.completedAt;
+  await saveWorkflowRecord(env2, auth.userId, wf);
+  return { status: "completed", run, approval: null, pausedAtStep: null };
+}
+
+async function handleWorkflowCreate(env2, auth, body) {
+  if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const name = String(body.name || body.title || "").trim().slice(0, 80);
+  if (!name) return apiError("WORKFLOW_NAME_REQUIRED", "name is required", 400);
+  let steps = Array.isArray(body.steps) ? body.steps.slice(0, 10) : [];
+  if (!steps.length) {
+    const goal = String(body.prompt || body.description || name).trim();
+    steps = [
+      { name: "Draft Plan", type: "ai", prompt: "Create a crisp action plan for: " + goal, requireApproval: false },
+      { name: "Approve Execution", type: "approval", prompt: "Approve plan before finalizing: " + goal, requireApproval: true },
+      { name: "Record Outcome", type: "note", prompt: "Workflow approved and completed for: " + goal, requireApproval: false }
+    ];
+  } else {
+    steps = steps.map((s, idx) => ({
+      id: String((s && s.id) || ("s" + (idx + 1))),
+      name: String((s && (s.name || s.title)) || ("Step " + (idx + 1))).slice(0, 80),
+      type: String((s && s.type) || ((s && s.action) ? "action" : "ai")).toLowerCase(),
+      prompt: s && s.prompt ? String(s.prompt).slice(0, 1000) : "",
+      action: s && s.action ? String(s.action).slice(0, 60) : null,
+      params: s && s.params && typeof s.params === "object" ? s.params : null,
+      requireApproval: !!(s && (s.requireApproval === true || String(s.type || "").toLowerCase() === "approval" || (String(s.type || "").toLowerCase() === "action" && s.requireApproval !== false)))
+    }));
+  }
+  const id = devSlug(name) + "-" + Math.random().toString(36).slice(2, 7);
+  const now = new Date().toISOString();
+  const wf = { id, userId: auth.userId, name, description: String(body.description || "").slice(0, 300), steps, lastRun: null, createdAt: now, updatedAt: now };
+  await saveWorkflowRecord(env2, auth.userId, wf);
+  return jsonResponse({ success: true, action: "workflow_create", workflow: wf, schemaVersion: 2 });
+}
+
+async function handleWorkflowList(env2, auth) {
+  if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const workflows = (await env2.KV.get("workflows:user:" + auth.userId, { type: "json" })) || [];
+  return jsonResponse({ success: true, action: "workflow_list", workflows: Array.isArray(workflows) ? workflows : [], total: Array.isArray(workflows) ? workflows.length : 0, schemaVersion: 2 });
+}
+
+async function handleWorkflowRun(env2, auth, body) {
+  if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const id = String(body.workflowId || body.id || "");
+  if (!id) return apiError("WORKFLOW_ID_REQUIRED", "workflowId is required", 400);
+  const wf = await env2.KV.get("workflow:" + auth.userId + ":" + id, { type: "json" });
+  if (!wf) return apiError("WORKFLOW_NOT_FOUND", "No workflow with that id", 404);
+  const now = new Date().toISOString();
+  const run = {
+    id: "run-" + crypto.randomUUID().slice(0, 10),
+    workflowId: wf.id,
+    input: String(body.input || body.context || "").slice(0, 1000),
+    status: "running",
+    outputs: [],
+    pausedStepIndex: null,
+    pendingApprovalId: null,
+    startedAt: now,
+    updatedAt: now,
+    completedAt: null
+  };
+  const out = await runWorkflowFromStep(env2, auth, wf, run, 0, -1);
+  return jsonResponse({
+    success: true,
+    action: "workflow_run",
+    workflowId: wf.id,
+    runId: run.id,
+    status: out.status,
+    pausedAtStep: out.pausedAtStep,
+    approval: out.approval,
+    run: out.run,
+    schemaVersion: 2
+  });
+}
+
+async function handleApprovalsList(env2, auth) {
+  if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const raw = (await env2.KV.get("approvals:user:" + auth.userId, { type: "json" })) || [];
+  const approvals = Array.isArray(raw) ? raw : [];
+  const pendingCount = approvals.filter((a) => a && a.status === "pending").length;
+  return jsonResponse({ success: true, action: "approvals_list", approvals, pendingCount, total: approvals.length, schemaVersion: 2 });
+}
+
+async function handleApprovalDecide(env2, auth, body) {
+  if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const approvalId = String(body.approvalId || body.id || "");
+  const rawDecision = String(body.decision || "").toLowerCase().trim();
+  const decision = (rawDecision === "approve" || rawDecision === "approved") ? "approved" : ((rawDecision === "reject" || rawDecision === "rejected") ? "rejected" : "");
+  if (!approvalId || !decision) return apiError("APPROVAL_PARAMS_REQUIRED", "approvalId and decision ('approve' or 'reject') are required", 400);
+
+  const appr = await env2.KV.get("approval:" + auth.userId + ":" + approvalId, { type: "json" });
+  if (!appr) return apiError("APPROVAL_NOT_FOUND", "No approval request with that id", 404);
+  if (appr.status !== "pending") return apiError("ALREADY_DECIDED", "Approval already " + appr.status, 409);
+
+  appr.status = decision;
+  appr.decision = decision === "approved" ? "approve" : "reject";
+  appr.note = body.note ? String(body.note).slice(0, 300) : null;
+  appr.decidedAt = new Date().toISOString();
+  await saveApprovalRecord(env2, auth.userId, appr);
+
+  const wf = await env2.KV.get("workflow:" + auth.userId + ":" + appr.workflowId, { type: "json" });
+  if (!wf || !wf.lastRun || wf.lastRun.id !== appr.runId) {
+    return jsonResponse({ success: true, action: "approval_decide", decision, status: decision, approval: appr, run: null, schemaVersion: 2 });
+  }
+
+  if (decision === "rejected") {
+    wf.lastRun.status = "rejected";
+    wf.lastRun.pendingApprovalId = null;
+    wf.lastRun.updatedAt = appr.decidedAt;
+    wf.lastRun.outputs.push({ stepIndex: appr.stepIndex, stepName: appr.stepName, stepType: appr.stepType, output: "Rejected by user" + (appr.note ? ": " + appr.note : ""), completedAt: appr.decidedAt });
+    wf.updatedAt = appr.decidedAt;
+    await saveWorkflowRecord(env2, auth.userId, wf);
+    return jsonResponse({ success: true, action: "approval_decide", decision, status: "rejected", approval: appr, run: wf.lastRun, schemaVersion: 2 });
+  }
+
+  const resumed = await runWorkflowFromStep(env2, auth, wf, wf.lastRun, appr.stepIndex, appr.stepIndex);
+  return jsonResponse({
+    success: true,
+    action: "approval_decide",
+    decision,
+    status: resumed.status,
+    approval: appr,
+    nextApproval: resumed.approval,
+    run: resumed.run,
+    schemaVersion: 2
+  });
+}
+
+async function handleWorkflowDelete(env2, auth, body) {
+  if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const id = String(body.workflowId || body.id || "");
+  if (!id) return apiError("WORKFLOW_ID_REQUIRED", "workflowId is required", 400);
+  await env2.KV.delete("workflow:" + auth.userId + ":" + id);
+  const idx = (await env2.KV.get("workflows:user:" + auth.userId, { type: "json" })) || [];
+  await env2.KV.put("workflows:user:" + auth.userId, JSON.stringify((Array.isArray(idx) ? idx : []).filter((w) => w && w.id !== id)));
+  const aIdx = (await env2.KV.get("approvals:user:" + auth.userId, { type: "json" })) || [];
+  await env2.KV.put("approvals:user:" + auth.userId, JSON.stringify((Array.isArray(aIdx) ? aIdx : []).filter((a) => a && a.workflowId !== id)));
+  return jsonResponse({ success: true, action: "workflow_delete", deleted: id, schemaVersion: 2 });
 }
 
 export {
