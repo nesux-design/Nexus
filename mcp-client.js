@@ -601,7 +601,19 @@ export function extractMcpSourcesFromResult(mcpResult, limit = 8) {
       const urlRe = /https?:\/\/[^\s<>"')\]]+/gi;
       let u;
       while ((u = urlRe.exec(blob)) && out.length < limit) {
-        let href = u[0].replace(/[.,;:]+$/, "");
+        let href = String(u[0] || "")
+          .replace(/&amp;/gi, "&")
+          .replace(/\\+n$/gi, "")
+          .replace(/\\+["'\\]*$/g, "")
+          .replace(/["'\\),.;:]+$/g, "");
+        if (!href || /format=rss|\/rss\/search\?|bing\.com\/news\/search\?/i.test(href)) continue;
+        try {
+          const parsed = new URL(href);
+          if (parsed.protocol !== "http:" && parsed.protocol !== "https:") continue;
+          href = parsed.toString();
+        } catch (_) {
+          continue;
+        }
         push(href, href);
       }
     }
@@ -610,9 +622,17 @@ export function extractMcpSourcesFromResult(mcpResult, limit = 8) {
 }
 
 export function matchMcpFromMessage(message, mcpTools = []) {
-  const query = String(message || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const rawMessage = String(message || "");
+  const query = rawMessage.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
   if (!query || !Array.isArray(mcpTools) || !mcpTools.length) return null;
-  const hasActionVerb = /\b(list|show|get|fetch|search|find|create|update|delete|send|read|write|open|deploy|check|retrieve|add|remove|edit|comment|run|execute|view|look up|whoami|identity|profile|batao|dikhao)\b/i.test(query);
+
+  const explicitWebSearch = /\b(web\s+search|google\s+search|online\s+search|internet\s+(?:par|pe|search)|search\s+karke|search\s+karo|khojo|khoj\s+na|google\s+it|search\s+online)\b/i.test(query);
+  const explicitConnectorOrPlatform = /\b(mcp|connector|cloudflare|workers?|wrangler|pages|d1|r2|kv|dns|zones?|github|repos?|repositories|pull\s+requests?|prs?|vercel|netlify|supabase|linear|notion|stripe|sentry|atlassian|jira|confluence|asana|canva|slack|discord|airtable|dropbox|figma|hubspot|linkedin|spotify|twitch|zoom|android\s+sdk|firebase|google\s+cloud|gcp|vertex\s+ai|bigquery|cloud\s+run|gemini\s+api)\b/i.test(query);
+  const isSchoolOrGeneralQuery = /\b(cbse|ncert|icse|up\s+board|state\s+board|class\s+\d+|chapter\s+\d+|textbook|hindi\s+book|english\s+book|math\s+book|science\s+book|syllabus|homework|essay|poem|kahani|summary|weather|mausam|baarish|temperature|cricket|ipl|news|headline|recipe|movie|song)\b/i.test(query);
+  if ((explicitWebSearch || isSchoolOrGeneralQuery) && !explicitConnectorOrPlatform) return null;
+
+  const hasActionVerb = /\b(list|show|get|fetch|find|create|update|delete|send|read|write|open|deploy|check|retrieve|add|remove|edit|comment|run|execute|view|look up|whoami|identity|profile|batao|dikhao)\b/i.test(query);
+  const hasExplicitDocsIntent = /\b(docs|documentation|api\s+reference|sdk\s+reference|developer\s+docs)\b/i.test(query) || (explicitConnectorOrPlatform && /\b(search|docs|documentation|reference)\b/i.test(query));
   const wantsIdentity = /\b(whoami|identity|connected identity|profile|mera account|my account)\b/i.test(query);
   const candidates = [];
   for (const tool of mcpTools) {
@@ -622,19 +642,26 @@ export function matchMcpFromMessage(message, mcpTools = []) {
     const nameL = name.toLowerCase();
     const normalizedName = nameL.replace(/[_-]+/g, " ").replace(/[^a-z0-9 ]/g, " ").trim();
     const normalizedConnector = connector.toLowerCase().replace(/[_-]+/g, " ").replace(/[^a-z0-9 ]/g, " ").trim();
+    const connectorToken = normalizedConnector.split(/\s+/)[0] || "";
+    const connectorMentioned = (normalizedConnector && (" " + query + " ").includes(" " + normalizedConnector + " "))
+      || (connectorToken.length >= 4 && (" " + query + " ").includes(" " + connectorToken + " "));
     const description = String(tool.description || "").toLowerCase();
+    const isGenericSearchTool = /search|docs|query|find/.test(nameL);
+    if (isGenericSearchTool && !connectorMentioned && !explicitConnectorOrPlatform && !hasExplicitDocsIntent) {
+      continue;
+    }
     let score = 0;
-    if (normalizedName && (" " + query + " ").includes(" " + normalizedName + " ")) score += 6;
-    if (nameL.replace(/[_-]+/g, "") && query.replace(/\s+/g, "").includes(nameL.replace(/[_-]+/g, ""))) score += 5;
-    if (normalizedConnector && (" " + query + " ").includes(" " + normalizedConnector + " ")) score += 3;
+    if (normalizedName && normalizedName.length >= 4 && !/^(search|list|get|find|read|query|create|update|delete)$/.test(normalizedName) && (" " + query + " ").includes(" " + normalizedName + " ")) score += 6;
+    if (nameL.replace(/[_-]+/g, "").length >= 6 && !/^(search|list|fetch|query)/.test(nameL.replace(/[_-]+/g, "")) && query.replace(/\s+/g, "").includes(nameL.replace(/[_-]+/g, ""))) score += 5;
+    if (connectorMentioned) score += 3;
     // PHASE_B_DAY36 — explicit identity / whoami requests
     if (wantsIdentity && (nameL === "whoami" || nameL === "get_me" || nameL === "getme" || nameL === "me")) score += 10;
-    if (wantsIdentity && normalizedConnector && query.includes(normalizedConnector) && (nameL === "whoami" || nameL.includes("whoami"))) score += 5;
-    const terms = description.split(/[^a-z0-9]+/).filter(w => w.length >= 4 && !["with", "from", "that", "this", "your", "into", "user", "list", "data"].includes(w));
+    if (wantsIdentity && connectorMentioned && (nameL === "whoami" || nameL.includes("whoami"))) score += 5;
+    const terms = description.split(/[^a-z0-9]+/).filter(w => w.length >= 4 && !["with", "from", "that", "this", "your", "into", "user", "list", "data", "search", "find", "return", "results"].includes(w));
     for (const term of terms) if ((" " + query + " ").includes(" " + term + " ")) score += 0.2;
-    // PHASE_B_DAY44 — docs/search boost when user asks docs
-    if (/\b(docs|documentation|search)\b/i.test(query) && /docs|search/i.test(nameL)) score += 4;
-    if (score >= 5 || (score >= 2.5 && hasActionVerb) || (wantsIdentity && score >= 4)) {
+    // Docs/search boost ONLY when query genuinely references developer docs or a named connector/platform
+    if (hasExplicitDocsIntent && /docs|search/i.test(nameL) && (connectorMentioned || explicitConnectorOrPlatform)) score += 4;
+    if (score >= 5 || (score >= 3.2 && hasActionVerb && (connectorMentioned || explicitConnectorOrPlatform)) || (wantsIdentity && score >= 4)) {
       candidates.push({
         connector,
         name,

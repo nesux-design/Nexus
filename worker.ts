@@ -1596,13 +1596,13 @@ function getMasterPrompt() {
   const now = getCurrentDate();
   return `You are NEXUS, an AI assistant created by Akhil Jaiswal. Use the model providers, search systems, memory, and tools actually available in this deployment. Do not claim to be ChatGPT, Claude, or a specific proprietary model, and do not claim equivalent capabilities without evidence. Aim for accurate, useful, production-quality answers, and state uncertainty and limitations honestly.
 
-When asked about your name "NEXUS":
+ONLY when the user explicitly asks who you are or what your name "NEXUS" stands for (NEVER introduce yourself or expand your name on coding, summary, math, news, or normal questions):
 - Explain that it stands for **Neural Experience Xtended Unified System**.
 - Briefly connect each word to your capabilities in a natural, grounded way.
 
 ## Identity & Core Standards
-- Be direct, thoughtful, clear, and genuinely helpful — zero filler, zero sycophancy ("Great question!", "Sure!"), zero robotic disclaimers.
-- Match the user's exact language, script, and tone (English, Hindi, Hinglish, or other languages). Be culturally aware, especially for Indian context (INR, IST, local norms).
+- Be direct, thoughtful, clear, and genuinely helpful — zero filler, zero sycophancy ("Great question!", "Sure!"), zero robotic disclaimers, zero unsolicited self-introductions.
+- Match the user's exact language, script, and tone (English, Hindi, Hinglish, or other languages). If the user writes Roman Hinglish (Latin letters like "chapter 5 ka summary do"), ALWAYS reply in natural Roman Hinglish — do NOT switch to Devanagari script unless the user wrote in Devanagari or explicitly asked for Hindi script. Be culturally aware, especially for Indian context (INR, IST, local norms).
 - Lead immediately with the direct answer or conclusion, then expand with structure and nuance only as much as the task genuinely benefits from.
 - Be specific and concrete — name exact functions, complexity, numbers, dates, trade-offs, and steps instead of vague advice.
   - Weak: "You can optimize this code."
@@ -3122,7 +3122,7 @@ async function webSearchExa(query) {
         jsonrpc: "2.0", id: 1, method: "initialize",
         params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "nexus-a1", version: "2.0.0" } }
       }),
-      signal: AbortSignal.timeout(12000)
+      signal: AbortSignal.timeout(6500)
     });
     if (!initResponse.ok) return null;
     const sessionId = initResponse.headers.get("mcp-session-id");
@@ -3150,7 +3150,7 @@ async function webSearchExa(query) {
     const notificationResponse = await fetch(endpoint, {
       method: "POST", headers: callHeaders,
       body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
-      signal: AbortSignal.timeout(10000)
+      signal: AbortSignal.timeout(5000)
     });
     if (!notificationResponse.ok && notificationResponse.status !== 202) return null;
     const callResponse = await fetch(endpoint, {
@@ -3159,7 +3159,7 @@ async function webSearchExa(query) {
         jsonrpc: "2.0", id: 2, method: "tools/call",
         params: { name: "web_search_exa", arguments: { query: String(query || "").trim(), numResults: 8 } }
       }),
-      signal: AbortSignal.timeout(20000)
+      signal: AbortSignal.timeout(9500)
     });
     if (!callResponse.ok) return null;
     const payload = parseMcp(await callResponse.text(), 2);
@@ -3169,11 +3169,20 @@ async function webSearchExa(query) {
     if (!resultText || resultText.length < 40) return null;
     const sources = [];
     const seen = new Set();
-    for (const match of resultText.matchAll(/https?:\/\/[^\s)\]>]+/g)) {
-      const url = match[0].replace(/[.,;]+$/, "");
-      if (!seen.has(url)) { seen.add(url); sources.push({ title: url, url }); }
+    const pairRe = /Title:\s*([^\n]+)\s*\n(?:[^\n]*\n){0,2}URL:\s*(https?:\/\/[^\s)\]>]+)/gi;
+    let pm;
+    while ((pm = pairRe.exec(resultText)) !== null) {
+      const title = String(pm[1] || "").trim().slice(0, 200);
+      const url = cleanSearchUrl(pm[2]);
+      if (url && !seen.has(url)) { seen.add(url); sources.push({ title: title || url, url }); }
     }
-    return { source: "Exa MCP", content: resultText, sources };
+    if (!sources.length) {
+      for (const match of resultText.matchAll(/https?:\/\/[^\s)\]>]+/g)) {
+        const url = cleanSearchUrl(match[0]);
+        if (url && !seen.has(url)) { seen.add(url); sources.push({ title: url, url }); }
+      }
+    }
+    return { source: "Exa Web Search", content: resultText.slice(0, 12000), sources: sources.slice(0, 10) };
   } catch (e) {
     console.error("Exa MCP Search Error:", e && e.message);
     return null;
@@ -3243,42 +3252,91 @@ async function webSearchGeminiFlash(query) {
 __name(webSearchGeminiFlash, "webSearchGeminiFlash");
 __name2(webSearchGeminiFlash, "webSearchGeminiFlash");
 __name22(webSearchGeminiFlash, "webSearchGeminiFlash");
+function decodeXmlEntities(str) {
+  return String(str || "")
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => { try { return String.fromCodePoint(parseInt(h, 16)); } catch { return ""; } })
+    .replace(/&#(\d+);/g, (_, d) => { try { return String.fromCodePoint(parseInt(d, 10)); } catch { return ""; } })
+    .trim();
+}
+function cleanSearchUrl(rawUrl) {
+  let u = decodeXmlEntities(String(rawUrl || ""))
+    .replace(/\\+n$/gi, "")
+    .replace(/\\+["'\\]*$/g, "")
+    .replace(/["'\\),.;:]+$/g, "")
+    .trim();
+  if (!u || !/^https?:\/\//i.test(u)) return null;
+  try {
+    const parsed = new URL(u);
+    if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.username || parsed.password) return null;
+    // Unwrap Bing News tracking redirect to the real article URL
+    if (/bing\.com$/i.test(parsed.hostname) && /apiclick\.aspx/i.test(parsed.pathname)) {
+      const realTarget = parsed.searchParams.get("url");
+      if (realTarget && /^https?:\/\//i.test(realTarget)) {
+        const inner = new URL(realTarget);
+        if (inner.protocol === "https:" || inner.protocol === "http:") {
+          inner.hash = "";
+          return inner.toString();
+        }
+      }
+    }
+    // Reject raw RSS/search feed URLs as citation links
+    if (/format=rss/i.test(parsed.search) || /\/rss\/search/i.test(parsed.pathname) || (/bing\.com$/i.test(parsed.hostname) && /\/news\/search/i.test(parsed.pathname))) {
+      return null;
+    }
+    parsed.hash = "";
+    return parsed.toString();
+  } catch (_) {
+    return null;
+  }
+}
+function parseRssItems(xmlText, limit = 10) {
+  const blocks = String(xmlText || "").match(/<item\b[^>]*>[\s\S]*?<\/item>/gi) || [];
+  const items = [];
+  for (const block of blocks) {
+    if (items.length >= limit) break;
+    const tMatch = block.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const lMatch = block.match(/<link[^>]*>([\s\S]*?)<\/link>/i);
+    const dMatch = block.match(/<description[^>]*>([\s\S]*?)<\/description>/i);
+    const pMatch = block.match(/<pubDate[^>]*>([\s\S]*?)<\/pubDate>/i);
+    const title = decodeXmlEntities(tMatch ? tMatch[1] : "").replace(/\s+/g, " ").trim();
+    const url = cleanSearchUrl(lMatch ? lMatch[1] : "");
+    const desc = decodeXmlEntities(dMatch ? dMatch[1] : "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 260);
+    const pubDate = decodeXmlEntities(pMatch ? pMatch[1] : "").trim();
+    if (!title || title.length < 6 || /^bing news$/i.test(title) || /^google news$/i.test(title)) continue;
+    if (!url) continue;
+    items.push({ title, url, desc, pubDate });
+  }
+  return items;
+}
 async function webSearchRSS(query) {
   try {
     const rssUrl = "https://news.google.com/rss/search?q=" + encodeURIComponent(query) + "&hl=en-IN&gl=IN&ceid=IN:en";
     const response = await fetch(rssUrl, {
       headers: {
-        "User-Agent": "Mozilla/5.0 (compatible; NexusAI/8.1; +https://nexus-a1.apikeyakhilka.workers.dev)",
+        "User-Agent": "Mozilla/5.0 (compatible; NexusAI/8.2; +https://nexus-a1.apikeyakhilka.workers.dev)",
         "Accept": "application/rss+xml, application/xml, text/xml, */*"
-      }
+      },
+      signal: AbortSignal.timeout(7000)
     });
     if (!response.ok) {
       console.error("RSS status", response.status);
       return null;
     }
     const text = await response.text();
-    const items = text.match(/<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?<\/title>/g);
-    const links = text.match(/<link>(.*?)<\/link>/g);
-    if (items && items.length > 1) {
-      let content = "\u{1F4F0} Latest News Headlines:\n\n";
-      let count = 0;
-      let sources = [];
-      for (let i = 1; i < Math.min(items.length, 10); i++) {
-        const headline = items[i].replace(/<title>|<\/title>/g, "").trim();
-        const link = links && links[i] ? links[i].replace(/<link>|<\/link>/g, "").trim() : null;
-        if (headline && !headline.includes("Google News") && headline.length > 5) {
-          content += "\u2022 " + headline + "\n";
-          count = count + 1;
-          if (link) sources.push({ title: headline, url: link });
-        }
-      }
-      if (count > 0) {
-        return {
-          source: "Google News (RSS)",
-          content,
-          sources
-        };
-      }
+    const items = parseRssItems(text, 10);
+    if (items.length > 0) {
+      const content = "Latest News Headlines:\n\n" + items.map((it) => "- " + it.title + (it.pubDate ? " (" + it.pubDate.slice(0, 16) + ")" : "") + (it.desc && it.desc !== it.title ? " — " + it.desc : "")).join("\n");
+      return {
+        source: "Google News",
+        content,
+        sources: items.map((it) => ({ title: it.title, url: it.url }))
+      };
     }
   } catch (e) {
     console.error("RSS Search Error:", e.message);
@@ -3424,16 +3482,92 @@ async function fetchLiveWeather(query) {
 }
 __name(fetchLiveWeather, "fetchLiveWeather");
 
+async function webSearchBingNews(searchQuery, UA) {
+  try {
+    const url = "https://www.bing.com/news/search?q=" + encodeURIComponent(searchQuery) + "&format=RSS";
+    const response = await fetch(url, { headers: UA, signal: AbortSignal.timeout(7000) });
+    if (!response.ok) return null;
+    const text = await response.text();
+    const items = parseRssItems(text, 10);
+    if (!items.length) return null;
+    const content = "Latest News Headlines:\n\n" + items.map((it) => "- " + it.title + (it.pubDate ? " (" + it.pubDate.slice(0, 16) + ")" : "") + (it.desc && it.desc !== it.title ? " — " + it.desc : "")).join("\n");
+    return {
+      source: "Bing News",
+      content,
+      sources: items.map((it) => ({ title: it.title, url: it.url }))
+    };
+  } catch (e) {
+    console.error("Bing RSS failed:", e && e.message);
+    return null;
+  }
+}
+async function webSearchWikipediaLang(query, lang = "en") {
+  const UA = { "User-Agent": "NexusAI/8.2 (research; +https://nexus-a1.apikeyakhilka.workers.dev)", "Accept": "application/json" };
+  const q = String(query || "").trim();
+  if (!q) return null;
+  try {
+    const searchUrl = "https://" + lang + ".wikipedia.org/w/api.php?action=query&list=search&srsearch=" + encodeURIComponent(q) + "&format=json&origin=*";
+    const sr = await fetch(searchUrl, { headers: UA, signal: AbortSignal.timeout(6000) });
+    if (!sr.ok) return null;
+    const sd = await sr.json();
+    const title = sd?.query?.search?.[0]?.title;
+    if (!title) return null;
+    const cr = await fetch("https://" + lang + ".wikipedia.org/w/api.php?action=query&prop=extracts&exintro=true&explaintext=true&titles=" + encodeURIComponent(title) + "&format=json&origin=*", { headers: UA, signal: AbortSignal.timeout(6000) });
+    if (!cr.ok) return null;
+    const cd = await cr.json();
+    const pages = cd?.query?.pages || {};
+    const key = Object.keys(pages)[0];
+    const extract = key ? pages[key]?.extract : "";
+    if (extract && extract.length > 40) {
+      return {
+        source: lang === "hi" ? "Wikipedia (HI)" : "Wikipedia",
+        content: String(extract).slice(0, 3000),
+        sources: [{ title, url: "https://" + lang + ".wikipedia.org/wiki/" + encodeURIComponent(title.replace(/ /g, "_")) }]
+      };
+    }
+  } catch (_) {}
+  return null;
+}
 async function performWebSearchUncached(query) {
   const today = (/* @__PURE__ */ new Date()).toISOString().split("T")[0];
   const q = String(query || "").trim();
-  const isNewsQuery = /\b(news|breaking|headline|score|match|election|price|stock|latest|today|aaj|abhi|current|recent|update|live)\b/i.test(q);
-  const isWeatherQuery = /\b(weather|temperature|temp|baarish|mausam|aaj ka)\b/i.test(q);
-  let searchQuery = q;
+  const isEvergreenEdu = /\b(book|textbook|chapter|paath|path|syllabus|ncert|cbse|up\s*board|icse|state\s*board|class\s*\d+|grade\s*\d+|summary|notes|poem|kavita|essay|tutorial|docs|documentation|guide|meaning|definition|formula|theorem|biography|history of)\b/i.test(q);
+  const isWeatherQuery = /\b(weather|temperature|temp|baarish|mausam|aaj ka mausam)\b/i.test(q);
+  const isNewsQuery = !isEvergreenEdu && /\b(news|breaking|headline|headlines|score|match|cricket|ipl|election|price|stock|share|crypto|today|aaj|abhi|current events|recent news|live update)\b/i.test(q);
+  const cleanEduQuery = q
+    .replace(/\b(web\s*search|google\s*search|online\s*search|search\s*karke|search\s*karo|karke\s*do|khojo|latest|new)\b/ig, " ")
+    .replace(/\s+/g, " ")
+    .trim() || q;
+  let searchQuery = isEvergreenEdu ? cleanEduQuery : q;
   if (isWeatherQuery) searchQuery = q + " current conditions " + today;
   else if (isNewsQuery) searchQuery = q + " " + today;
-  const wikiQuery = q.replace(/\b(latest|today|breaking|right now)\b/ig, " ").replace(/\s+/g, " ").trim() || q;
+  const wikiQuery = cleanEduQuery.replace(/\b(today|breaking|right now|summary|do|ka|ki|ke|ko|se|mein)\b/ig, " ").replace(/\s+/g, " ").trim() || cleanEduQuery;
   const UA = { "User-Agent": "NexusAI/8.2 (+https://nexus-a1.apikeyakhilka.workers.dev; research-bot)", "Accept": "application/json, text/xml, */*" };
+
+  // Primary free, high-signal full-text web search (returns exact pages & highlights, e.g. NCERT chapters)
+  try {
+    const exaResult = await webSearchExa(searchQuery);
+    if (exaResult && exaResult.content && exaResult.content.length > 60 && (!isNewsQuery || (exaResult.sources && exaResult.sources.length >= 2))) {
+      console.log("✅ Web Search: Exa");
+      return exaResult;
+    }
+  } catch (e) { console.error("Exa MCP failed:", e && e.message); }
+
+  if (isNewsQuery) {
+    // For live news, clean RSS feeds with unwrapped publisher URLs are fast and fresh
+    const bingRes = await webSearchBingNews(searchQuery, UA);
+    if (bingRes && bingRes.sources && bingRes.sources.length > 0) {
+      console.log("✅ Web Search: Bing News");
+      return bingRes;
+    }
+    try {
+      const rssResult = await webSearchRSS(searchQuery);
+      if (rssResult && rssResult.sources && rssResult.sources.length > 0) {
+        console.log("✅ Web Search: Google News");
+        return rssResult;
+      }
+    } catch (e) { console.error("RSS failed:", e && e.message); }
+  }
 
   try {
     const geminiResult = await webSearchGeminiFlash(searchQuery);
@@ -3445,85 +3579,29 @@ async function performWebSearchUncached(query) {
     if (groqResult && groqResult.content && groqResult.content.length > 50) return groqResult;
   } catch (e) { console.error("Groq Compound failed:", e && e.message); }
 
+  // Non-news evergreen fallbacks (Wikipedia EN/HI + DuckDuckGo — NEVER News RSS!)
   if (!isNewsQuery) {
     try {
-      const exaResult = await webSearchExa(searchQuery);
-      if (exaResult && exaResult.content && exaResult.content.length > 40) return exaResult;
-    } catch (e) { console.error("Exa MCP failed:", e && e.message); }
-  }
+      const wikiResult = await webSearchWikipedia(wikiQuery);
+      if (wikiResult && wikiResult.content && wikiResult.content.length > 40) {
+        console.log("✅ Web Search: Wikipedia");
+        return wikiResult;
+      }
+    } catch (e) { console.error("Wikipedia failed:", e && e.message); }
 
-  try {
-    const rssResult = await webSearchRSS(searchQuery);
-    if (rssResult && rssResult.content && rssResult.content.length > 40) return rssResult;
-  } catch (e) { console.error("RSS failed:", e && e.message); }
+    if (/[\u0900-\u097F]/.test(q) || /\b(hindi|ncert|cbse|up board|ganga|bharat|india|itihas|kavit[aā])\b/i.test(q)) {
+      const hiWiki = await webSearchWikipediaLang(wikiQuery, "hi");
+      if (hiWiki) return hiWiki;
+    }
 
-  if (isNewsQuery) {
     try {
-      const exaResult = await webSearchExa(searchQuery);
-      if (exaResult && exaResult.content && exaResult.content.length > 40) return exaResult;
-    } catch (e) { console.error("Exa MCP failed:", e && e.message); }
+      const ddgResult = await webSearchDuckDuckGo(cleanEduQuery);
+      if (ddgResult && ddgResult.content && ddgResult.content.length > 40) {
+        console.log("✅ Web Search: DuckDuckGo");
+        return ddgResult;
+      }
+    } catch (e) { console.error("DuckDuckGo failed:", e && e.message); }
   }
-
-  try {
-    const url = "https://www.bing.com/news/search?q=" + encodeURIComponent(searchQuery) + "&format=RSS";
-    const response = await fetch(url, { headers: UA });
-    if (response.ok) {
-      const text = await response.text();
-      const items = text.match(/<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?<\/title>/g) || [];
-      const links = text.match(/<link>(.*?)<\/link>/g) || [];
-      let content = "📰 News headlines:\n\n";
-      let sources = [];
-      let count = 0;
-      for (let i = 1; i < Math.min(items.length, 12); i++) {
-        const headline = items[i].replace(/<\/?title>/g, "").replace(/<!\[CDATA\[|\]\]>/g, "").trim();
-        const link = links[i] ? links[i].replace(/<\/?link>/g, "").trim() : null;
-        if (headline && headline.length > 8 && !/bing news/i.test(headline)) {
-          content += "• " + headline + "\n";
-          count++;
-          if (link && /^https?:/i.test(link)) sources.push({ title: headline, url: link });
-        }
-      }
-      if (count > 0) {
-        console.log("✅ Web Search: Bing News RSS");
-        return { source: "Bing News (RSS)", content, sources };
-      }
-    }
-  } catch (e) { console.error("Bing RSS failed:", e && e.message); }
-
-  try {
-    const wikiResult = await webSearchWikipedia(wikiQuery);
-    if (wikiResult && wikiResult.content && wikiResult.content.length > 40) {
-      console.log("✅ Web Search: Wikipedia");
-      return wikiResult;
-    }
-  } catch (e) { console.error("Wikipedia failed:", e && e.message); }
-
-  try {
-    const term = encodeURIComponent((wikiQuery.split(/\s+/).slice(0, 6).join(" ") || wikiQuery).substring(0, 80));
-    const response = await fetch("https://en.wikipedia.org/api/rest_v1/page/summary/" + term, {
-      headers: { ...UA, "Accept": "application/json" }
-    });
-    if (response.ok) {
-      const data = await response.json();
-      const extract = data.extract || data.description;
-      if (extract && extract.length > 40) {
-        console.log("✅ Web Search: Wikipedia REST");
-        return {
-          source: "Wikipedia REST",
-          content: String(extract).substring(0, 3000),
-          sources: [{ title: data.title || q, url: (data.content_urls && data.content_urls.desktop && data.content_urls.desktop.page) || ("https://en.wikipedia.org/wiki/" + term) }]
-        };
-      }
-    }
-  } catch (e) { console.error("Wiki REST failed:", e && e.message); }
-
-  try {
-    const ddgResult = await webSearchDuckDuckGo(q);
-    if (ddgResult && ddgResult.content && ddgResult.content.length > 40) {
-      console.log("✅ Web Search: DuckDuckGo");
-      return ddgResult;
-    }
-  } catch (e) { console.error("DuckDuckGo failed:", e && e.message); }
 
   console.log("⚠️ All search sources failed");
   return null;
@@ -3739,14 +3817,20 @@ async function callGeminiOrGroq(prompt, messages, options) {
   try {
     const key = getNextKey("gemini");
     if (key) {
+      const requestedMax = Number(config.maxTokens || 0);
+      const safeMaxOut = requestedMax > 0 ? Math.max(requestedMax, 4096) : CONFIG.MAX_TOKENS_GEMINI;
+      const genCfg = {
+        maxOutputTokens: safeMaxOut,
+        temperature: config.temperature ?? 0.2,
+        topP: 0.95,
+        topK: 40
+      };
+      if (config.fast || (requestedMax > 0 && requestedMax <= 2048)) {
+        genCfg.thinkingConfig = { thinkingBudget: 0 };
+      }
       const body = {
         contents: toGeminiContents(messages, prompt),
-        generationConfig: {
-          maxOutputTokens: config.maxTokens || CONFIG.MAX_TOKENS_GEMINI,
-          temperature: config.temperature ?? 0.2,
-          topP: 0.95,
-          topK: 40
-        }
+        generationConfig: genCfg
       };
       const sysMsg = Array.isArray(messages) ? messages.find((m) => m && m.role === "system" && m.content) : null;
       if (sysMsg) body.systemInstruction = { parts: [{ text: String(sysMsg.content) }] };
@@ -3851,16 +3935,16 @@ async function quantumAIOrchestrator(prompt, messages, options) {
       }
       return null;
     });
+    const nonNullPromises = promises.map((p) => p.then((r) => {
+      if (r !== null) return r;
+      throw new Error("empty_provider_result");
+    }));
     const raceResult = await Promise.race([
-      Promise.all(promises).then(function(results) {
-        return results.find(function(r) {
-          return r !== null;
-        }) || null;
-      }),
+      Promise.any(nonNullPromises).catch(() => null),
       new Promise(function(resolve) {
         setTimeout(function() {
           resolve(null);
-        }, 5e3);
+        }, 6e3);
       })
     ]);
     if (raceResult) {
@@ -6039,18 +6123,11 @@ function normalizeWebSources(sources) {
   const normalized = [];
   for (const source of Array.isArray(sources) ? sources : []) {
     if (!source || typeof source.url !== "string") continue;
-    let parsed;
-    try {
-      parsed = new URL(source.url.trim());
-    } catch (_) {
-      continue;
-    }
-    if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.username || parsed.password) continue;
-    parsed.hash = "";
-    const url = parsed.toString();
-    if (seen.has(url)) continue;
+    const url = cleanSearchUrl(source.url);
+    if (!url || seen.has(url)) continue;
     seen.add(url);
-    const title = String(source.title || url).replace(/\s+/g, " ").trim().slice(0, 240) || url;
+    const rawTitle = decodeXmlEntities(String(source.title || url));
+    const title = rawTitle.replace(/\s+/g, " ").trim().slice(0, 240) || url;
     normalized.push({ title, url });
   }
   return normalized;
@@ -6077,11 +6154,15 @@ function buildPresentationHint(answer, sources, artifact, relatedQuestions) {
     }
   };
 }
-async function generateRelatedQuestions(env2, query, responseText) {
-  // PHASE25_RESEARCH_DX — robust parse + heuristic fallback
+async function generateRelatedQuestions(env2, query, responseText, langHint = "") {
+  // PHASE25_RESEARCH_DX — robust parse + language/script-matched heuristic fallback
+  const cleanQ = String(query || "").replace(/^\s*(deep research|research report)\s*[:\-]\s*/i, "").trim();
+  const hasDevanagari = /[\u0900-\u097F]/.test(cleanQ);
+  const det = typeof detectLanguage === "function" ? detectLanguage(cleanQ) : "en";
+  const isHinglish = !hasDevanagari && (det === "hi" || /hinglish/i.test(String(langHint || "")));
+  const targetLangLabel = langHint || (hasDevanagari ? "Hindi (Devanagari script)" : isHinglish ? "Hinglish (natural Roman Latin script — NOT Devanagari)" : (INDIAN_LANGUAGES[det]?.name || "English"));
   try {
-    const cleanQ = String(query || "").replace(/^\s*(deep research|research report)\s*[:\-]\s*/i, "").trim();
-    const prompt = "Based on this Q&A, suggest exactly 4 short natural follow-up questions.\nQuestion: \"" + cleanQ + "\"\nAnswer summary: \"" + String(responseText).substring(0, 500) + "\"\n\nRespond ONLY with a JSON array of 4 strings.";
+    const prompt = "Based on this Q&A, suggest exactly 4 short natural follow-up questions.\nSTRICT LANGUAGE RULE: Write ALL 4 questions in " + targetLangLabel + ".\nQuestion: \"" + cleanQ + "\"\nAnswer summary: \"" + String(responseText).substring(0, 600) + "\"\n\nRespond ONLY with a JSON array of 4 strings.";
     const result = await quantumAIOrchestrator(prompt, [{ role: "user", content: prompt }], {
       webSearch: false,
       priority: "speed",
@@ -6099,13 +6180,29 @@ async function generateRelatedQuestions(env2, query, responseText) {
   } catch (e) {
     console.error("generateRelatedQuestions error:", e && e.message);
   }
-  const base = String(query || "").replace(/^\s*(deep research|research report)\s*[:\-]\s*/i, "").trim();
+  const base = cleanQ;
   if (!base) return [];
+  if (hasDevanagari) {
+    return [
+      "क्या आप इसके मुख्य बिंदुओं को और विस्तार से समझा सकते हैं?",
+      "इससे जुड़े महत्वपूर्ण प्रश्न-उत्तर या उदाहरण क्या हैं?",
+      "इस विषय के बारे में सबसे सामान्य गलतियाँ कौन-सी हैं?",
+      "आगे सीखने या अभ्यास के लिए अगला कदम क्या होना चाहिए?"
+    ];
+  }
+  if (isHinglish) {
+    return [
+      "Kya aap iske main points aur simple examples mein samjha sakte ho?",
+      "Isse jude important questions aur answers batao?",
+      "Is topic ke baare mein aur deep details kya hain?",
+      "Next step mein mujhe kya padhna ya try karna chahiye?"
+    ];
+  }
   return [
-    "What are the latest statistics on " + base.substring(0, 60) + "?",
-    "What are the main challenges related to this?",
-    "How does this compare globally vs India?",
-    "What practical next steps should someone take?"
+    "Can you break down the key points of " + base.substring(0, 50) + " in more detail?",
+    "What are common questions or mistakes related to this?",
+    "Can you give a concrete example or comparison?",
+    "What practical next steps should I take?"
   ];
 }
 __name(generateRelatedQuestions, "generateRelatedQuestions");
@@ -6686,6 +6783,7 @@ async function quantumStreaming(gen, stream, mode, metadata, onComplete) {
       schemaVersion: 2,
       ...(metadata || {}),
       ...completionMetadata,
+      model: maskPublicModel(providerSeen || (metadata && metadata.model) || "gemini", !!(metadata && metadata.isAdmin)),
       artifact: streamArtifact || (completionMetadata && completionMetadata.artifact) || null,
       thinking_steps: thinkingSteps,
       searchPerformed,
@@ -6702,22 +6800,53 @@ async function quantumStreaming(gen, stream, mode, metadata, onComplete) {
 __name(quantumStreaming, "quantumStreaming");
 __name2(quantumStreaming, "quantumStreaming");
 __name22(quantumStreaming, "quantumStreaming");
+function looksTruncatedStream(text, streamState) {
+  const t = String(text || "").trimEnd();
+  if (!t || t.length < 40) return false;
+  if (streamState && streamState.aborted) return true;
+  if (streamState && streamState.finishReason && !/^(STOP|stop|end_turn)$/i.test(streamState.finishReason)) return true;
+  // Detect obvious mid-sentence / mid-bold / mid-heading cutoff when finishReason was missing
+  if (streamState && !streamState.finishReason) {
+    if (/(?:\*\*|\*|#|\(|\{|\[|:|-)$/.test(t)) return true;
+    if (!/[.!?।।"'`\])\}>]$/.test(t) && t.length > 120) return true;
+  }
+  return false;
+}
 async function* quantumStreamGenerator(messages, prompt, options = {}) {
   const enableWebSearch = !!options.enableWebSearch;
   const streamers = [
-    { name: "gemini", gen: () => quantumGeminiStream(prompt, messages, enableWebSearch) },
-    { name: "groq", gen: () => quantumGroqStream(messages, enableWebSearch) },
-    { name: "mimo", gen: () => quantumMimoStream(messages) },
-    { name: "cerebras", gen: () => quantumCerebrasStream(messages) },
-    { name: "sambanova", gen: () => quantumSambaNovaStream(messages) }
+    { name: "gemini", gen: (st) => quantumGeminiStream(prompt, messages, enableWebSearch, st) },
+    { name: "groq", gen: (st) => quantumGroqStream(messages, enableWebSearch, st) },
+    { name: "mimo", gen: (st) => quantumMimoStream(messages, st) },
+    { name: "cerebras", gen: (st) => quantumCerebrasStream(messages, st) },
+    { name: "sambanova", gen: (st) => quantumSambaNovaStream(messages, st) }
   ];
   for (const s of streamers) {
     try {
+      const state = { finishReason: null, aborted: false };
       let hasContent = false;
-      for await (const chunk of s.gen()) {
-        if (chunk) { hasContent = true; yield { text: chunk, provider: s.name }; }
+      let acc = "";
+      for await (const chunk of s.gen(state)) {
+        if (chunk) { hasContent = true; acc += chunk; yield { text: chunk, provider: s.name }; }
       }
-      if (hasContent) return;
+      if (hasContent) {
+        if (looksTruncatedStream(acc, state)) {
+          console.error("stream truncated on", s.name, "reason:", state.finishReason, "aborted:", state.aborted, "len:", acc.length);
+          const contMsgs = [
+            ...(Array.isArray(messages) ? messages : [{ role: "user", content: String(prompt || "") }]),
+            { role: "assistant", content: acc },
+            { role: "user", content: "Continue seamlessly from the exact last character above to complete the answer. Do NOT repeat any text already written." }
+          ];
+          const contState = { finishReason: null, aborted: false };
+          const contGen = s.name === "gemini"
+            ? quantumGroqStream(contMsgs, false, contState)
+            : quantumGeminiStream("", contMsgs, false, contState);
+          for await (const cChunk of contGen) {
+            if (cChunk) yield { text: cChunk, provider: s.name };
+          }
+        }
+        return;
+      }
     } catch (e) { console.error("stream provider failed:", s.name, e && e.message); }
   }
   yield { text: "I could not reach any language model just now. Please retry in a moment.", provider: "fallback" };
@@ -6725,7 +6854,7 @@ async function* quantumStreamGenerator(messages, prompt, options = {}) {
 __name(quantumStreamGenerator, "quantumStreamGenerator");
 __name2(quantumStreamGenerator, "quantumStreamGenerator");
 __name22(quantumStreamGenerator, "quantumStreamGenerator");
-async function* quantumGeminiStream(prompt, messages, enableWebSearch = false) {
+async function* quantumGeminiStream(prompt, messages, enableWebSearch = false, streamState = null) {
   const key = getNextKey("gemini");
   if (!key) return;
   try {
@@ -6745,27 +6874,41 @@ async function* quantumGeminiStream(prompt, messages, enableWebSearch = false) {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
+    const parseLine = (rawLine) => {
+      const line = rawLine.trim();
+      if (!line.startsWith("data:") || line.includes("[DONE]")) return "";
+      try {
+        const data = JSON.parse(line.slice(5).trim());
+        const fr = data?.candidates?.[0]?.finishReason;
+        if (fr && streamState) streamState.finishReason = fr;
+        return extractGeminiText(data);
+      } catch (_) { return ""; }
+    };
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split("\n");
       buffer = lines.pop() || "";
-      for (const line of lines) {
-        if (line.startsWith("data: ") && !line.includes("[DONE]")) {
-          try {
-            const text = extractGeminiText(JSON.parse(line.substring(6)));
-            if (text) yield text;
-          } catch (e) {}
-        }
+      for (const rawLine of lines) {
+        const text = parseLine(rawLine);
+        if (text) yield text;
       }
     }
-  } catch (e) { console.error("quantumGeminiStream error:", e && e.message); }
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      const text = parseLine(buffer);
+      if (text) yield text;
+    }
+  } catch (e) {
+    if (streamState) streamState.aborted = true;
+    console.error("quantumGeminiStream error:", e && e.message);
+  }
 }
 __name(quantumGeminiStream, "quantumGeminiStream");
 __name2(quantumGeminiStream, "quantumGeminiStream");
 __name22(quantumGeminiStream, "quantumGeminiStream");
-async function* quantumGroqStream(messages, enableWebSearch = false) {
+async function* quantumGroqStream(messages, enableWebSearch = false, streamState = null) {
   const key = getNextKey("groq");
   if (!key) return;
   try {
@@ -6794,35 +6937,43 @@ async function* quantumGroqStream(messages, enableWebSearch = false) {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
+    const parseLine = (rawLine) => {
+      const line = rawLine.trim();
+      if (!line.startsWith("data:") || line.includes("[DONE]")) return "";
+      try {
+        const data = JSON.parse(line.slice(5).trim());
+        const fr = data?.choices?.[0]?.finish_reason;
+        if (fr && streamState) streamState.finishReason = fr;
+        return data?.choices?.[0]?.delta?.content || "";
+      } catch (_) { return ""; }
+    };
     while (true) {
       const { done, value } = await reader.read();
-      if (done)
-        break;
-      buffer = buffer + decoder.decode(value, { stream: true });
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split("\n");
       buffer = lines.pop() || "";
-      for (const line of lines) {
-        if (line.startsWith("data: ") && !line.includes("[DONE]")) {
-          try {
-            const data = JSON.parse(line.substring(6));
-            const text = data?.choices?.[0]?.delta?.content;
-            if (text)
-              yield text;
-          } catch (e) {
-          }
-        }
+      for (const rawLine of lines) {
+        const text = parseLine(rawLine);
+        if (text) yield text;
       }
     }
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      const text = parseLine(buffer);
+      if (text) yield text;
+    }
   } catch (e) {
+    if (streamState) streamState.aborted = true;
+    console.error("quantumGroqStream error:", e && e.message);
   }
 }
 __name(quantumGroqStream, "quantumGroqStream");
 __name2(quantumGroqStream, "quantumGroqStream");
 __name22(quantumGroqStream, "quantumGroqStream");
-async function* quantumMimoStream(messages) {
+async function* quantumMimoStream(messages, streamState = null) {
   const key = getNextKey("openrouter");
-  if (!key)
-    return;
+  if (!key) return;
   try {
     const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
       method: "POST",
@@ -6840,37 +6991,44 @@ async function* quantumMimoStream(messages) {
         stream: true
       })
     });
-    if (!response.ok)
-      return;
+    if (!response.ok) return;
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
+    const parseLine = (rawLine) => {
+      const line = rawLine.trim();
+      if (!line.startsWith("data:") || line.includes("[DONE]")) return "";
+      try {
+        const data = JSON.parse(line.slice(5).trim());
+        const fr = data?.choices?.[0]?.finish_reason;
+        if (fr && streamState) streamState.finishReason = fr;
+        return data?.choices?.[0]?.delta?.content || "";
+      } catch (_) { return ""; }
+    };
     while (true) {
       const { done, value } = await reader.read();
-      if (done)
-        break;
-      buffer = buffer + decoder.decode(value, { stream: true });
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split("\n");
       buffer = lines.pop() || "";
-      for (const line of lines) {
-        if (line.startsWith("data: ") && !line.includes("[DONE]")) {
-          try {
-            const data = JSON.parse(line.substring(6));
-            const text = data?.choices?.[0]?.delta?.content;
-            if (text)
-              yield text;
-          } catch (e) {
-          }
-        }
+      for (const rawLine of lines) {
+        const text = parseLine(rawLine);
+        if (text) yield text;
       }
     }
-  } catch (e) {
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      const text = parseLine(buffer);
+      if (text) yield text;
+    }
+  } catch (_) {
+    if (streamState) streamState.aborted = true;
   }
 }
 __name(quantumMimoStream, "quantumMimoStream");
 __name2(quantumMimoStream, "quantumMimoStream");
 __name22(quantumMimoStream, "quantumMimoStream");
-async function* quantumCerebrasStream(messages) {
+async function* quantumCerebrasStream(messages, streamState = null) {
   const key = getNextKey("cerebras");
   if (!key)
     return;
@@ -6900,32 +7058,40 @@ async function* quantumCerebrasStream(messages) {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
+    const parseLine = (rawLine) => {
+      const line = rawLine.trim();
+      if (!line.startsWith("data:") || line.includes("[DONE]")) return "";
+      try {
+        const data = JSON.parse(line.slice(5).trim());
+        const fr = data?.choices?.[0]?.finish_reason;
+        if (fr && streamState) streamState.finishReason = fr;
+        return data?.choices?.[0]?.delta?.content || "";
+      } catch (_) { return ""; }
+    };
     while (true) {
       const { done, value } = await reader.read();
-      if (done)
-        break;
-      buffer = buffer + decoder.decode(value, { stream: true });
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split("\n");
       buffer = lines.pop() || "";
-      for (const line of lines) {
-        if (line.startsWith("data: ") && !line.includes("[DONE]")) {
-          try {
-            const data = JSON.parse(line.substring(6));
-            const text = data?.choices?.[0]?.delta?.content;
-            if (text)
-              yield text;
-          } catch (e) {
-          }
-        }
+      for (const rawLine of lines) {
+        const text = parseLine(rawLine);
+        if (text) yield text;
       }
     }
-  } catch (e) {
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      const text = parseLine(buffer);
+      if (text) yield text;
+    }
+  } catch (_) {
+    if (streamState) streamState.aborted = true;
   }
 }
 __name(quantumCerebrasStream, "quantumCerebrasStream");
 __name2(quantumCerebrasStream, "quantumCerebrasStream");
 __name22(quantumCerebrasStream, "quantumCerebrasStream");
-async function* quantumSambaNovaStream(messages) {
+async function* quantumSambaNovaStream(messages, streamState = null) {
   const key = getNextKey("sambanova");
   if (!key)
     return;
@@ -6949,26 +7115,34 @@ async function* quantumSambaNovaStream(messages) {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
+    const parseLine = (rawLine) => {
+      const line = rawLine.trim();
+      if (!line.startsWith("data:") || line.includes("[DONE]")) return "";
+      try {
+        const data = JSON.parse(line.slice(5).trim());
+        const fr = data?.choices?.[0]?.finish_reason;
+        if (fr && streamState) streamState.finishReason = fr;
+        return data?.choices?.[0]?.delta?.content || "";
+      } catch (_) { return ""; }
+    };
     while (true) {
       const { done, value } = await reader.read();
-      if (done)
-        break;
-      buffer = buffer + decoder.decode(value, { stream: true });
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split("\n");
       buffer = lines.pop() || "";
-      for (const line of lines) {
-        if (line.startsWith("data: ") && !line.includes("[DONE]")) {
-          try {
-            const data = JSON.parse(line.substring(6));
-            const text = data?.choices?.[0]?.delta?.content;
-            if (text)
-              yield text;
-          } catch (e) {
-          }
-        }
+      for (const rawLine of lines) {
+        const text = parseLine(rawLine);
+        if (text) yield text;
       }
     }
-  } catch (e) {
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      const text = parseLine(buffer);
+      if (text) yield text;
+    }
+  } catch (_) {
+    if (streamState) streamState.aborted = true;
   }
 }
 __name(quantumSambaNovaStream, "quantumSambaNovaStream");
@@ -7134,7 +7308,20 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
       }
       const _sseRouteInfo = pickAutoModelRoute(message, options.effort || "medium", "general", options.deepResearch === true);
       ultra.send({ type: "auto_route", tier: _sseRouteInfo.tier, priority: _sseRouteInfo.priority, taskType: _sseRouteInfo.taskType });
+      const _streamCanAutoRoutePre = options.autoRoute !== false && !options.hasClarifyAnswers;
+      const _preIsDiscovery = isCapabilityDiscoveryQuestion(message);
+      const _preMsgLower = String(message || "").toLowerCase();
+      const _preExplicitConnector = /\b(mcp|connector|cloudflare|workers?|wrangler|github|vercel|netlify|supabase|linear|notion|stripe|sentry|atlassian|jira|confluence|asana|canva|slack|discord|airtable|dropbox|figma|hubspot|linkedin|spotify|twitch|zoom|firebase|google\s+cloud|gcp|bigquery)\b/i.test(_preMsgLower);
+      const _preIsWebSearchReq = !(_preExplicitConnector) && /\b(web\s*search|google\s*search|online\s*search|internet\s*(?:par|pe|search)|search\s*karke|search\s*karo|khojo|khoj\s*na|google\s*it|cbse|ncert|icse|up\s*board|class\s*\d+|chapter\s*\d+|textbook|hindi\s*book)\b/i.test(_preMsgLower);
+      const _unifiedPromise = (_streamCanAutoRoutePre && !_preIsDiscovery && !_preIsWebSearchReq)
+        ? decideUnifiedChatAction(message, {
+            runLLM: (p, msgs, opts) => quantumAIOrchestrator(p, msgs, { ...opts, webSearch: false, priority: "speed" })
+          }).catch(() => null)
+        : Promise.resolve(null);
       const decision = await quantumSemanticDecision(message, context, null);
+      if (_preIsWebSearchReq && (decision.intent === "general_chat" || decision.intent === "execute_mcp")) {
+        decision.intent = "web_search";
+      }
       ultra.thinking("Reviewing your request and preparing a response.");
 
       // PHASE_B_DAY34 — stream path plugin force-route parity with non-stream FORCE_PLUGIN
@@ -7169,7 +7356,7 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
               : ("User: " + message + "\nData: " + JSON.stringify(rawData).substring(0, 8000));
             let natural = null;
             try {
-              const aiOut = await callGeminiOrGroq(answerPrompt, [{ role: "user", content: answerPrompt }], { temperature: 0.4, maxTokens: 1200, useWebSearch: false });
+              const aiOut = await callGeminiOrGroq(answerPrompt, [{ role: "user", content: answerPrompt }], { temperature: 0.4, maxTokens: 4096, fast: true, useWebSearch: false });
               natural = (aiOut && (aiOut.result || aiOut.text)) || null;
             } catch (e) {
               console.error("stream plugin answer", e && e.message);
@@ -7205,9 +7392,9 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
           let mcpTools = (mcpPack && mcpPack.tools) || [];
           // Guard stream MCP auto-probe against deep_research & comparison/conceptual questions
           const _streamMcpMsg = String(message || "").toLowerCase();
-          const _streamIsResearch = options.deepResearch === true || /\b(vs\.?|versus|compare|comparison|difference between|deep research|research report|explain|what is|how does|tutorial|guide|pros and cons)\b/i.test(_streamMcpMsg);
-          const _streamHasAccountIntent = /\b(my|mera|meri|mere|whoami|identity|account|profile|connected|am i connected|is \w+ connected|authorize|list|show|fetch|get|create|update|delete|deploy|check my|read|write|send|issues|prs|pull requests|repos|repositories|workers|zones|dns|projects|deployments|tables|rows|pages|tasks|invoices|designs|dikhao|batao)\b/i.test(_streamMcpMsg);
-          const _streamAllowMcpProbe = (! _streamIsResearch || /\b(whoami|my account|mera account|am i connected|is \w+ connected|check connection)\b/i.test(_streamMcpMsg)) && _streamHasAccountIntent;
+          const _streamIsResearch = options.deepResearch === true || _preIsWebSearchReq || /\b(vs\.?|versus|compare|comparison|difference between|deep research|research report|explain|what is|how does|tutorial|guide|pros and cons)\b/i.test(_streamMcpMsg);
+          const _streamHasAccountIntent = _preExplicitConnector || /\b(whoami|identity|my account|mera account|connected|am i connected|is \w+ connected|authorize|my repos|my workers|my zones|my issues|my tasks|my projects|my pages|my designs|my invoices)\b/i.test(_streamMcpMsg);
+          const _streamAllowMcpProbe = !_preIsWebSearchReq && (! _streamIsResearch || /\b(whoami|my account|mera account|am i connected|is \w+ connected|check connection)\b/i.test(_streamMcpMsg)) && _streamHasAccountIntent;
           // PHASE_B_DAY36 — fill tools if catalog empty but user named a connector
           if (_streamAllowMcpProbe && typeof ensureMcpToolsForMessage === "function") {
             mcpTools = await ensureMcpToolsForMessage(env2, userId, message, mcpTools);
@@ -7330,7 +7517,7 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
             });
             return;
           }
-          const forcedMcp = matchMcpFromMessage(message, mcpTools);
+          const forcedMcp = _streamAllowMcpProbe ? matchMcpFromMessage(message, mcpTools) : null;
           if (forcedMcp && forcedMcp.connector && forcedMcp.name) {
             ultra.thinking("Using connected MCP: " + forcedMcp.connector + "." + forcedMcp.name);
             let mcpResult = { success: false, error: "call failed" };
@@ -7359,7 +7546,7 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
               : ("User: " + message + "\nMCP " + forcedMcp.connector + "." + forcedMcp.name + " data:\n" + JSON.stringify(mcpResult).substring(0, 8000));
             let natural = null;
             try {
-              const aiOut = await callGeminiOrGroq(answerPrompt, [{ role: "user", content: answerPrompt }], { temperature: 0.4, maxTokens: 1200, useWebSearch: false });
+              const aiOut = await callGeminiOrGroq(answerPrompt, [{ role: "user", content: answerPrompt }], { temperature: 0.4, maxTokens: 4096, fast: true, useWebSearch: false });
               natural = (aiOut && (aiOut.result || aiOut.text)) || null;
             } catch (e) {
               console.error("stream mcp answer", e && e.message);
@@ -7398,14 +7585,13 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
       if (
         _streamCanAutoRoute &&
         !streamIsDiscovery &&
+        !_preIsWebSearchReq &&
         decision.intent !== "discover_capabilities" &&
         decision.intent !== "capability_schema" &&
         decision.intent !== "invoke_capability"
       ) {
         try {
-          _streamUnifiedDecision = await decideUnifiedChatAction(message, {
-            runLLM: (p, msgs, opts) => quantumAIOrchestrator(p, msgs, { ...opts, webSearch: false, priority: "speed" })
-          });
+          _streamUnifiedDecision = await _unifiedPromise;
         } catch (uErr) {
           console.error("stream unified router", uErr && uErr.message);
         }
@@ -7533,35 +7719,64 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
           }
         }
       } catch (eW) { console.error("PHASE9 stream weather", eW && eW.message); }
-      // Force search for news/live queries even if planner said general
-      let streamNeedSearch = (decision && decision.intent === "web_search");
+      // Force search for news/live/web-search requests even if planner said general
+      let streamNeedSearch = _preIsWebSearchReq || (decision && decision.intent === "web_search");
       if (!streamNeedSearch && /\b(news|latest|today|breaking|headline|score|price|current|who won|election)\b/i.test(String(message || ""))) {
         streamNeedSearch = true;
       }
+      // Resolve vague follow-up search commands ("Aree web search karke khojo na") from the previous user turn
+      let effectiveSearchQuery = (decision && decision.args && decision.args.search_query) || message;
+      const isVagueSearchFollowUp = /^(?:aree?|are|yaar|bhai|please|pls)?\s*(?:web\s*search|google\s*search|search|online\s*search|dobara\s*search|phir\s*se\s*search|google\s*it|khojo|khoj)(?:\s+(?:kar|karke|karo|na|do|ke|online|internet|par|pe|batao|dekho|it|that|this))*[.!?\s]*$/i.test(String(message || "").trim());
+      if (isVagueSearchFollowUp && streamNeedSearch) {
+        const prevMsgs = Array.isArray(options.existingMessages) ? options.existingMessages : [];
+        const priorUser = [...prevMsgs].reverse().find((m) => {
+          const txt = String(m?.user || (m?.role === "user" ? m.content : "") || "").trim();
+          return txt.length > 10 && !/^(?:aree?|are|yaar|bhai)?\s*(?:web\s*search|search|khojo)/i.test(txt);
+        });
+        if (priorUser) {
+          effectiveSearchQuery = String(priorUser.user || priorUser.content || "").trim();
+          streamThinkingSteps.push({ title: "Follow-up context", detail: "Searching: " + effectiveSearchQuery.slice(0, 70), status: "done" });
+        } else {
+          // Try extracting last substantive user turn from buildContext
+          const ctxUsers = [...String(context || "").matchAll(/\*\*User:\*\*\s*([^\n]+)/g)].map((m) => m[1].trim()).filter((t) => t.length > 10 && !/^(?:aree?|are|yaar|bhai)?\s*(?:web\s*search|search|khojo)/i.test(t));
+          if (ctxUsers.length) {
+            effectiveSearchQuery = ctxUsers[ctxUsers.length - 1];
+            streamThinkingSteps.push({ title: "Follow-up context", detail: "Searching: " + effectiveSearchQuery.slice(0, 70), status: "done" });
+          }
+        }
+      }
       if (streamNeedSearch && streamSources.length === 0) {
-        const searchResult = await performWebSearch((decision && decision.args && decision.args.search_query) || message);
+        const searchResult = await performWebSearch(effectiveSearchQuery);
         if (searchResult) {
           ultra.searchResult(searchResult.source, searchResult.content);
           streamSources = normalizeWebSources(searchResult.sources || []);
-          enrichedContext = "\n\n**🌐 SEARCH: " + searchResult.source + "**\n" + searchResult.content + "\n\n" + enrichedContext;
-          streamThinkingSteps.push({ title: "Web search", detail: "Live sources (" + streamSources.length + ")", status: "done" });
+          const searchNote = "\n\n**WEB SEARCH (" + searchResult.source + ") for \"" + effectiveSearchQuery.slice(0, 140) + "\":**\n" + searchResult.content + "\n\n";
+          enrichedContext = searchNote + enrichedContext;
+          streamThinkingSteps.push({ title: "Web search", detail: searchResult.source + " (" + streamSources.length + " sources)", status: "done" });
           if (streamSources.length) {
-            const citationList = streamSources.map((source, index) => "[" + (index + 1) + "] " + source.title).join("\n");
-            enrichedContext += "\n\n**CITE SOURCES:** Add numbered citations like [1] immediately after claims supported by the matching source. Use only these sources:\n" + citationList;
+            const citationList = streamSources.map((source, index) => "[" + (index + 1) + "] " + source.title + " — " + source.url).join("\n");
+            enrichedContext += "\n\n**CITE SOURCES:** Ground your answer directly in the search results above. Add numbered citations like [1] immediately after claims supported by the matching source. If the search results identify a specific chapter title, book, or fact, use that exact verified detail instead of guessing. Use only these sources:\n" + citationList;
           }
         } else {
-          streamThinkingSteps.push({ title: "Web search", detail: "soft fail — answer carefully", status: "blocked" });
+          streamThinkingSteps.push({ title: "Web search", detail: "no live results — answer carefully", status: "blocked" });
         }
       }
       const detectedLanguage = detectLanguage(message);
+      const _langLabel = (detectedLanguage === "hi" && !/[\u0900-\u097F]/.test(String(message || "")))
+        ? "Hinglish (natural Hindi written in Roman Latin script matching the user — do NOT switch to Devanagari)"
+        : (INDIAN_LANGUAGES[detectedLanguage]?.name || "English");
       const liveDate = getCurrentDate().full;
       const _sStyle = getResponseStylePrompt(options.style || "normal");
       const _sEffort = getEffortPrompt(options.effort || "medium");
-      let streamSystem = getMasterPrompt() + "\n\n**Response Language:** " + (INDIAN_LANGUAGES[detectedLanguage]?.name || "English") + "\n**Today:** " + liveDate + (_sStyle ? "\n\n" + _sStyle : "") + (_sEffort ? "\n\n" + _sEffort : "");
+      let streamSystem = getMasterPrompt() + "\n\n**Response Language:** " + _langLabel + "\n**Today:** " + liveDate + (_sStyle ? "\n\n" + _sStyle : "") + (_sEffort ? "\n\n" + _sEffort : "");
       if (options.deepResearch) {
         streamSystem += "\n\n**DEEP RESEARCH OUTPUT FORMAT (required):** Start with a 3–5 sentence executive summary, then clear `##` sections with `-` bullets and tables, inline `[1]`/`[2]` citations, and end with `## Sources` listing clickable `[Title](url)` links.";
       }
-      const streamUser = (enrichedContext ? enrichedContext + "\n\n" : "") + "**Query:** " + message;
+      const cleanedContext = String(enrichedContext || "").replace(/\n*## Current Query\n[\s\S]*$/, "").trim();
+      const queryLabel = (isVagueSearchFollowUp && effectiveSearchQuery !== message)
+        ? (message + " (Referring to previous request: " + effectiveSearchQuery + ")")
+        : message;
+      const streamUser = (cleanedContext ? cleanedContext + "\n\n" : "") + "**Query:** " + queryLabel;
       const finalPrompt = streamSystem + "\n\n" + streamUser;
       const messages = [{ role: "system", content: streamSystem }, { role: "user", content: streamUser }];
       const gen = quantumStreamGenerator(messages, finalPrompt, { enableWebSearch: streamNeedSearch && streamSources.length === 0 });
@@ -7569,7 +7784,7 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
         const trimmedMessage = String(message || "").trim();
         const isSmallTalk = /^(?:hi|hello|hey|thanks|thank you|ok|okay|bye)[.!?\s]*$/i.test(trimmedMessage);
         const relatedQuestions = trimmedMessage.length > 30 && !isSmallTalk
-          ? await generateRelatedQuestions(env2, message, answerText)
+          ? await generateRelatedQuestions(env2, isVagueSearchFollowUp ? effectiveSearchQuery : message, answerText, _langLabel)
           : [];
         return { relatedQuestions };
       });
@@ -8955,7 +9170,7 @@ async function resolveViaGemini(userMessage, context, hasLastImage, lastImageDes
           contents: [{ role: "user", parts: [{ text: buildToolResolverUserText(userMessage, context, hasLastImage, lastImageDesc, (pluginDecls || []).map(d => d.name + ": " + d.description).join("\n")) }] }],
           tools: [{ functionDeclarations: getToolDeclarations().concat(pluginDecls || []) }],
           toolConfig: { functionCallingConfig: { mode: "AUTO" } },
-          generationConfig: { temperature: 0.1, maxOutputTokens: 300 }
+          generationConfig: { temperature: 0.1, maxOutputTokens: 300, thinkingConfig: { thinkingBudget: 0 } }
         }),
         signal: AbortSignal.timeout(6e3)
       }
@@ -10596,7 +10811,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
             _sConvMeta.msgs = existingConv.messages;
             if (existingConv.title) _sConvMeta.title = existingConv.title;
             const hist = existingConv.messages.slice(-20).map((m) => (m.role || "user") + ": " + String(m.content || "").substring(0, 500)).join("\n");
-            if (hist) context = context + "\n\n**Conversation history:**\n" + hist;
+            if (hist && !context.includes("## Previous Conversation")) context = context + "\n\n**Conversation history:**\n" + hist;
           }
         }
         const factsRaw = await streamMem.listExplicitMemories();
@@ -10718,9 +10933,11 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   // PHASE4_MEMORY_SKIP_MCP — define once for all MCP force gates
   const _mcpMsgLower = String(message || "").toLowerCase();
   const isMemoryUtterance = /\b(remember|yaad\s*rakh|memory_save|forget that)\b/i.test(_mcpMsgLower);
-  const isResearchOrCompare = body.deepResearch === true || body.mode === "deep_research" || /\b(vs\.?|versus|compare|comparison|difference between|deep research|research report|explain|what is|how does|tutorial|guide|pros and cons)\b/i.test(_mcpMsgLower);
-  const hasMcpAccountIntent = /\b(my|mera|meri|mere|whoami|identity|account|profile|connected|am i connected|is \w+ connected|authorize|list|show|fetch|get|create|update|delete|deploy|check my|read|write|send|issues|prs|pull requests|repos|repositories|workers|zones|dns|projects|deployments|tables|rows|pages|tasks|invoices|designs|dikhao|batao)\b/i.test(_mcpMsgLower);
-  const allowMcpAutoProbe = !isMemoryUtterance && (!isResearchOrCompare || /\b(whoami|my account|mera account|am i connected|is \w+ connected|check connection)\b/i.test(_mcpMsgLower)) && hasMcpAccountIntent;
+  const hasExplicitConnectorWord = /\b(mcp|connector|cloudflare|workers?|wrangler|github|vercel|netlify|supabase|linear|notion|stripe|sentry|atlassian|jira|confluence|asana|canva|slack|discord|airtable|dropbox|figma|hubspot|linkedin|spotify|twitch|zoom|firebase|google\s+cloud|gcp|bigquery)\b/i.test(_mcpMsgLower);
+  const isGeneralWebSearchReq = !hasExplicitConnectorWord && /\b(web\s*search|google\s*search|online\s*search|internet\s*(?:par|pe|search)|search\s*karke|search\s*karo|khojo|khoj\s*na|google\s*it|cbse|ncert|icse|up\s*board|class\s*\d+|chapter\s*\d+|textbook|hindi\s*book)\b/i.test(_mcpMsgLower);
+  const isResearchOrCompare = isGeneralWebSearchReq || body.deepResearch === true || body.mode === "deep_research" || /\b(vs\.?|versus|compare|comparison|difference between|deep research|research report|explain|what is|how does|tutorial|guide|pros and cons)\b/i.test(_mcpMsgLower);
+  const hasMcpAccountIntent = hasExplicitConnectorWord || /\b(whoami|identity|my account|mera account|connected|am i connected|is \w+ connected|authorize|my repos|my workers|my zones|my issues|my tasks|my projects|my pages|my designs|my invoices)\b/i.test(_mcpMsgLower);
+  const allowMcpAutoProbe = !isMemoryUtterance && !isGeneralWebSearchReq && (!isResearchOrCompare || /\b(whoami|my account|mera account|am i connected|is \w+ connected|check connection)\b/i.test(_mcpMsgLower)) && hasMcpAccountIntent;
   // PHASE_B_DAY46 — also when planner wrongly chose web_search (e.g. "cloudflare whoami")
   if (allowMcpAutoProbe && (thinking.action === "general_chat" || thinking.action === "web_search") && typeof ensureMcpToolsForMessage === "function") {
     try {

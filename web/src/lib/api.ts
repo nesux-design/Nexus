@@ -308,59 +308,63 @@ export async function streamChatSSE(
   let finalPayload: any = null;
   let imagePayload: any = null;
 
+  const processLine = (rawLine: string) => {
+    const line = rawLine.trim();
+    if (!line || line.startsWith(":")) return;
+    const raw = line.startsWith("data:") ? line.slice(5).trim() : line;
+    if (!raw || raw === "[DONE]") return;
+    try {
+      const evt = JSON.parse(raw);
+      if (evt.type === "thinking" && (evt.reason || evt.content)) {
+        cb.onThinking?.(String(evt.reason || evt.content));
+      } else if (evt.type === "image") {
+        imagePayload = evt;
+        cb.onImage?.(evt);
+      } else if (evt.type === "card" || evt.type === "auto_route") {
+        cb.onCard?.(evt.cardType || evt.route || evt.type, evt);
+      } else if (evt.type === "token" && typeof evt.text === "string" && evt.text.length) {
+        sawToken = true;
+        acc += evt.text;
+        cb.onDelta(acc);
+      } else if (evt.type === "chunk" && !sawToken && typeof (evt.text ?? evt.content) === "string") {
+        acc += String(evt.text ?? evt.content);
+        cb.onDelta(acc);
+      } else if (typeof evt.delta === "string" && evt.delta.length) {
+        acc += evt.delta;
+        cb.onDelta(acc);
+      } else if (typeof evt.token === "string" && evt.token.length) {
+        acc += evt.token;
+        cb.onDelta(acc);
+      } else if (evt.type === "done" || evt.type === "complete" || evt.type === "final" || evt.done === true) {
+        const meta = evt.metadata && typeof evt.metadata === "object" ? evt.metadata : {};
+        const fullText = typeof evt.fullResponse === "string" ? evt.fullResponse : (typeof evt.response === "string" ? evt.response : (typeof meta.response === "string" ? meta.response : acc));
+        finalPayload = { ...(imagePayload || {}), ...meta, ...evt, response: fullText, latency: evt.stats?.time || meta.latency };
+        if (fullText) {
+          acc = fullText;
+          cb.onDelta(acc);
+        }
+      } else if (typeof evt.response === "string" && !evt.delta) {
+        finalPayload = { ...(imagePayload || {}), ...evt };
+        if (!acc) {
+          acc = evt.response;
+          cb.onDelta(acc);
+        }
+      }
+    } catch {
+      // Ignore non-JSON SSE keepalives
+    }
+  };
+
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
     buf += dec.decode(value, { stream: true });
     const lines = buf.split("\n");
     buf = lines.pop() || "";
-    for (const rawLine of lines) {
-      const line = rawLine.trim();
-      if (!line || line.startsWith(":")) continue;
-      const raw = line.startsWith("data:") ? line.slice(5).trim() : line;
-      if (!raw || raw === "[DONE]") continue;
-      try {
-        const evt = JSON.parse(raw);
-        if (evt.type === "thinking" && (evt.reason || evt.content)) {
-          cb.onThinking?.(String(evt.reason || evt.content));
-        } else if (evt.type === "image") {
-          imagePayload = evt;
-          cb.onImage?.(evt);
-        } else if (evt.type === "card" || evt.type === "auto_route") {
-          cb.onCard?.(evt.cardType || evt.route || evt.type, evt);
-        } else if (evt.type === "token" && typeof evt.text === "string" && evt.text.length) {
-          sawToken = true;
-          acc += evt.text;
-          cb.onDelta(acc);
-        } else if (evt.type === "chunk" && !sawToken && typeof (evt.text ?? evt.content) === "string") {
-          acc += String(evt.text ?? evt.content);
-          cb.onDelta(acc);
-        } else if (typeof evt.delta === "string" && evt.delta.length) {
-          acc += evt.delta;
-          cb.onDelta(acc);
-        } else if (typeof evt.token === "string" && evt.token.length) {
-          acc += evt.token;
-          cb.onDelta(acc);
-        } else if (evt.type === "done" || evt.type === "complete" || evt.type === "final" || evt.done === true) {
-          const meta = evt.metadata && typeof evt.metadata === "object" ? evt.metadata : {};
-          const fullText = typeof evt.fullResponse === "string" ? evt.fullResponse : (typeof evt.response === "string" ? evt.response : (typeof meta.response === "string" ? meta.response : acc));
-          finalPayload = { ...(imagePayload || {}), ...meta, ...evt, response: fullText, latency: evt.stats?.time || meta.latency };
-          if (fullText) {
-            acc = fullText;
-            cb.onDelta(acc);
-          }
-        } else if (typeof evt.response === "string" && !evt.delta) {
-          finalPayload = { ...(imagePayload || {}), ...evt };
-          if (!acc) {
-            acc = evt.response;
-            cb.onDelta(acc);
-          }
-        }
-      } catch {
-        // Ignore non-JSON SSE keepalives
-      }
-    }
+    for (const rawLine of lines) processLine(rawLine);
   }
+  buf += dec.decode();
+  if (buf.trim()) processLine(buf);
 
   const out = finalPayload
     ? { ...(imagePayload || {}), ...finalPayload, response: finalPayload.response || acc }

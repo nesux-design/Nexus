@@ -430,12 +430,67 @@ export async function handleSmartCalc(env, auth, body) {
   }
 
   if (result?.error) return errRes("INVALID_INPUT", result.error, 400);
-  const lines = Object.entries(result).map(([k, v]) => `- **${k}:** ${typeof v === "object" ? JSON.stringify(v) : v}`);
+  const inr = (v) => "₹" + Number(v || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
+  let pretty = "";
+  if (result.type === "emi") {
+    const yrs = Math.round((Number(result.tenureMonths) / 12) * 100) / 100;
+    const rMonthly = (Number(result.annualRatePercent) / 12 / 100);
+    pretty = [
+      `Your monthly EMI is **${inr(result.monthlyEmiInr)}/month** for ${yrs} years (${result.tenureMonths} months).`,
+      ``,
+      `| Metric | Value |`,
+      `| :--- | ---: |`,
+      `| Principal (P) | ${inr(result.principalInr)} |`,
+      `| Annual Interest Rate | ${result.annualRatePercent}% |`,
+      `| Tenure (n) | ${result.tenureMonths} months (${yrs} yrs) |`,
+      `| **Monthly EMI** | **${inr(result.monthlyEmiInr)}** |`,
+      `| Total Interest | ${inr(result.totalInterestInr)} (${result.interestRatioPercent}%) |`,
+      `| Total Payable | ${inr(result.totalPaymentInr)} |`,
+      ``,
+      `### Step-by-Step Formula`,
+      `$$\\text{EMI} = P \\cdot \\frac{r(1+r)^n}{(1+r)^n - 1}$$`,
+      `- Monthly rate: $r = \\frac{${result.annualRatePercent}\\%}{12 \\times 100} = ${rMonthly.toFixed(6)}$`,
+      `- Months: $n = ${result.tenureMonths}$`,
+      `- Plugging in $P = ${inr(result.principalInr)}$ gives **${inr(result.monthlyEmiInr)}/month** (total interest **${inr(result.totalInterestInr)}**).`
+    ].join("\n");
+  } else if (result.type === "sip" || result.type === "goal") {
+    const rows = Object.entries(result)
+      .filter(([k]) => k !== "type")
+      .map(([k, v]) => {
+        const label = k.replace(/Inr$/, "").replace(/Percent$/, " (%)").replace(/([A-Z])/g, " $1").replace(/^./, (c) => c.toUpperCase()).trim();
+        const val = /Inr$/.test(k) ? inr(v) : (/Percent$/.test(k) ? `${v}%` : String(v));
+        return `| ${label} | ${val} |`;
+      });
+    pretty = `## ${result.type === "sip" ? "SIP Investment Projection" : "Goal SIP Plan"}\n\n| Metric | Value |\n| :--- | ---: |\n${rows.join("\n")}`;
+  } else if (result.type === "fd") {
+    pretty = [
+      `Your FD matures at **${inr(result.maturityAmountInr)}** (earning **${inr(result.interestEarnedInr)}** interest over ${result.years} years).`,
+      ``,
+      `| Metric | Value |`,
+      `| :--- | ---: |`,
+      `| Deposit Amount | ${inr(result.principalInr)} |`,
+      `| Annual Rate | ${result.annualRatePercent}% |`,
+      `| Tenure | ${result.years} years |`,
+      `| Interest Earned | ${inr(result.interestEarnedInr)} |`,
+      `| **Maturity Value** | **${inr(result.maturityAmountInr)}** |`
+    ].join("\n");
+  } else if (result.type === "currency") {
+    pretty = `**${Number(result.amount).toLocaleString("en-IN")} ${result.from} = ${Number(result.converted).toLocaleString("en-IN")} ${result.to}**\n\n- Exchange rate: \`1 ${result.from} = ${result.rate} ${result.to}\`\n- Source: ${result.source}${result.updatedAt ? ` (${result.updatedAt})` : ""}`;
+  } else {
+    const rows = Object.entries(result)
+      .filter(([k]) => k !== "type")
+      .map(([k, v]) => {
+        const label = k.replace(/Inr$/, "").replace(/Percent$/, " (%)").replace(/([A-Z])/g, " $1").replace(/^./, (c) => c.toUpperCase()).trim();
+        const val = /Inr$/.test(k) ? inr(v) : (/Percent$/.test(k) ? `${v}%` : (typeof v === "object" ? `\`${JSON.stringify(v)}\`` : String(v)));
+        return `| ${label} | ${val} |`;
+      });
+    pretty = `## Calculation (${result.type.toUpperCase().replace(/_/g, " ")})\n\n| Item | Value |\n| :--- | ---: |\n${rows.join("\n")}`;
+  }
   return jsonRes({
     success: true,
     action: "smart_calc",
     result,
-    response: `## Calculation (${result.type.toUpperCase()})\n${lines.join("\n")}`,
+    response: pretty,
     schemaVersion: 2
   });
 }
