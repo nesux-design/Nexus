@@ -1,11 +1,12 @@
 import React, { useMemo, useState } from "react";
 import { Check, Copy, PanelRightOpen } from "lucide-react";
 import { copyText, extractArtifactFromCode } from "../lib/api";
-import type { ArtifactPayload, ToastFn } from "../lib/types";
+import type { ArtifactPayload, SourceItem, ToastFn } from "../lib/types";
 
 interface Props {
   text: string;
   serif?: boolean;
+  sources?: SourceItem[];
   onOpenArtifact?: (art: ArtifactPayload) => void;
   toast?: ToastFn;
 }
@@ -16,9 +17,20 @@ function safeHref(raw: string): string {
   return "#";
 }
 
-function renderInline(line: string, keyPrefix: string): React.ReactNode[] {
+function domainOf(url?: string): string {
+  if (!url) return "";
+  try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return ""; }
+}
+
+function stripDuplicateTrailingSources(text: string, sources?: SourceItem[]): string {
+  if (!sources || !sources.length) return text;
+  // Remove trailing plain-text "Sources\n[1] ..." block since real clickable source cards render below
+  return text.replace(/\n{1,2}(?:#{1,4}\s*|\*\*)?Sources:?(?:\*\*)?\s*\n(?:\s*(?:\[\d+\]|[-*]\s*\[\d+\])[^\n]*(?:\n|$)){1,12}\s*$/i, "").trimEnd();
+}
+
+function renderInline(line: string, keyPrefix: string, sources?: SourceItem[]): React.ReactNode[] {
   const out: React.ReactNode[] = [];
-  const re = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|~~[^~]+~~|\[[^\]]+\]\([^)\s]+\))/g;
+  const re = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|~~[^~]+~~|\[[^\]]+\]\([^)\s]+\)|\[\d{1,2}\])/g;
   let last = 0;
   let m: RegExpExecArray | null;
   let i = 0;
@@ -34,6 +46,26 @@ function renderInline(line: string, keyPrefix: string): React.ReactNode[] {
       out.push(<del key={key}>{tok.slice(2, -2)}</del>);
     } else if (tok.startsWith("*")) {
       out.push(<em key={key}>{tok.slice(1, -1)}</em>);
+    } else if (/^\[\d{1,2}\]$/.test(tok)) {
+      const idx = Number(tok.slice(1, -1));
+      const src = sources && sources[idx - 1];
+      if (src && src.url) {
+        const host = domainOf(src.url);
+        out.push(
+          <a
+            key={key}
+            className="nx-cite-pill"
+            href={safeHref(src.url)}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={`${host ? host + " — " : ""}${src.title || src.url}`}
+          >
+            {idx}
+          </a>
+        );
+      } else {
+        out.push(tok);
+      }
     } else if (tok.startsWith("[")) {
       const lm = tok.match(/^\[([^\]]+)\]\(([^)\s]+)\)$/);
       if (lm) {
@@ -205,8 +237,9 @@ function parseBlocks(src: string): Block[] {
   return blocks;
 }
 
-export function Markdown({ text, serif, onOpenArtifact, toast }: Props) {
-  const blocks = useMemo(() => parseBlocks(text || ""), [text]);
+export function Markdown({ text, serif, sources, onOpenArtifact, toast }: Props) {
+  const cleaned = useMemo(() => stripDuplicateTrailingSources(text || "", sources), [text, sources]);
+  const blocks = useMemo(() => parseBlocks(cleaned), [cleaned]);
   return (
     <div className={`nx-md${serif ? " serif" : ""}`}>
       {blocks.map((b, idx) => {
@@ -216,13 +249,13 @@ export function Markdown({ text, serif, onOpenArtifact, toast }: Props) {
         if (b.type === "hr") return <hr key={idx} />;
         if (b.type === "heading") {
           const Tag = (`h${b.level}` as "h1" | "h2" | "h3" | "h4");
-          return <Tag key={idx}>{renderInline(b.text, `h${idx}`)}</Tag>;
+          return <Tag key={idx}>{renderInline(b.text, `h${idx}`, sources)}</Tag>;
         }
         if (b.type === "quote") {
           return (
             <blockquote key={idx}>
               {b.lines.map((l, li) => (
-                <p key={li}>{renderInline(l, `q${idx}-${li}`)}</p>
+                <p key={li}>{renderInline(l, `q${idx}-${li}`, sources)}</p>
               ))}
             </blockquote>
           );
@@ -231,7 +264,7 @@ export function Markdown({ text, serif, onOpenArtifact, toast }: Props) {
           return (
             <ul key={idx}>
               {b.items.map((it, ii) => (
-                <li key={ii}>{renderInline(it, `ul${idx}-${ii}`)}</li>
+                <li key={ii}>{renderInline(it, `ul${idx}-${ii}`, sources)}</li>
               ))}
             </ul>
           );
@@ -240,7 +273,7 @@ export function Markdown({ text, serif, onOpenArtifact, toast }: Props) {
           return (
             <ol key={idx}>
               {b.items.map((it, ii) => (
-                <li key={ii}>{renderInline(it, `ol${idx}-${ii}`)}</li>
+                <li key={ii}>{renderInline(it, `ol${idx}-${ii}`, sources)}</li>
               ))}
             </ol>
           );
@@ -252,7 +285,7 @@ export function Markdown({ text, serif, onOpenArtifact, toast }: Props) {
                 <thead>
                   <tr>
                     {b.headers.map((h, hi) => (
-                      <th key={hi}>{renderInline(h, `th${idx}-${hi}`)}</th>
+                      <th key={hi}>{renderInline(h, `th${idx}-${hi}`, sources)}</th>
                     ))}
                   </tr>
                 </thead>
@@ -260,7 +293,7 @@ export function Markdown({ text, serif, onOpenArtifact, toast }: Props) {
                   {b.rows.map((r, ri) => (
                     <tr key={ri}>
                       {b.headers.map((_, ci) => (
-                        <td key={ci}>{renderInline(r[ci] || "", `td${idx}-${ri}-${ci}`)}</td>
+                        <td key={ci}>{renderInline(r[ci] || "", `td${idx}-${ri}-${ci}`, sources)}</td>
                       ))}
                     </tr>
                   ))}
@@ -274,7 +307,7 @@ export function Markdown({ text, serif, onOpenArtifact, toast }: Props) {
             {b.lines.map((l, li) => (
               <React.Fragment key={li}>
                 {li > 0 && <br />}
-                {renderInline(l, `p${idx}-${li}`)}
+                {renderInline(l, `p${idx}-${li}`, sources)}
               </React.Fragment>
             ))}
           </p>

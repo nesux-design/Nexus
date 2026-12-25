@@ -35,6 +35,16 @@ export function ThinkingTimeline({ steps, defaultOpen = false }: { steps: Thinki
   );
 }
 
+function sourceMeta(url?: string, title?: string): { host: string; letter: string } {
+  let host = "";
+  if (url) {
+    try { host = new URL(url).hostname.replace(/^www\./, ""); } catch {}
+  }
+  const label = host || title || "S";
+  const letter = label.replace(/[^a-zA-Z0-9]/g, "").slice(0, 1).toUpperCase() || "S";
+  return { host, letter };
+}
+
 export function SourcesStrip({ sources }: { sources: SourceItem[] }) {
   const [open, setOpen] = useState(false);
   if (!sources.length) return null;
@@ -46,39 +56,53 @@ export function SourcesStrip({ sources }: { sources: SourceItem[] }) {
           {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
         </button>
         {!open &&
-          sources.slice(0, 4).map((s, i) => (
-            <a
-              key={i}
-              className="nx-chip"
-              href={s.url || "#"}
-              target="_blank"
-              rel="noopener noreferrer"
-              style={{ textDecoration: "none" }}
-            >
-              <span style={{ color: "var(--accent)", fontWeight: 700 }}>{i + 1}</span>
-              <span>{(s.title || s.url || "Link").slice(0, 26)}</span>
-            </a>
-          ))}
+          sources.slice(0, 4).map((s, i) => {
+            const { host, letter } = sourceMeta(s.url, s.title);
+            return (
+              <a
+                key={i}
+                className="nx-chip nx-src-pill"
+                href={s.url || "#"}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={s.title || s.url || "Source"}
+                style={{ textDecoration: "none" }}
+              >
+                <span className="nx-src-favicon">{letter}</span>
+                <span>{host || (s.title || "Link").slice(0, 22)}</span>
+                <span className="nx-src-idx">{i + 1}</span>
+              </a>
+            );
+          })}
       </div>
       {open && (
         <div className="nx-grid-2" style={{ gap: 8 }}>
-          {sources.map((s, i) => (
-            <a
-              key={i}
-              href={s.url || "#"}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="nx-item-card"
-              style={{ textDecoration: "none", color: "inherit" }}
-            >
-              <div className="nx-row-nowrap" style={{ justifyContent: "space-between" }}>
-                <strong style={{ fontSize: 12.8 }}>{i + 1}. {s.title || "Source"}</strong>
-                <ExternalLink size={12} color="var(--text-muted)" />
-              </div>
-              {s.snippet && <div className="nx-muted" style={{ fontSize: 12 }}>{s.snippet.slice(0, 140)}</div>}
-              {s.url && <div style={{ fontSize: 11, color: "var(--text-muted)", wordBreak: "break-all" }}>{s.url}</div>}
-            </a>
-          ))}
+          {sources.map((s, i) => {
+            const { host, letter } = sourceMeta(s.url, s.title);
+            return (
+              <a
+                key={i}
+                href={s.url || "#"}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="nx-item-card"
+                style={{ textDecoration: "none", color: "inherit", gap: 5 }}
+              >
+                <div className="nx-row-nowrap" style={{ justifyContent: "space-between", gap: 8 }}>
+                  <div className="nx-row-nowrap" style={{ gap: 6, minWidth: 0 }}>
+                    <span className="nx-src-favicon">{letter}</span>
+                    <span style={{ fontSize: 11.5, fontWeight: 600, color: "var(--accent)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {host || "Web"}
+                    </span>
+                    <span className="nx-badge" style={{ padding: "1px 5px", fontSize: 10 }}>[{i + 1}]</span>
+                  </div>
+                  <ExternalLink size={12} color="var(--text-muted)" />
+                </div>
+                <strong style={{ fontSize: 12.8, lineHeight: 1.35 }}>{s.title || host || "Source"}</strong>
+                {s.snippet && <div className="nx-muted" style={{ fontSize: 12, lineHeight: 1.4 }}>{s.snippet.slice(0, 150)}</div>}
+              </a>
+            );
+          })}
         </div>
       )}
     </div>

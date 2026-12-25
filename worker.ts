@@ -1621,7 +1621,7 @@ Choose the lightest format that makes the answer effortless to scan — do not f
 - **Code & technical output:** fenced code blocks with an explicit language tag (\`\`\`ts, \`\`\`python, \`\`\`bash), inline \`backticks\` for identifiers/paths/commands/flags, and complete working code first followed by brief key notes.
 - **Key warnings, tips, or takeaways:** concise \`>\` blockquotes.
 - **Math, science, and formulas:** clean LaTeX — \`$...$\` inline (e.g., $E = mc^2$) and \`$$...$$\` for display equations on their own line, using \`\\frac{}\`, \`\\sqrt{}\`, \`\\sum{}\`, \`\\int{}\`, \`\\begin{pmatrix}...\\end{pmatrix}\`.
-- **Links & citations:** use descriptive clickable links \`[Source Title](url)\` when URLs are supplied, and attach \`[1]\`, \`[2]\` markers directly after grounded claims. Never invent URLs or citations.
+- **Links & citations:** attach \`[1]\`, \`[2]\` markers directly after grounded claims matching the supplied numbered source list (the UI automatically turns \`[1]\` into clickable pills and shows source cards below — do NOT append a duplicate plain-text "Sources" list at the bottom). Use \`[Source Title](url)\` only for inline links inside prose. Never invent URLs or citations.
 
 ## Media & Visual Requests
 You DO support image generation (FLUX / SDXL / Lucid / Agnes), image vision analysis, and file analysis in this deployment. Never say "I can't generate images in this text interface" when the user asks you to generate one; if the request somehow reached text mode instead of the image pipeline, advise them concisely to try \`/image <prompt>\` or use Voice & Studio.
@@ -3957,7 +3957,7 @@ async function quantumAIOrchestrator(prompt, messages, options) {
     const parallelModels = modelChain.slice(0, 2);
     const promises = parallelModels.map(async function(modelName) {
       try {
-        const result = await callSpecificModel(modelName, prompt, messages, enableWebSearch);
+        const result = await callSpecificModel(modelName, prompt, messages, enableWebSearch, true);
         if (result) {
           const norm = typeof normalizeModelResult === "function" ? normalizeModelResult(result) : null;
           if (norm) return { response: norm.response, model: modelName, success: true, sources: norm.sources || [] };
@@ -4028,7 +4028,7 @@ async function withRetry(fn, retries, delayMs) {
 }
 __name(withRetry, "withRetry");
 __name2(withRetry, "withRetry");
-async function callSpecificModel(modelName, prompt, messages, enableWebSearch) {
+async function callSpecificModel(modelName, prompt, messages, enableWebSearch, fast = false) {
   const baseMsgs = Array.isArray(messages) ? messages : [];
   const hasSystem = baseMsgs.some((m) => m && m.role === "system");
   const withSystem = (msgs) => {
@@ -4038,8 +4038,8 @@ async function callSpecificModel(modelName, prompt, messages, enableWebSearch) {
     return [{ role: "system", content: prompt }, ...msgs.filter((m) => m && m.role !== "system")];
   };
   switch (modelName) {
-    case "gemini": return await callGemini(prompt, enableWebSearch, baseMsgs);
-    case "groq": return await callGroq(withSystem(baseMsgs), enableWebSearch);
+    case "gemini": return await callGemini(prompt, enableWebSearch, baseMsgs, fast);
+    case "groq": return await callGroq(withSystem(baseMsgs), enableWebSearch, fast);
     case "mimo": return await callOpenDeep(withSystem(baseMsgs));
     case "cerebras": return await callCerebras(withSystem(baseMsgs));
     case "sambanova": return await callSambaNova(withSystem(baseMsgs));
@@ -4049,7 +4049,7 @@ async function callSpecificModel(modelName, prompt, messages, enableWebSearch) {
 __name(callSpecificModel, "callSpecificModel");
 __name2(callSpecificModel, "callSpecificModel");
 __name22(callSpecificModel, "callSpecificModel");
-async function callGemini(prompt, enableWebSearch, messages) {
+async function callGemini(prompt, enableWebSearch, messages, fast = false) {
   const maxAttempts = 3;
   const sysMsg = Array.isArray(messages) ? messages.find((m) => m && m.role === "system" && m.content) : null;
   const contents = toGeminiContents(messages, prompt);
@@ -4057,9 +4057,11 @@ async function callGemini(prompt, enableWebSearch, messages) {
     const key = getNextKey("gemini");
     if (!key) return null;
     try {
+      const genCfg = { maxOutputTokens: fast ? 2048 : CONFIG.MAX_TOKENS_GEMINI, temperature: fast ? 0.1 : 0.3, topP: 0.95, topK: 40 };
+      if (fast) genCfg.thinkingConfig = { thinkingBudget: 0 };
       const body = {
         contents,
-        generationConfig: { maxOutputTokens: CONFIG.MAX_TOKENS_GEMINI, temperature: 0.3, topP: 0.95, topK: 40 }
+        generationConfig: genCfg
       };
       if (sysMsg) body.systemInstruction = { parts: [{ text: String(sysMsg.content) }] };
       if (enableWebSearch) body.tools = [{ googleSearch: {} }];
@@ -4091,7 +4093,7 @@ async function callGemini(prompt, enableWebSearch, messages) {
 __name(callGemini, "callGemini");
 __name2(callGemini, "callGemini");
 __name22(callGemini, "callGemini");
-async function callGroqRaw(messages, enableWebSearch) {
+async function callGroqRaw(messages, enableWebSearch, fast = false) {
   const maxAttempts = 3;
   let forceTools = !!enableWebSearch;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -4102,10 +4104,10 @@ async function callGroqRaw(messages, enableWebSearch) {
       const body = {
         model: "openai/gpt-oss-120b",
         messages: messages.slice(-16),
-        temperature: 0.4,
-        max_tokens: CONFIG.MAX_TOKENS_GROQ,
+        temperature: fast ? 0.1 : 0.4,
+        max_tokens: fast ? 1500 : CONFIG.MAX_TOKENS_GROQ,
         top_p: 0.95,
-        reasoning_effort: "medium",
+        reasoning_effort: fast ? "low" : "medium",
         stream: false
       };
       if (forceTools) {
@@ -4165,8 +4167,8 @@ async function callGroqRaw(messages, enableWebSearch) {
   return null;
 }
 __name(callGroqRaw, "callGroqRaw");
-async function callGroq(messages, enableWebSearch) {
-  const result = await callGroqRaw(messages, enableWebSearch);
+async function callGroq(messages, enableWebSearch, fast = false) {
+  const result = await callGroqRaw(messages, enableWebSearch, fast);
   if (!result || !result.content) return null;
   // PHASE_B_DAY32 — keep sources from browser_search for envelope honesty
   return result;
@@ -7362,20 +7364,46 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
           }
         }
       }
+      const _preMsgTrim = String(message || "").trim();
+      const _preMsgLower = _preMsgTrim.toLowerCase();
+      // Sub-second instant clock fast-path (no LLM wait!)
+      if (/^(?:what(?:'s| is) the )?(?:current )?(?:time|date|day)(?: right now| now| today| in (?:india|ist|utc|london|gmt|dubai|singapore|tokyo|sydney|new york|est|pst|california))?[?!.\s]*$/i.test(_preMsgTrim) || /^(?:abhi )?(?:kitn[ae]|kya) (?:baj(?:a|e)|time|samay|tarikh|date)(?: hai| hua hai| ho raha hai)?[?!.\s]*$/i.test(_preMsgTrim)) {
+        const nowInfo = getCurrentDate();
+        let clockLine = "Abhi India mein (IST) **" + nowInfo.istString + "** ho raha hai (" + nowInfo.full + ").";
+        if (/\b(new york|est|eastern)\b/i.test(_preMsgLower)) clockLine = "Current time in **New York (EST):** " + nowInfo.zones.EST + " · **India (IST):** " + nowInfo.istString + " (" + nowInfo.full + ").";
+        else if (/\b(pst|pacific|california|san francisco|la)\b/i.test(_preMsgLower)) clockLine = "Current time in **US Pacific (PST):** " + nowInfo.zones.PST + " · **India (IST):** " + nowInfo.istString + " (" + nowInfo.full + ").";
+        else if (/\b(london|gmt|uk)\b/i.test(_preMsgLower)) clockLine = "Current time in **London (GMT):** " + nowInfo.zones.GMT + " · **India (IST):** " + nowInfo.istString + " (" + nowInfo.full + ").";
+        else if (/\b(dubai|uae)\b/i.test(_preMsgLower)) clockLine = "Current time in **Dubai:** " + nowInfo.zones.Dubai + " · **India (IST):** " + nowInfo.istString + " (" + nowInfo.full + ").";
+        else if (/\b(tokyo|japan)\b/i.test(_preMsgLower)) clockLine = "Current time in **Tokyo:** " + nowInfo.zones.Tokyo + " · **India (IST):** " + nowInfo.istString + " (" + nowInfo.full + ").";
+        else if (/\b(singapore)\b/i.test(_preMsgLower)) clockLine = "Current time in **Singapore:** " + nowInfo.zones.Singapore + " · **India (IST):** " + nowInfo.istString + " (" + nowInfo.full + ").";
+        else if (/\b(sydney|australia)\b/i.test(_preMsgLower)) clockLine = "Current time in **Sydney:** " + nowInfo.zones.Sydney + " · **India (IST):** " + nowInfo.istString + " (" + nowInfo.full + ").";
+        else if (/\b(utc)\b/i.test(_preMsgLower)) clockLine = "Current time in **UTC:** " + nowInfo.utcString + " · **India (IST):** " + nowInfo.istString + " (" + nowInfo.full + ").";
+        else if (!/\b(india|ist|abhi|baj|samay|tarikh)\b/i.test(_preMsgLower)) clockLine = "**India (IST):** " + nowInfo.istString + "\n**UTC:** " + nowInfo.utcString + "\n**Date:** " + nowInfo.full;
+        ultra.chunk(clockLine);
+        if (userId !== "anonymous" && !options.temporary) {
+          await addMessage(env2, ip, userId, sessionId, message, clockLine, false).catch(() => {});
+        }
+        ultra.done(clockLine, { intent: "live_clock", model: "NEXUS Core", conversationId: options.conversationId || null, thinking_steps: [{ title: "Live clock", detail: "Instant world clock lookup", status: "done" }] });
+        return clockLine;
+      }
       const _sseRouteInfo = pickAutoModelRoute(message, options.effort || "medium", "general", options.deepResearch === true);
       ultra.send({ type: "auto_route", tier: _sseRouteInfo.tier, priority: _sseRouteInfo.priority, taskType: _sseRouteInfo.taskType });
       const _streamCanAutoRoutePre = options.autoRoute !== false && !options.hasClarifyAnswers;
       const _preIsDiscovery = isCapabilityDiscoveryQuestion(message);
-      const _preMsgLower = String(message || "").toLowerCase();
+      const _preIsPureGreeting = /^(?:hi+|hello+|hey+|hlo+|yo+|sup+|namaste|hola|good\s+(?:morning|afternoon|evening|night)|kaise\s+ho(?:\s+bhai|\s+yaar)?|kya\s+haal\s+hai|thanks?|thank\s+you|thx|ok(?:ay)?|bye|cool|nice)[.!?\s]*$/i.test(_preMsgTrim);
       const _preExplicitConnector = /\b(mcp|connector|cloudflare|workers?|wrangler|github|vercel|netlify|supabase|linear|notion|stripe|sentry|atlassian|jira|confluence|asana|canva|slack|discord|airtable|dropbox|figma|hubspot|linkedin|spotify|twitch|zoom|firebase|google\s+cloud|gcp|bigquery)\b/i.test(_preMsgLower);
-      const _preIsWeatherReq = /\b(weather|temperature|temp|baarish|mausam|forecast|humidity)\b/i.test(_preMsgLower);
+      const _preIsWeatherReq = !_preExplicitConnector && _preMsgTrim.length <= 120 && /\b(weather|temperature|temp|baarish|mausam|forecast|humidity)\b/i.test(_preMsgLower);
+      const _preIsPureCode = /\`\`\`/.test(_preMsgTrim) || /^(?:write|implement|build|create|fix|debug|refactor|optimize)\s+(?:a|an|the|this)?\s*(?:complete|production[- ]ready|simple|clean|full)?\s*(?:typescript|javascript|python|go|rust|java|kotlin|sql|c\+\+|bash|react|node)\b/i.test(_preMsgTrim);
       const _preIsWebSearchReq = !(_preExplicitConnector) && /\b(web\s*search|google\s*search|online\s*search|internet\s*(?:par|pe|search)|search\s*karke|search\s*karo|khojo|khoj\s*na|google\s*it|cbse|ncert|icse|up\s*board|class\s*\d+|chapter\s*\d+|textbook|hindi\s*book)\b/i.test(_preMsgLower);
-      const _unifiedPromise = (_streamCanAutoRoutePre && !_preIsDiscovery && !_preIsWebSearchReq && !_preIsWeatherReq)
+      const _preSkipRouters = _preIsPureGreeting || _preIsWeatherReq;
+      const _unifiedPromise = (_streamCanAutoRoutePre && !_preIsDiscovery && !_preIsWebSearchReq && !_preSkipRouters && !_preIsPureCode)
         ? decideUnifiedChatAction(message, {
             runLLM: (p, msgs, opts) => quantumAIOrchestrator(p, msgs, { ...opts, webSearch: false, priority: "speed" })
           }).catch(() => null)
         : Promise.resolve(null);
-      const decision = await quantumSemanticDecision(message, context, null);
+      const decision = _preSkipRouters
+        ? { intent: _preIsWeatherReq ? "web_search" : "general_chat", args: {}, confidence: 0.98, reasoning: "instant_fast_lane" }
+        : await quantumSemanticDecision(message, context, null);
       if (_preIsWebSearchReq && (decision.intent === "general_chat" || decision.intent === "execute_mcp")) {
         decision.intent = "web_search";
       }
@@ -7747,9 +7775,11 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
         ultra.done(reminderResponse, { intent: "reminder", reminder: reminderResult });
         return;
       }
-      for await (const thoughtChunk of quantumThinkingStream(message, context)) {
-        if (thoughtChunk)
-          ultra.thinking(thoughtChunk);
+      if (!_preIsPureGreeting) {
+        for await (const thoughtChunk of quantumThinkingStream(message, context)) {
+          if (thoughtChunk)
+            ultra.thinking(thoughtChunk);
+        }
       }
       let enrichedContext = context || "";
       let streamSources = [];
@@ -7810,7 +7840,9 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
           streamSources = normalizeWebSources(searchResult.sources || []);
           const searchNote = "\n\n**WEB SEARCH (" + searchResult.source + ") for \"" + effectiveSearchQuery.slice(0, 140) + "\":**\n" + searchResult.content + "\n\n";
           enrichedContext = searchNote + enrichedContext;
-          streamThinkingSteps.push({ title: "Web search", detail: searchResult.source + " (" + streamSources.length + " sources)", status: "done" });
+          const _doms = [...new Set(streamSources.map((s) => { try { return new URL(s.url).hostname.replace(/^www\./, ""); } catch { return ""; } }).filter(Boolean))].slice(0, 4);
+          if (_doms.length) ultra.thinking("Reading " + _doms.join(", ") + (streamSources.length > _doms.length ? " +" + (streamSources.length - _doms.length) + " more" : ""));
+          streamThinkingSteps.push({ title: "Web search", detail: (_doms.length ? _doms.join(", ") : searchResult.source) + " (" + streamSources.length + " sources)", status: "done" });
           if (streamSources.length) {
             const citationList = streamSources.map((source, index) => "[" + (index + 1) + "] " + source.title + " — " + source.url).join("\n");
             enrichedContext += "\n\n**CITE SOURCES:** Ground your answer directly in the search results above. Add numbered citations like [1] immediately after claims supported by the matching source. If the search results identify a specific chapter title, book, or fact, use that exact verified detail instead of guessing. Use only these sources:\n" + citationList;

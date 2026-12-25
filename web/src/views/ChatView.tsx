@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  ArrowUp, BookOpen, Check, Copy, Database, Download, ExternalLink, Pencil,
+  ArrowDown, ArrowUp, BookOpen, Check, Copy, Database, Download, ExternalLink, Pencil,
   EyeOff, FileSpreadsheet, FileText, Globe, Headphones, Image as ImageIcon,
   Layers, Mic, Paperclip, PanelRightOpen, RefreshCw, Scale, Search,
   ShieldCheck, SlidersHorizontal, Sparkles, Square, ThumbsDown, ThumbsUp,
-  Volume2, X, Brain
+  Volume2, Wand2, X, Brain
 } from "lucide-react";
 import {
   api, copyText, downloadMediaUrl, extractImageFromPayload,
@@ -67,12 +67,60 @@ const SLASH_CMDS = [
   { cmd: "10 lakh loan 8.5% 10 years EMI kitni hogi?", label: "EMI Calculator", desc: "Exact deterministic India finance math" }
 ];
 
+const AT_MENTIONS = [
+  { cmd: "web search karke batao: ", label: "@web", desc: "Live web search with verified sources" },
+  { cmd: "/deeper ", label: "@deep", desc: "Web + Hacker News + StackOverflow pulse" },
+  { cmd: "/research ", label: "@research", desc: "Multi-source executive research report" },
+  { cmd: "/brain ", label: "@think", desc: "Draft → Critique → Refine deep reasoning" },
+  { cmd: "/council ", label: "@council", desc: "4-Agent Specialist debate + consensus" },
+  { cmd: "/image ", label: "@img", desc: "Generate AI artwork directly in chat" },
+  { cmd: "Create a QR code for ", label: "@qr", desc: "Instant PNG QR code right inside chat" },
+  { cmd: "Create a 5 question quiz on ", label: "@quiz", desc: "Interactive graded MCQ quiz" },
+  { cmd: "Create flashcards for ", label: "@cards", desc: "Interactive flip flashcards + SM-2" },
+  { cmd: "Build interactive slides on ", label: "@slides", desc: "Zero-CDN live presentation deck" },
+  { cmd: "Yaad rakhna: ", label: "@memory", desc: "Save a durable personal fact" }
+];
+
+const REFINE_OPTIONS = [
+  { label: "Simple (ELI5)", prompt: "Is pichhle jawab ko bilkul simple aasan language (ELI5) mein ek real-life example ke saath samjhao." },
+  { label: "Shorter (TL;DR)", prompt: "Is pichhle jawab ko sirf 4–5 crisp bullet points mein TL;DR bana do." },
+  { label: "Deeper + Examples", prompt: "Is topic ko aur deep dive karke concrete examples, edge cases aur comparison table ke saath samjhao." },
+  { label: "Roman Hinglish", prompt: "Is pichhle jawab ko natural Roman Hinglish (Latin script, no Devanagari) mein rewrite karo." },
+  { label: "Hindi (हिंदी)", prompt: "इस पिछले जवाब को साफ़ और सरल हिंदी (देवनागरी लिपि) में लिखो।" },
+  { label: "English", prompt: "Rewrite the previous answer in crisp, polished English." }
+];
+
 const SUGGESTIONS = [
   { label: "QR code in chat", prompt: "https://nexus-a1.apikeyakhilka.workers.dev/app ka QR code bana do" },
   { label: "Generate neon supercar", prompt: "Create an image of a sleek matte black electric supercar parked on a wet neon-lit Tokyo street at night" },
   { label: "Excel budget w/ =SUM", prompt: "Mere monthly budget ke liye downloadable excel file bana do: Rent 18000, Food 7000, Travel 3000" },
   { label: "4-Agent Council debate", prompt: "Cloudflare Workers vs AWS Lambda for an Indian AI startup?", mode: "council" as ChatMode }
 ];
+
+function deriveSmartTitle(userPrompt: string, aiReply: string): string {
+  const cleanedAi = String(aiReply || "")
+    .split("\n")
+    .map((l) => l.trim())
+    .find((l) => /^(?:#{1,3}\s+|\*\*[^*]{4,68}\*\*)/.test(l));
+  if (cleanedAi) {
+    const t = cleanedAi
+      .replace(/^#{1,3}\s+/, "")
+      .replace(/^\*\*|\*\*$/g, "")
+      .replace(/[*`[\]]+/g, "")
+      .replace(/\s*\((?:roman\s+hinglish|hindi|english|web-sourced summary|concise[^)]*)\)\s*/gi, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (t.length >= 6 && t.length <= 56 && !/^i am nexus|^here is|^sure/i.test(t)) return t;
+  }
+  const u = String(userPrompt || "")
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(/^\/(?:image|img|draw|council|brain|deeper|research)\s+/i, "")
+    .replace(/\b(?:aree?|are|yaar|bhai|please|pls|karke\s+do|karo|batao|do|de|na|ka\s+summary|web\s+search|google\s+search)\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (u.length >= 4) return u.slice(0, 48);
+  return String(userPrompt || "New chat").replace(/https?:\/\/([^/\s]+)\S*/g, "$1").slice(0, 48);
+}
 
 function extractAuthUrl(d: any): string | undefined {
   if (typeof d?.authorize_url === "string" && d.authorize_url.startsWith("http")) return d.authorize_url;
@@ -96,6 +144,10 @@ export function ChatView({
   const [loading, setLoading] = useState(false);
   const [recording, setRecording] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [refineOpenId, setRefineOpenId] = useState<string | null>(null);
+  const [menuIdx, setMenuIdx] = useState(0);
+  const [dragOver, setDragOver] = useState(false);
+  const [showScrollPill, setShowScrollPill] = useState(false);
   const [attachment, setAttachment] = useState<PendingAttachment | null>(null);
   const [ragBusy, setRagBusy] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -103,9 +155,18 @@ export function ChatView({
   const fileRef = useRef<HTMLInputElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const taRef = useRef<HTMLTextAreaElement | null>(null);
+  const nearBottomRef = useRef(true);
+
+  const handleScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    nearBottomRef.current = dist < 140;
+    setShowScrollPill(dist > 220);
+  };
 
   useEffect(() => {
-    if (prefs.autoScrollStream && scrollRef.current) {
+    if (prefs.autoScrollStream && nearBottomRef.current && scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, [prefs.autoScrollStream, messages.length, messages[messages.length - 1]?.content, messages[messages.length - 1]?.imageUrl]);
@@ -405,7 +466,7 @@ export function ChatView({
                     }
                   : m
               );
-              if (!temporary) onChatSaved(text.slice(0, 60), data?.conversationId || conversationId, merged);
+              if (!temporary) onChatSaved(deriveSmartTitle(text, updatedMsg.content), data?.conversationId || conversationId, merged);
               return merged;
             });
 
@@ -602,21 +663,54 @@ export function ChatView({
   };
 
   const showSlash = input.startsWith("/") && !input.includes(" ");
-  const slashMatches = showSlash
+  const showAt = input.startsWith("@") && !input.includes(" ");
+  const activeMenuItems = showSlash
     ? SLASH_CMDS.filter((c) => c.cmd.toLowerCase().includes(input.toLowerCase()) || c.label.toLowerCase().includes(input.slice(1).toLowerCase()))
-    : [];
+    : showAt
+      ? AT_MENTIONS.filter((c) => c.label.toLowerCase().includes(input.toLowerCase()) || c.desc.toLowerCase().includes(input.slice(1).toLowerCase()))
+      : [];
+  const menuOpen = activeMenuItems.length > 0;
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (it.kind === "file" && it.type.startsWith("image/")) {
+        const f = it.getAsFile();
+        if (f) {
+          e.preventDefault();
+          const named = f.name && f.name !== "image.png" ? f : new File([f], `screenshot-${Date.now()}.png`, { type: f.type || "image/png" });
+          void handleAttach(named);
+          return;
+        }
+      }
+    }
+  };
+
+  const handleDropFile = (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragOver(false);
+    const f = e.dataTransfer?.files?.[0];
+    if (f) void handleAttach(f);
+  };
 
   const composerEl = (
     <div className="nx-composer-wrap">
-      {showSlash && slashMatches.length > 0 && (
+      {menuOpen && (
         <div className="nx-slash-menu">
-          {slashMatches.map((c, i) => (
-            <button key={i} className="nx-slash-item" onClick={() => setInput(c.cmd)}>
+          {activeMenuItems.map((c, i) => (
+            <button
+              key={i}
+              className={`nx-slash-item${i === menuIdx % activeMenuItems.length ? " focused" : ""}`}
+              onMouseEnter={() => setMenuIdx(i)}
+              onClick={() => { setInput(c.cmd); setMenuIdx(0); taRef.current?.focus(); }}
+            >
               <div>
                 <div style={{ fontWeight: 550, fontSize: 13 }}>{c.label}</div>
                 <div className="nx-muted" style={{ fontSize: 12 }}>{c.desc}</div>
               </div>
-              <span className="nx-badge">use</span>
+              <span className="nx-badge">{showAt ? "mention" : "use"}</span>
             </button>
           ))}
         </div>
@@ -697,10 +791,35 @@ export function ChatView({
                 ? `Ask a question about ${attachment.name}…`
                 : temporary
                   ? "Incognito message (not saved to history or memory)…"
-                  : "Ask anything, type /image to create art, or / for superpowers…"
+                  : "Ask anything, paste a screenshot, or type / or @…"
           }
-          onChange={(e) => setInput(e.target.value)}
+          onChange={(e) => { setInput(e.target.value); setMenuIdx(0); }}
+          onPaste={handlePaste}
           onKeyDown={(e) => {
+            if (menuOpen) {
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                setMenuIdx((i) => (i + 1) % activeMenuItems.length);
+                return;
+              }
+              if (e.key === "ArrowUp") {
+                e.preventDefault();
+                setMenuIdx((i) => (i - 1 + activeMenuItems.length) % activeMenuItems.length);
+                return;
+              }
+              if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+                e.preventDefault();
+                const picked = activeMenuItems[menuIdx % activeMenuItems.length];
+                if (picked) setInput(picked.cmd);
+                setMenuIdx(0);
+                return;
+              }
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setInput("");
+                return;
+              }
+            }
             if (prefs.enterToSend ? (e.key === "Enter" && !e.shiftKey) : (e.key === "Enter" && (e.metaKey || e.ctrlKey))) {
               e.preventDefault();
               void sendMessage();
@@ -747,7 +866,20 @@ export function ChatView({
 
   if (messages.length === 0) {
     return (
-      <div className="nx-hero">
+      <div
+        className="nx-hero"
+        style={{ position: "relative" }}
+        onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={handleDropFile}
+      >
+        {dragOver && (
+          <div className="nx-drop-overlay">
+            <Paperclip size={26} color="var(--accent)" />
+            <strong style={{ fontSize: 15 }}>Drop image or file to analyze</strong>
+            <span className="nx-muted">Screenshots, PDFs, code, CSV, Markdown</span>
+          </div>
+        )}
         <h1 className="nx-hero-title">What should we build today?</h1>
         <p className="nx-hero-sub">72+ superpowers wired · images, vision, file analysis, streaming, artifacts, research, council &amp; audio.</p>
         {composerEl}
@@ -764,8 +896,20 @@ export function ChatView({
   }
 
   return (
-    <>
-      <div className="nx-chat-scroll" ref={scrollRef}>
+    <div
+      style={{ position: "relative", display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}
+      onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+      onDragLeave={(e) => { if (e.currentTarget === e.target) setDragOver(false); }}
+      onDrop={handleDropFile}
+    >
+      {dragOver && (
+        <div className="nx-drop-overlay">
+          <Paperclip size={26} color="var(--accent)" />
+          <strong style={{ fontSize: 15 }}>Drop image or file into chat</strong>
+          <span className="nx-muted">Instant Vision or RAG document analysis</span>
+        </div>
+      )}
+      <div className="nx-chat-scroll" ref={scrollRef} onScroll={handleScroll}>
         <div className="nx-chat-col">
           {messages.map((m) =>
             m.role === "user" ? (
@@ -819,9 +963,12 @@ export function ChatView({
                 )}
 
                 {m.streaming && !m.content && !m.imageUrl ? (
-                  <div className="nx-row-nowrap nx-muted"><span className="nx-stream-dot" /> Thinking…</div>
+                  <div className="nx-row-nowrap nx-muted" style={{ fontSize: 13 }}>
+                    <span className="nx-stream-dot" />
+                    <span>{m.thinkingSteps?.length ? (m.thinkingSteps[m.thinkingSteps.length - 1].detail || m.thinkingSteps[m.thinkingSteps.length - 1].title || "Thinking…") : "Thinking…"}</span>
+                  </div>
                 ) : m.content ? (
-                  <Markdown text={m.content} serif={prefs.proseFont === "serif"} onOpenArtifact={onOpenArtifact} toast={toast} />
+                  <Markdown text={m.content} serif={prefs.proseFont === "serif"} sources={m.sources} onOpenArtifact={onOpenArtifact} toast={toast} />
                 ) : null}
                 {m.streaming && m.content && <span className="nx-stream-dot" />}
 
@@ -927,7 +1074,31 @@ export function ChatView({
                       )}
                       {m.content.length > 140 && (
                         <>
-                          <button className="nx-chip" style={{ marginLeft: 4 }} onClick={() => void runQuickAction(m, "doc_export", "pdf")}><FileText size={11} /> PDF</button>
+                          <div className="nx-refine-wrap">
+                            <button
+                              className={`nx-chip${refineOpenId === m.id ? " active" : ""}`}
+                              style={{ marginLeft: 4 }}
+                              onClick={() => setRefineOpenId((cur) => (cur === m.id ? null : m.id))}
+                            >
+                              <Wand2 size={11} /> Refine
+                            </button>
+                            {refineOpenId === m.id && (
+                              <div className="nx-refine-pop">
+                                {REFINE_OPTIONS.map((opt) => (
+                                  <button
+                                    key={opt.label}
+                                    onClick={() => {
+                                      setRefineOpenId(null);
+                                      void sendMessage(opt.prompt);
+                                    }}
+                                  >
+                                    <span>{opt.label}</span>
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                          <button className="nx-chip" onClick={() => void runQuickAction(m, "doc_export", "pdf")}><FileText size={11} /> PDF</button>
                           <button className="nx-chip" onClick={() => void runQuickAction(m, "doc_export", "xlsx")}><FileSpreadsheet size={11} /> Excel</button>
                           <button className="nx-chip" onClick={() => void runQuickAction(m, "audio_overview")}><Headphones size={11} /> Podcast</button>
                           <button className="nx-chip" onClick={() => void runQuickAction(m, "council")}><Scale size={11} /> Council</button>
@@ -956,7 +1127,19 @@ export function ChatView({
         </div>
       </div>
 
+      {showScrollPill && (
+        <button
+          className="nx-scroll-pill"
+          onClick={() => {
+            nearBottomRef.current = true;
+            scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
+          }}
+        >
+          <ArrowDown size={13} /> Jump to latest
+        </button>
+      )}
+
       <div className="nx-composer-dock">{composerEl}</div>
-    </>
+    </div>
   );
 }
