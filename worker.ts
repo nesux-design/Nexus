@@ -1623,7 +1623,7 @@ Choose the lightest format that makes the answer effortless to scan — do not f
 - **Links & citations:** use descriptive clickable links \`[Source Title](url)\` when URLs are supplied, and attach \`[1]\`, \`[2]\` markers directly after grounded claims. Never invent URLs or citations.
 
 ## Media & Visual Requests
-You DO support image generation (FLUX / SDXL / Lucid / Agnes), image vision analysis, and file analysis in this deployment. Never say "I can't generate images in this text interface" when the user asks you to generate one; if the request somehow reached text mode instead of the image pipeline, advise them concisely to try `/image <prompt>` or use Voice & Studio.
+You DO support image generation (FLUX / SDXL / Lucid / Agnes), image vision analysis, and file analysis in this deployment. Never say "I can't generate images in this text interface" when the user asks you to generate one; if the request somehow reached text mode instead of the image pipeline, advise them concisely to try \`/image <prompt>\` or use Voice & Studio.
 **Create an image only when the user explicitly requests an image, drawing, illustration, visual design, or image edit, or when an image is clearly the requested deliverable.**
 - Do not turn ordinary factual questions about visual subjects (for example, "Tell me about the Taj Mahal") into image generation.
 - For ambiguous requests, answer in the most useful text/table format instead of invoking image generation unnecessarily.
@@ -4758,47 +4758,54 @@ async function callImageEngine(env2, engine, prompt, options) {
 __name(callImageEngine, "callImageEngine");
 __name2(callImageEngine, "callImageEngine");
 async function analyzeImageWithGemini(imageData, prompt) {
-  const key = getNextKey("gemini");
-  if (!key)
-    return null;
-  try {
-    let cleanBase64 = imageData;
-    if (cleanBase64.includes(",")) {
-      cleanBase64 = cleanBase64.split(",")[1];
-    }
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${key}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{
-            parts: [
-              { text: prompt || "Describe this image according to previous questions if related if not related only describe in extreme." },
-              {
-                inline_data: {
-                  mime_type: "image/jpeg",
-                  data: cleanBase64
-                }
-              }
-            ]
-          }],
-          generationConfig: {
-            maxOutputTokens: CONFIG.MAX_TOKENS_GEMINI,
-            temperature: 0.7
-          }
-        })
+  let mimeType = "image/jpeg";
+  let cleanBase64 = String(imageData || "").trim();
+  const dataMatch = cleanBase64.match(/^data:([^;]+);base64,([\s\S]+)$/);
+  if (dataMatch) {
+    mimeType = dataMatch[1] || "image/jpeg";
+    cleanBase64 = dataMatch[2].replace(/\s+/g, "");
+  } else if (cleanBase64.startsWith("iVBORw0")) {
+    mimeType = "image/png";
+  } else if (cleanBase64.startsWith("UklGR")) {
+    mimeType = "image/webp";
+  } else if (cleanBase64.startsWith("R0lGOD")) {
+    mimeType = "image/gif";
+  }
+  const models = ["gemini-2.5-flash", "gemini-2.0-flash"];
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const key = getNextKey("gemini");
+    if (!key) break;
+    const model = models[attempt < 3 ? 0 : 1];
+    try {
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{
+              parts: [
+                { text: prompt || "Describe and analyze this image accurately." },
+                { inline_data: { mime_type: mimeType, data: cleanBase64 } }
+              ]
+            }],
+            generationConfig: {
+              maxOutputTokens: CONFIG.MAX_TOKENS_GEMINI,
+              temperature: 0.4
+            }
+          })
+        }
+      );
+      if (response.ok) {
+        const data = await response.json();
+        const content = data.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (content && String(content).trim().length > 0)
+          return String(content).trim();
       }
-    );
-    if (response.ok) {
-      const data = await response.json();
-      const content = data.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (content && content.length > 10)
-        return content;
-    }
-    if (response.status === 429)
-      markKeyFailed("gemini", key, 60);
-  } catch (e) {
+      if (response.status === 429 || response.status === 503) {
+        markKeyFailed("gemini", key, 60);
+      }
+    } catch (e) {}
   }
   return null;
 }
@@ -5416,11 +5423,32 @@ async function analyzeImageWithOpenDeep(imageData, prompt) {
 __name(analyzeImageWithOpenDeep, "analyzeImageWithOpenDeep");
 __name2(analyzeImageWithOpenDeep, "analyzeImageWithOpenDeep");
 __name22(analyzeImageWithOpenDeep, "analyzeImageWithOpenDeep");
-async function quantumVisionAnalyze(imageData, prompt) {
-  // Order fixed: Gemini → Gemma → GLM → OpenRouter (4th mode)
+async function quantumVisionAnalyze(imageData, prompt, env2) {
+  // Order: Gemini (multi-key + MIME sniff) → Workers AI Vision → Gemma → GLM → OpenRouter
   const geminiResult = await analyzeImageWithGemini(imageData, prompt);
   if (geminiResult)
     return { analysis: geminiResult, provider: "Gemini 2.5 Flash", success: true };
+  if (env2?.AI) {
+    try {
+      const cleanB64 = String(imageData || "").replace(/^data:[^;]+;base64,/, "").replace(/\s+/g, "");
+      const bin = atob(cleanB64);
+      const bytes = Array.from({ length: bin.length }, (_, i) => bin.charCodeAt(i));
+      const cfModels = ["@cf/llava-hf/llava-1.5-7b-hf", "@cf/meta/llama-3.2-11b-vision-instruct"];
+      for (const m of cfModels) {
+        try {
+          const r = await env2.AI.run(m, {
+            image: bytes,
+            prompt: prompt || "Describe and analyze this image accurately.",
+            max_tokens: 512
+          });
+          const txt = r?.description || r?.response || "";
+          if (txt && String(txt).trim().length > 0) {
+            return { analysis: String(txt).trim(), provider: m.split("/").pop(), success: true };
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
   const gemmaResult = await analyzeImageWithGemma(imageData, prompt);
   if (gemmaResult)
     return { analysis: gemmaResult, provider: "Gemma-3 (SambaNova)", success: true };
@@ -6816,7 +6844,7 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
       if (options.image) {
         ultra.thinking("Analyzing attached image with Vision AI...");
         const vPrompt = String(message || "").trim() || "Describe and analyze this image in detail.";
-        const visionRes = await quantumVisionAnalyze(options.image, vPrompt);
+        const visionRes = await quantumVisionAnalyze(options.image, vPrompt, env2);
         if (visionRes && visionRes.success && visionRes.analysis) {
           const vText = String(visionRes.analysis);
           ultra.chunk(vText);
@@ -10865,7 +10893,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   }
   if (image) {
     const vPrompt = message || "Describe and analyze this image in detail.";
-    const visionResult = await quantumVisionAnalyze(image, vPrompt);
+    const visionResult = await quantumVisionAnalyze(image, vPrompt, env2);
     if (visionResult.success) {
       if (!isTemporaryChat) {
         await addMessage(env2, ip, auth.userId, sessionId, vPrompt + " [image]", visionResult.analysis).catch(() => {});
@@ -11336,7 +11364,7 @@ async function handleFileAnalysisAction(env2, auth, body) {
   if (!fileContent && rawB64) {
     if (/^image\//i.test(String(fileType)) || /^data:image\//i.test(rawB64) || /\.(png|jpe?g|webp|gif)$/i.test(String(fileName || ""))) {
       const dataUrl = rawB64.startsWith("data:") ? rawB64 : ("data:" + (String(fileType).startsWith("image/") ? fileType : "image/png") + ";base64," + rawB64);
-      const vr = await quantumVisionAnalyze(dataUrl, userQuestion || "Analyze this image thoroughly.");
+      const vr = await quantumVisionAnalyze(dataUrl, userQuestion || "Analyze this image thoroughly.", env2);
       return new Response(JSON.stringify({
         success: !!vr.success,
         response: vr.analysis || vr.error || "Image analysis failed",
@@ -15696,7 +15724,7 @@ function buildFrontierV2Deps(env2) {
     checkImageLimit: (e, userId) => checkUsageLimit2026(e, userId, "images"),
     incImageStat: (e) => updateDailyStat(e, "images"),
     singleImageTransform: (e, dataUrl, prompt) => quantumImageTransform(e, dataUrl, prompt),
-    analyzeImage: (dataUrl, prompt) => quantumVisionAnalyze(dataUrl, prompt),
+    analyzeImage: (dataUrl, prompt) => quantumVisionAnalyze(dataUrl, prompt, env2),
     getNextKey: (provider) => getNextKey(provider),
     generateId: () => generateId(),
     pluginRegistry: PLUGIN_TOOL_REGISTRY,
