@@ -141,7 +141,7 @@ export function extractImageFromPayload(d: any): string | undefined {
   }
   if (typeof d?.image === "string" && d.image.startsWith("data:image")) return d.image;
   if (typeof d?.dataUrl === "string" && d.dataUrl.startsWith("data:image")) return d.dataUrl;
-  if (typeof d?.base64 === "string" && d.base64.length > 64 && !d?.action?.includes("doc")) {
+  if (typeof d?.base64 === "string" && d.base64.length > 64 && !d?.action?.includes("doc") && d?.intent !== "doc_export" && !d?.fileName) {
     const mime = typeof d?.mimeType === "string" && d.mimeType.startsWith("image/") ? d.mimeType : "image/png";
     return d.base64.startsWith("data:image") ? d.base64 : `data:${mime};base64,${d.base64}`;
   }

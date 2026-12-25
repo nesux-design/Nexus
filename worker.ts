@@ -304,7 +304,8 @@ import {
   detectStrongCapabilityHint,
   handleCapabilitiesSearch,
   handleCapabilitySchema,
-  runMetaCapabilityFlow
+  runMetaCapabilityFlow,
+  decideUnifiedChatAction
 } from "./features/tool-discovery.js";
 import {
   handleAnswerFeedback,
@@ -7324,21 +7325,45 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
       } catch (mcpStreamErr) {
         console.error("stream mcp force", mcpStreamErr && mcpStreamErr.message);
       }
-      const streamStrongHint = (decision.intent === "general_chat" || decision.intent === "web_search")
+      const _streamCanAutoRoute = options.autoRoute !== false && !options.hasClarifyAnswers;
+      const streamIsDiscovery = (decision.intent === "general_chat" || decision.intent === "web_search") && isCapabilityDiscoveryQuestion(message);
+      let _streamUnifiedDecision = null;
+      if (
+        _streamCanAutoRoute &&
+        !streamIsDiscovery &&
+        decision.intent !== "discover_capabilities" &&
+        decision.intent !== "capability_schema" &&
+        decision.intent !== "invoke_capability"
+      ) {
+        try {
+          _streamUnifiedDecision = await decideUnifiedChatAction(message, {
+            runLLM: (p, msgs, opts) => quantumAIOrchestrator(p, msgs, { ...opts, webSearch: false, priority: "speed" })
+          });
+        } catch (uErr) {
+          console.error("stream unified router", uErr && uErr.message);
+        }
+      }
+      const streamStrongHint = (!_streamUnifiedDecision && (decision.intent === "general_chat" || decision.intent === "web_search"))
         ? detectStrongCapabilityHint(message)
         : null;
       if (
+        (_streamUnifiedDecision && _streamUnifiedDecision.decision === "invoke") ||
         decision.intent === "discover_capabilities" ||
         decision.intent === "capability_schema" ||
         decision.intent === "invoke_capability" ||
         streamStrongHint ||
-        ((decision.intent === "general_chat" || decision.intent === "web_search") && isCapabilityDiscoveryQuestion(message))
+        streamIsDiscovery
       ) {
         try {
           const sAuth = { userId, isPremium: !!options.isPremium, plan: options.plan || (options.isPremium ? "pro" : "free") };
-          const metaThinking = streamStrongHint
-            ? { action: streamStrongHint.action, args: streamStrongHint.args || {} }
-            : { action: decision.intent, args: decision.args || {} };
+          const metaThinking = (_streamUnifiedDecision && _streamUnifiedDecision.decision === "invoke")
+            ? { action: "invoke_capability", args: { action: _streamUnifiedDecision.action, args: _streamUnifiedDecision.args || {} } }
+            : streamStrongHint
+              ? { action: streamStrongHint.action, args: streamStrongHint.args || {} }
+              : { action: decision.intent, args: decision.args || {} };
+          if (_streamUnifiedDecision && _streamUnifiedDecision.decision === "invoke") {
+            ultra.thinking("Auto-routing to " + (_streamUnifiedDecision.title || _streamUnifiedDecision.action) + "...");
+          }
           const metaStreamOut = await runMetaCapabilityFlow({
             env: env2,
             request: null,
@@ -7358,14 +7383,32 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
             }
           });
           if (metaStreamOut?.handled && metaStreamOut.payload) {
-            const mText = String(metaStreamOut.payload.response || "");
-            const mNext = buildSmartNextActions(metaStreamOut.payload.intent || "", mText);
-            ultra.thinking("Self-discovery: " + (metaStreamOut.payload.metaDiscovery?.invokedAction || metaStreamOut.payload.intent || "capabilities"));
+            const pLoad = { ...metaStreamOut.payload };
+            // Avoid sending huge base64 redundantly when image is already persisted at /image/<id>
+            if (pLoad.kvSaved === true && typeof pLoad.imageUrl === "string" && pLoad.imageUrl.startsWith("http") && pLoad.base64) {
+              delete pLoad.base64;
+            }
+            const mText = String(pLoad.response || "");
+            const mNext = buildSmartNextActions(pLoad.intent || "", mText);
+            if (pLoad.imageUrl || pLoad.dataUrl) {
+              ultra.send({
+                type: "image",
+                imageUrl: pLoad.imageUrl || pLoad.dataUrl,
+                mimeType: pLoad.mimeType || "image/png",
+                provider: pLoad.provider,
+                kvSaved: pLoad.kvSaved !== false,
+                action: pLoad.metaDiscovery?.invokedAction || pLoad.intent
+              });
+            }
+            if (Array.isArray(pLoad.cards) || Array.isArray(pLoad.questions) || pLoad.card) {
+              ultra.send({ type: "card", kind: pLoad.intent, payload: pLoad });
+            }
+            ultra.thinking("Auto-used: " + (pLoad.metaDiscovery?.invokedTitle || pLoad.metaDiscovery?.invokedAction || pLoad.intent || "capabilities"));
             ultra.chunk(mText);
             if (userId !== "anonymous" && !options.temporary) {
-              await addMessage(env2, ip, userId, sessionId, message, mText, false);
+              await addMessage(env2, ip, userId, sessionId, message, mText, !!(pLoad.imageUrl && pLoad.kvSaved !== false), pLoad.kvSaved !== false ? pLoad.imageUrl : null).catch(() => {});
             }
-            ultra.done(mText, { ...metaStreamOut.payload, nextActions: mNext });
+            ultra.done(mText, { ...pLoad, nextActions: mNext });
             return;
           }
         } catch (metaStreamErr) {
@@ -10801,20 +10844,44 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     const mcpSources = (typeof extractMcpSourcesFromResult === "function") ? extractMcpSourcesFromResult({ data: combinedData }, 8) : [];
     return new Response(JSON.stringify({ response: natural, thinking_steps: steps, intent: "execute_mcp", mcp: { connector, tool: toolName, result: mcpResult, steps: mcpTrace.length }, model: "mcp+llm", presentation: buildPresentationHint(natural, mcpSources, null, []), sources: mcpSources, relatedQuestions: [], searchPerformed: false, latency: Date.now() - startTime, streamingAvailable: true, conversationId: typeof conversationId !== "undefined" ? conversationId : null, ...buildSchemaV2Meta(auth, _snap.usage) }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   }
-  const chatStrongHint = (!body?._fromMetaTool && (thinking.action === "general_chat" || thinking.action === "web_search"))
+  const chatIsDiscovery = (thinking.action === "general_chat" || thinking.action === "web_search") && isCapabilityDiscoveryQuestion(message);
+  let _chatUnifiedDecision = null;
+  if (
+    !body?._fromMetaTool &&
+    !image &&
+    !body.clarifyAnswers &&
+    body.autoRoute !== false &&
+    !chatIsDiscovery &&
+    thinking.action !== "discover_capabilities" &&
+    thinking.action !== "capability_schema" &&
+    thinking.action !== "invoke_capability" &&
+    (thinking.action === "general_chat" || thinking.action === "web_search" || thinking.action === "image_generation" || thinking.action === "qr_generate")
+  ) {
+    try {
+      _chatUnifiedDecision = await decideUnifiedChatAction(message, {
+        runLLM: (p, msgs, opts) => quantumAIOrchestrator(p, msgs, { ...opts, webSearch: false, priority: "speed" })
+      });
+    } catch (uErr) {
+      console.error("chat unified router", uErr && uErr.message);
+    }
+  }
+  const chatStrongHint = (!body?._fromMetaTool && !_chatUnifiedDecision && (thinking.action === "general_chat" || thinking.action === "web_search"))
     ? detectStrongCapabilityHint(message)
     : null;
   if (!body?._fromMetaTool && (
+    (_chatUnifiedDecision && _chatUnifiedDecision.decision === "invoke") ||
     thinking.action === "discover_capabilities" ||
     thinking.action === "capability_schema" ||
     thinking.action === "invoke_capability" ||
     chatStrongHint ||
-    ((thinking.action === "general_chat" || thinking.action === "web_search") && isCapabilityDiscoveryQuestion(message))
+    chatIsDiscovery
   )) {
     try {
-      const metaThinking = chatStrongHint
-        ? { ...thinking, action: chatStrongHint.action, args: chatStrongHint.args || {} }
-        : thinking;
+      const metaThinking = (_chatUnifiedDecision && _chatUnifiedDecision.decision === "invoke")
+        ? { ...thinking, action: "invoke_capability", args: { action: _chatUnifiedDecision.action, args: _chatUnifiedDecision.args || {} } }
+        : chatStrongHint
+          ? { ...thinking, action: chatStrongHint.action, args: chatStrongHint.args || {} }
+          : thinking;
       const metaOut = await runMetaCapabilityFlow({
         env: env2,
         request,

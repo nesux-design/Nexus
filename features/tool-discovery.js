@@ -945,8 +945,16 @@ Rules:
     _fromMetaTool: true,
     _metaDepth: depth + 1
   };
-  if (!innerBody.message && !innerBody.question && !innerBody.query && !innerBody.topic && !innerBody.goal && !innerBody.prompt && !innerBody.content) {
-    innerBody.message = message;
+  // Force JSON envelope on binary-capable actions so innerRes.text() never corrupts PNG/JPEG bytes
+  if (schema.id === "qr_generate" || schema.id === "image_generate" || schema.id === "image_edit") {
+    innerBody.format = "json";
+  }
+  if (!innerBody.message && !innerBody.question && !innerBody.query && !innerBody.topic && !innerBody.goal && !innerBody.prompt && !innerBody.content && !innerBody.text && !innerBody.url) {
+    if (schema.id === "qr_generate" || schema.id === "translate" || schema.id === "tts_speak") innerBody.text = message;
+    else if (schema.id === "image_generate") innerBody.prompt = message;
+    else if (schema.id === "wiki_create" || schema.id === "audio_overview" || schema.id === "flashcards" || schema.id === "quiz" || schema.id === "artifact_studio") innerBody.topic = message;
+    else if (schema.id === "real_photo" || schema.id === "deeper_search" || schema.id === "action_card") innerBody.query = message;
+    else innerBody.message = message;
   }
   const innerRes = await handleAction(env, request, auth, schema.id, innerBody, params, ctx);
   const status = innerRes?.status || 200;
@@ -958,12 +966,53 @@ Rules:
     data = { success: status < 400, response: "Feature executed." };
   }
 
-  const outResponse = data?.response || data?.consensus || (data?.downloadUrl ? `File ready: [${data.fileName || "Download File"}](${data.downloadUrl})${data.sizeBytes ? ` (${data.sizeBytes} bytes)` : ""}` : (data?.base64 && data?.fileName) ? `File ready: **${data.fileName}**${data.sizeBytes ? ` (${data.sizeBytes} bytes)` : ""} — click **Open** below to download.` : data?.url ? `Ready: [Open Link](${data.url})` : data?.error || "Completed.");
+  const isHinglish = /\b(bana|banao|banado|bna|ki|ka|ke|bhai|yaar|ek|mera|meri|mere|karo|tasveer|dikhao|nikalo|batao|sunao|lagao)\b/i.test(String(message || ""));
+  const imgUrl = data?.imageUrl || data?.dataUrl || ((data?.base64 && (schema.id === "image_generate" || schema.id === "qr_generate" || schema.id === "image_edit" || String(data?.mimeType || "").startsWith("image/")))
+    ? (String(data.base64).startsWith("data:") ? data.base64 : `data:${data.mimeType || data.contentType || "image/png"};base64,${data.base64}`)
+    : null);
+  const artifactOut = data?.artifact?.content
+    ? data.artifact
+    : (data?.html ? { type: "html", title: data.title || innerBody.topic || "Interactive Artifact", content: data.html, url: data.url } : null);
+
+  let outResponse = data?.response || data?.consensus || data?.translation || data?.summary || data?.wiki?.content || "";
+  if (!outResponse) {
+    if (schema.id === "qr_generate" && imgUrl) {
+      outResponse = isHinglish
+        ? `Yeh raha tumhara QR code for **${data?.data || innerBody.text || "link"}**.`
+        : `Here is your QR code for **${data?.data || innerBody.text || "link"}**.`;
+    } else if (schema.id === "image_generate" && imgUrl) {
+      outResponse = isHinglish
+        ? `Yeh rahi tumhari AI-generated image (**${data?.provider || "AI Studio"}**).`
+        : `Here is your AI-generated image (**${data?.provider || "AI Studio"}**).`;
+    } else if (schema.id === "artifact_studio" && artifactOut) {
+      outResponse = isHinglish
+        ? `Tumhara interactive **${data?.template || "artifact"}** ready hai — Artifact pane mein khol diya hai.`
+        : `Your interactive **${data?.template || "artifact"}** is ready — opened in the Artifact pane.`;
+    } else if (schema.id === "doc_export" && (data?.downloadUrl || (data?.base64 && data?.fileName))) {
+      outResponse = data?.downloadUrl
+        ? `File ready: [${data.fileName || "Download File"}](${data.downloadUrl})${data.sizeBytes ? ` (${data.sizeBytes} bytes)` : ""}`
+        : `File ready: **${data.fileName}**${data.sizeBytes ? ` (${data.sizeBytes} bytes)` : ""} — click **Download** below.`;
+    } else if (schema.id === "action_card" && data?.card) {
+      outResponse = isHinglish
+        ? `Yeh raha verified **${data.card.type || "action"}** card: **${data.card.title || innerBody.query || ""}**.`
+        : `Here is your verified **${data.card.type || "action"}** card: **${data.card.title || innerBody.query || ""}**.`;
+    } else if (data?.downloadUrl) {
+      outResponse = `File ready: [${data.fileName || "Download File"}](${data.downloadUrl})${data.sizeBytes ? ` (${data.sizeBytes} bytes)` : ""}`;
+    } else if (data?.url || data?.audioUrl) {
+      const aUrl = data.url || data.audioUrl;
+      outResponse = `Ready: [Open Link](${aUrl})`;
+    } else {
+      outResponse = data?.error || (status >= 400 ? `${schema.title} failed (HTTP ${status}).` : `${schema.title} completed.`);
+    }
+  }
+
   return {
     handled: true,
     status,
     payload: {
       ...(data && typeof data === "object" ? data : {}),
+      ...(imgUrl ? { imageUrl: imgUrl, mimeType: data?.mimeType || data?.contentType || "image/png" } : {}),
+      ...(artifactOut ? { artifact: artifactOut } : {}),
       response: outResponse,
       intent: data?.intent || schema.id,
       metaDiscovery: {
@@ -978,4 +1027,101 @@ Rules:
       schemaVersion: 2
     }
   };
+}
+
+let __compactCatalogCache = null;
+export function getCompactAutoExecutableCatalog() {
+  if (__compactCatalogCache) return __compactCatalogCache;
+  const lines = [];
+  for (const c of NEXUS_CAPABILITY_REGISTRY) {
+    if (!c.autoExecutable || isBlockedMetaAction(c.id)) continue;
+    const pStr = c.params && typeof c.params === "object"
+      ? Object.entries(c.params).map(([k, v]) => `${k}:${String(v).replace(/\s*\(.*?\)/g, "").slice(0, 28)}`).join(", ")
+      : "";
+    lines.push(`- ${c.id}: ${c.title}${pStr ? ` (${pStr})` : ""}`);
+  }
+  __compactCatalogCache = lines.join("\n");
+  return __compactCatalogCache;
+}
+
+export function shouldSkipUnifiedRouter(message) {
+  const s = String(message || "").trim();
+  if (!s || s.length < 4 || s.length > 3000) return true;
+  if (/^(hi|hii+|hello|hey|yo|sup|namaste|ok|okay|k|thanks|thank you|thx|bye|good (morning|afternoon|evening|night)|hmm+|nice|cool|great|wow)[.!?\s]*$/i.test(s)) {
+    return true;
+  }
+  // Pure simple arithmetic like "2+2" or "what is 2+2?"
+  if (/^(?:what is |calculate )?\d+\s*[+\-*/]\s*\d+\s*\??$/i.test(s)) return true;
+  return false;
+}
+
+/**
+ * Pure AI Unified Action Router — decides with ZERO brittle keyword tables whether
+ * a plain chat message (English, Hindi, Hinglish, etc.) should execute ANY of NEXUS's
+ * safe auto-executable tools right inside chat, or stay in normal conversational chat.
+ */
+export async function decideUnifiedChatAction(message, deps = {}) {
+  if (shouldSkipUnifiedRouter(message) || !deps?.runLLM) {
+    return { decision: "chat", skipped: true };
+  }
+  // Safety check: if message is asking how something works / factual question, let LLM decide carefully.
+  const catalog = getCompactAutoExecutableCatalog();
+  const routerPrompt = `You are NEXUS's unified AI action router. Read the user's message (English, Hindi, or Hinglish) and decide whether it should IMMEDIATELY execute one of NEXUS's real backend capabilities OR stay a normal text chat answer.
+
+AVAILABLE AUTO-EXECUTABLE CAPABILITIES (exact id: title (params)):
+${catalog}
+
+USER MESSAGE:
+"${sanitizeText(message, 1200)}"
+
+Return ONLY valid JSON (no markdown fences):
+{"decision":"invoke"|"chat","action":"exact_id_or_empty","args":{...exact params...},"reason":"short"}
+
+STRICT RULES:
+1. Return "invoke" whenever the user wants a concrete tool/artifact generated, fetched, computed, converted, scheduled, or executed RIGHT NOW — including images (image_generate), QR codes (qr_generate), Excel/Word/PDF/CSV exports (doc_export), real photos (real_photo), podcasts (audio_overview), TTS (tts_speak), soundscapes (audio_sfx), EMI/SIP/GST/tax/FX math (smart_calc), JWT/cron/regex/hash/JSON tools (dev_tools), translations (translate), YouTube summaries (youtube), flashcards (flashcards), quiz (quiz), clarifying options (clarify), interactive slides/dashboard/sheet/3D (artifact_studio), live stateful apps (artifact_live_create), living wikis (wiki_create), verified places/shopping/travel/compare cards (action_card), 4-agent council debate (council), deep research (deep_research), deeper search (deeper_search), reminders (reminder), prompt enhancement (prompt_enhance), code diff edit (code_edit), memory save (memory_save), briefings (briefing_create), etc.
+2. Return "chat" for:
+   - Normal questions, explanations, definitions, facts, opinions, coding help, essays, summaries of pasted prose, casual chat.
+   - Questions about what something looks like (e.g. "What does a tiger look like?", "Tell me about the Taj Mahal") — NEVER invoke image_generate for factual visual questions!
+   - Requests asking you to WRITE a prompt for another AI (e.g. "write a Midjourney prompt for a car") — that is "chat".
+   - Requests asking for HTML/CSS/SVG/JS code directly in a code block (unless they explicitly want an interactive app/slides/dashboard built via artifact_studio or artifact_live_create).
+   - Requests that mention connecting/authorizing external apps or admin/billing/deleting.
+3. Parameter precision when decision is "invoke":
+   - qr_generate: put the exact URL/UPI/Wi-Fi/text in "text" (NEVER include conversational filler like "ka qr bana do").
+   - image_generate: write a vivid, detailed English visual prompt in "prompt".
+   - doc_export: set exact "format" ("xlsx"|"docx"|"pdf"|"html_print"|"csv"|"md"), "title", and full "content" containing all rows/numbers from the message.
+   - translate: put the text to translate in "text" and ISO code in "targetLanguage" (e.g. "hi","ta","te","bn","mr","gu","es","fr","ja","en").
+   - smart_calc: pass exact numeric fields ("mode":"emi"|"sip"|"gst"|"tax_india"|"fd"|"goal"|"currency", etc.).
+   - artifact_studio: pass "template" ("slides"|"dashboard"|"sheet"|"three3d") and "topic".
+   - Never fabricate URLs or IDs not in the user's message.`;
+
+  try {
+    const out = await deps.runLLM(routerPrompt, [{ role: "user", content: routerPrompt }], {
+      webSearch: false,
+      priority: "speed",
+      taskType: "general",
+      maxTokens: 260,
+      temperature: 0
+    });
+    const parsed = safeParseJson(out?.response, null);
+    if (!parsed || parsed.decision !== "invoke" || !parsed.action) {
+      return { decision: "chat", reason: parsed?.reason || "" };
+    }
+    const actionId = String(parsed.action).trim();
+    if (isBlockedMetaAction(actionId)) {
+      return { decision: "chat", reason: "blocked" };
+    }
+    const schema = getCapabilitySchema(actionId);
+    if (!schema.found || schema.risk === "high" || schema.autoExecutable === false) {
+      return { decision: "chat", reason: "not_auto_executable" };
+    }
+    return {
+      decision: "invoke",
+      action: schema.id,
+      title: schema.title,
+      args: (parsed.args && typeof parsed.args === "object") ? parsed.args : {},
+      reason: String(parsed.reason || "")
+    };
+  } catch (err) {
+    return { decision: "chat", error: String(err?.message || "router_failed") };
+  }
 }

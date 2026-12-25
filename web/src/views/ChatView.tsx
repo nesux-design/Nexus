@@ -51,6 +51,7 @@ interface PendingAttachment {
 
 const SLASH_CMDS = [
   { cmd: "/image ", label: "Generate AI Image", desc: "FLUX / SDXL / Lucid / Agnes directly in chat" },
+  { cmd: "Create a QR code for ", label: "Generate QR Code", desc: "Auto-routed PNG QR right inside chat" },
   { cmd: "/council ", label: "4-Agent Council", desc: "Debate with 3 specialists + consensus" },
   { cmd: "/brain ", label: "Big Brain (xhigh)", desc: "Draft → Critique → Refine deep reasoning" },
   { cmd: "/deeper ", label: "Deeper Search", desc: "Web + Hacker News + StackOverflow pulse" },
@@ -65,10 +66,10 @@ const SLASH_CMDS = [
 ];
 
 const SUGGESTIONS = [
+  { label: "QR code in chat", prompt: "https://nexus-a1.apikeyakhilka.workers.dev/app ka QR code bana do" },
   { label: "Generate neon supercar", prompt: "Create an image of a sleek matte black electric supercar parked on a wet neon-lit Tokyo street at night" },
   { label: "Excel budget w/ =SUM", prompt: "Mere monthly budget ke liye downloadable excel file bana do: Rent 18000, Food 7000, Travel 3000" },
-  { label: "4-Agent Council debate", prompt: "Cloudflare Workers vs AWS Lambda for an Indian AI startup?", mode: "council" as ChatMode },
-  { label: "Explore 72 superpowers", prompt: "Bhai tum kya kya kar sakte ho?" }
+  { label: "4-Agent Council debate", prompt: "Cloudflare Workers vs AWS Lambda for an Indian AI startup?", mode: "council" as ChatMode }
 ];
 
 function extractAuthUrl(d: any): string | undefined {
@@ -309,9 +310,10 @@ export function ChatView({
             setMessages((prev) =>
               prev.map((m) => {
                 if (m.id !== aiId) return m;
-                if (cardType === "clarify" && Array.isArray(evt.questions)) return { ...m, clarify: evt.questions };
-                if (cardType === "flashcards" && Array.isArray(evt.cards)) return { ...m, flashcards: evt.cards };
-                if (cardType === "quiz" && Array.isArray(evt.questions)) return { ...m, quiz: evt.questions };
+                if (cardType === "clarify" && Array.isArray(evt.questions || evt.payload?.questions)) return { ...m, clarify: evt.questions || evt.payload.questions };
+                if (cardType === "flashcards" && Array.isArray(evt.cards || evt.payload?.cards)) return { ...m, flashcards: evt.cards || evt.payload.cards };
+                if (cardType === "quiz" && Array.isArray(evt.questions || evt.payload?.questions)) return { ...m, quiz: evt.questions || evt.payload.questions };
+                if (evt.card || evt.payload?.card) return { ...m, card: evt.card || evt.payload.card };
                 return m;
               })
             );
@@ -328,7 +330,16 @@ export function ChatView({
                     content: data.artifact.content,
                     url: data.artifact.url
                   }
-                : undefined;
+                : (typeof data?.html === "string" && data.html.length > 20
+                  ? {
+                      id: data.id,
+                      title: data.title || "Interactive Artifact",
+                      kind: "html",
+                      language: "html",
+                      content: data.html,
+                      url: data.url
+                    }
+                  : undefined);
 
             const finalImg = extractImageFromPayload(data);
             const updatedMsg: ChatMessage = {
@@ -354,7 +365,7 @@ export function ChatView({
               flashcards: Array.isArray(data?.cards) && data?.intent === "flashcards" ? data.cards : undefined,
               quiz: Array.isArray(data?.questions) && data?.intent === "quiz" ? data.questions : undefined,
               artifact: art,
-              downloadUrl: data?.downloadUrl || (data?.base64 && data?.action === "doc_export" ? (() => {
+              downloadUrl: data?.downloadUrl || (data?.base64 && (data?.action === "doc_export" || data?.intent === "doc_export" || !!data?.fileName) ? (() => {
                 try {
                   const bin = Uint8Array.from(atob(data.base64), (c) => c.charCodeAt(0));
                   return URL.createObjectURL(new Blob([bin], { type: data.mimeType || "application/octet-stream" }));
@@ -813,19 +824,23 @@ export function ChatView({
                     <img
                       src={m.imageUrl}
                       alt={m.userPrompt || "Generated visual"}
-                      style={{ maxWidth: 460, width: "100%", borderRadius: 14, border: "1px solid var(--border)", display: "block" }}
+                      style={
+                        m.intent === "qr_generate"
+                          ? { width: 220, height: 220, background: "#ffffff", padding: 12, borderRadius: 14, border: "1px solid var(--border)", display: "block" }
+                          : { maxWidth: 460, width: "100%", borderRadius: 14, border: "1px solid var(--border)", display: "block" }
+                      }
                     />
                     <div className="nx-row" style={{ gap: 6 }}>
                       <button
                         className="nx-btn sm"
                         onClick={() => {
-                          const ext = (m.imageMimeType || "").includes("jpeg") ? "jpg" : "png";
-                          void downloadMediaUrl(m.imageUrl!, `nexus-image-${Date.now()}.${ext}`);
+                          const ext = m.intent === "qr_generate" ? "png" : ((m.imageMimeType || "").includes("jpeg") ? "jpg" : "png");
+                          void downloadMediaUrl(m.imageUrl!, `nexus-${m.intent === "qr_generate" ? "qr" : "image"}-${Date.now()}.${ext}`);
                         }}
                       >
-                        <Download size={13} /> Download Image
+                        <Download size={13} /> {m.intent === "qr_generate" ? "Download QR" : "Download Image"}
                       </button>
-                      {onSendToStudio && (
+                      {onSendToStudio && m.intent !== "qr_generate" && (
                         <button className="nx-btn sm" onClick={() => onSendToStudio(m.imageUrl!)}>
                           <ImageIcon size={13} /> Edit in Studio
                         </button>

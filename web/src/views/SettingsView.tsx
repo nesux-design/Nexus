@@ -47,9 +47,12 @@ export function SettingsView({ quota, onRefreshQuota, serifProse, setSerifProse,
   };
 
   const meterPct = (used = 0, limit = 1) => (limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0);
-  const checks: Array<{ name: string; ok: boolean; detail?: string }> = Array.isArray(selfTest?.checks)
-    ? selfTest.checks.map((c: any) => ({ name: c.name || c.id || "probe", ok: !!c.ok, detail: c.detail || c.error }))
+  const rawTests = selfTest?.tests || selfTest?.checks || selfTest?.results;
+  const checks: Array<{ name: string; ok: boolean; detail?: string }> = Array.isArray(rawTests)
+    ? rawTests.map((c: any) => ({ name: c.name || c.id || "probe", ok: !!c.ok, detail: c.detail || c.error || undefined }))
     : [];
+  const passedCount = selfTest?.summary?.passed ?? selfTest?.passed ?? checks.filter((c) => c.ok).length;
+  const totalCount = selfTest?.summary?.total ?? selfTest?.total ?? checks.length;
 
   return (
     <div className="nx-page">
@@ -157,9 +160,9 @@ export function SettingsView({ quota, onRefreshQuota, serifProse, setSerifProse,
             </div>
             {health && (
               <div className="nx-row" style={{ gap: 8 }}>
-                <span className={`nx-badge${health.status === "healthy" || health.ok ? " ok" : " warn"}`}>/health: {health.status || (health.ok ? "ok" : "error")}</span>
-                {selfTest?.passed !== undefined && (
-                  <span className={`nx-badge${selfTest.passed === selfTest.total ? " ok" : " warn"}`}>Self-Test: {selfTest.passed} / {selfTest.total}</span>
+                <span className={`nx-badge${health.status === "active" || health.status === "healthy" || health.ok ? " ok" : " warn"}`}>/health: {health.status || (health.ok ? "active" : "error")}</span>
+                {totalCount > 0 && (
+                  <span className={`nx-badge${passedCount === totalCount ? " ok" : " warn"}`}>Self-Test: {passedCount} / {totalCount}{selfTest?.summary?.latencyMs ? ` (${(selfTest.summary.latencyMs / 1000).toFixed(1)}s)` : ""}</span>
                 )}
               </div>
             )}
