@@ -691,10 +691,9 @@ export function SettingsView({
                   {memLimit < 9000 && (
                     <div className="nx-meter" aria-label="Memory capacity"><span style={{ width: `${usedPct}%` }} /></div>
                   )}
-                  <div className="nx-row-nowrap" style={{ gap: 8 }}>
+                  <div className="nx-mem-add-row">
                     <input
                       className="nx-input"
-                      style={{ flex: 1 }}
                       placeholder="Add a durable fact (e.g. I live in Bangalore, prefer crisp Hinglish)…"
                       value={newMemText}
                       onChange={(e) => setNewMemText(e.target.value)}
@@ -704,8 +703,8 @@ export function SettingsView({
                       <Plus size={13} /> Add
                     </button>
                   </div>
-                  <div className="nx-row" style={{ justifyContent: "space-between", gap: 8 }}>
-                    <div className="nx-row" style={{ gap: 5 }}>
+                  <div className="nx-row" style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                    <div className="nx-row" style={{ gap: 5, flexWrap: "wrap" }}>
                       {(["all", "profile", "preference", "project", "goal", "fact"] as const).map((cat) => (
                         <button key={cat} type="button" className={`nx-chip${memCatFilter === cat ? " active" : ""}`} style={{ textTransform: "capitalize" }} onClick={() => setMemCatFilter(cat)}>
                           {cat}
@@ -713,7 +712,7 @@ export function SettingsView({
                       ))}
                     </div>
                     <input
-                      className="nx-input"
+                      className="nx-input nx-mem-filter-input"
                       style={{ maxWidth: 190, fontSize: 12.2, paddingBlock: 5 }}
                       placeholder="Filter memories…"
                       value={memSearch}

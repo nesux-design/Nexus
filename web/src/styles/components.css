@@ -2059,3 +2059,37 @@ html[data-surface="glass"] .nx-settings-rail {
   background: var(--text-muted);
   opacity: 0.45;
 }
+.nx-settings-layout > *,
+.nx-settings-body .nx-panel,
+.nx-settings-body .nx-col {
+  min-width: 0;
+  max-width: 100%;
+}
+.nx-mem-add-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.nx-mem-add-row .nx-input {
+  flex: 1;
+  min-width: 0;
+}
+@media (max-width: 640px) {
+  .nx-mem-add-row {
+    flex-wrap: wrap;
+  }
+  .nx-mem-add-row .nx-input {
+    flex: 1 1 180px;
+  }
+  .nx-mem-filter-input {
+    max-width: 100% !important;
+    width: 100%;
+  }
+  .nx-surface-preview {
+    grid-template-columns: 1fr;
+  }
+  .nx-settings-body .nx-panel {
+    padding: 14px 12px;
+  }
+}

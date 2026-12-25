@@ -230,6 +230,8 @@ import {
   extractUrlsFromMessage,
   webSearchExaPro,
   webFetchExa,
+  webFetchUrlPro,
+  probeSearchEngines,
   webSearchHnAlgolia,
   webSearchStackOverflow,
   webSearchGoogleNewsRss,
@@ -3648,10 +3650,11 @@ async function performWebSearchUncached(query, opts = {}) {
 
   if (searchMode === "deep" && fused && fused.sources && fused.sources[0] && fused.sources[0].url && !/wikipedia\.org$/i.test(fused.sources[0].domain || "")) {
     try {
-      const topFetch = await webFetchExa([fused.sources[0].url], { maxCharacters: 4500, timeoutMs: 5500, retries: 0 });
+      const topFetch = await webFetchUrlPro([fused.sources[0].url], { maxCharacters: 4500, timeoutMs: 5500 });
       if (topFetch && topFetch.content && topFetch.content.length > 120) {
+        const readerLabel = topFetch.engine === "jina_reader" ? "Jina Reader" : "Exa Page Reader";
         engineResults.push({
-          source: "Exa Page Reader",
+          source: readerLabel,
           engine: "exa_fetch",
           content: topFetch.content,
           sources: [{ title: topFetch.title || fused.sources[0].title, url: topFetch.url || fused.sources[0].url, snippet: topFetch.content.slice(0, 320), engine: "exa_fetch" }]
@@ -7919,9 +7922,9 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
         try {
           const _domLabel = _urlInfo.urls.map((u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return u; } }).join(", ");
           ultra.thinking("Reading webpage: " + _domLabel);
-          const _fetched = await webFetchExa(_urlInfo.urls, { maxCharacters: 6500, timeoutMs: 7000, retries: 1 });
+          const _fetched = await webFetchUrlPro(_urlInfo.urls, { maxCharacters: 6500, timeoutMs: 7000 });
           if (_fetched && _fetched.content && _fetched.content.length > 60) {
-            streamEnginesUsed = ["Exa Page Reader"];
+            streamEnginesUsed = [_fetched.engine === "jina_reader" ? "Jina Reader" : "Exa Page Reader"];
             streamSources = normalizeWebSources([{ title: _fetched.title || _domLabel, url: _fetched.url || _urlInfo.urls[0], snippet: _fetched.content.slice(0, 260) }]);
             enrichedContext = "\n\n**LIVE WEBPAGE CONTENT (" + _domLabel + "):**\n" + _fetched.content + "\n\n" + enrichedContext + "\n\n**CITE SOURCE:** Answer directly from the fetched webpage content above and cite [1] (" + (_fetched.url || _urlInfo.urls[0]) + ").";
             streamThinkingSteps.push({ title: "Page read", detail: _domLabel + " (" + Math.round(_fetched.content.length / 100) / 10 + "k chars)", status: "done" });
@@ -10019,6 +10022,12 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       return await handleHealthAction(env2);
     case "self_test":
       return await handleSelfTestAction(env2, auth);
+    case "search_diag": {
+      const probes = await probeSearchEngines();
+      return new Response(JSON.stringify({ success: true, action: "search_diag", probes, schemaVersion: 2 }), {
+        headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
+      });
+    }
     case "memory_save": {
       if (!auth.userId || auth.userId === "anonymous") {
         return new Response(JSON.stringify({ error: "Valid X-User-ID required", code: "USER_REQUIRED" }), { status: 401, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
@@ -11166,6 +11175,10 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   const isMemoryUtterance = /\b(remember|yaad\s*rakh|memory_save|forget that)\b/i.test(_mcpMsgLower);
   const hasExplicitConnectorWord = /\b(mcp|connector|cloudflare|workers?|wrangler|github|vercel|netlify|supabase|linear|notion|stripe|sentry|atlassian|jira|confluence|asana|canva|slack|discord|airtable|dropbox|figma|hubspot|linkedin|spotify|twitch|zoom|firebase|google\s+cloud|gcp|bigquery)\b/i.test(_mcpMsgLower);
   const isGeneralWebSearchReq = !hasExplicitConnectorWord && /\b(web\s*search|google\s*search|online\s*search|internet\s*(?:par|pe|search)|search\s*karke|search\s*karo|khojo|khoj\s*na|google\s*it|cbse|ncert|icse|up\s*board|class\s*\d+|chapter\s*\d+|textbook|hindi\s*book)\b/i.test(_mcpMsgLower);
+  if (isGeneralWebSearchReq && (thinking.action === "general_chat" || thinking.action === "execute_mcp")) {
+    thinking.action = "web_search";
+    thinking.args = { ...(thinking.args || {}), search_query: String(message || "").trim() };
+  }
   const isResearchOrCompare = isGeneralWebSearchReq || body.deepResearch === true || body.mode === "deep_research" || /\b(vs\.?|versus|compare|comparison|difference between|deep research|research report|explain|what is|how does|tutorial|guide|pros and cons)\b/i.test(_mcpMsgLower);
   const hasMcpAccountIntent = hasExplicitConnectorWord || /\b(whoami|identity|my account|mera account|connected|am i connected|is \w+ connected|authorize|my repos|my workers|my zones|my issues|my tasks|my projects|my pages|my designs|my invoices)\b/i.test(_mcpMsgLower);
   const allowMcpAutoProbe = !isMemoryUtterance && !isGeneralWebSearchReq && (!isResearchOrCompare || /\b(whoami|my account|mera account|am i connected|is \w+ connected|check connection)\b/i.test(_mcpMsgLower)) && hasMcpAccountIntent;

@@ -7,7 +7,16 @@
  */
 
 const EXA_MCP_ENDPOINT = "https://mcp.exa.ai/mcp";
-const DEFAULT_UA = "NexusAI/9.0 (+https://nexus-a1.apikeyakhilka.workers.dev)";
+const JINA_READER_BASE = "https://r.jina.ai/";
+const DEFAULT_UA = "Mozilla/5.0 (compatible; NexusAI/9.0)";
+
+function makeTimeoutSignal(ms) {
+  const controller = new AbortController();
+  const id = setTimeout(() => {
+    try { controller.abort(new Error("timeout")); } catch {}
+  }, ms);
+  return { signal: controller.signal, clear: () => clearTimeout(id) };
+}
 
 const TRACKING_PARAMS = new Set([
   "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "utm_id",
@@ -324,30 +333,38 @@ async function callExaMcpTool(toolName, args, timeoutMs = 6500, retries = 1) {
     params: { name: toolName, arguments: args }
   });
   let lastStatus = 0;
+  let lastErr = null;
   for (let attempt = 0; attempt <= retries; attempt++) {
+    const t = makeTimeoutSignal(attempt === 0 ? timeoutMs : Math.min(timeoutMs, 5000));
     try {
       const res = await fetch(EXA_MCP_ENDPOINT, {
         method: "POST",
         headers,
         body,
-        signal: AbortSignal.timeout(attempt === 0 ? timeoutMs : Math.min(timeoutMs, 5000))
+        signal: t.signal
       });
       lastStatus = res.status;
       if (res.ok) {
         const parsed = parseMcpJsonRpc(await res.text(), 2);
         if (parsed && parsed.result && !parsed.result.isError) return parsed;
-      } else if (res.status !== 429 && res.status < 500) {
-        break;
+        lastErr = parsed?.error?.message || "mcp_empty_or_error";
+      } else {
+        lastErr = `http_${res.status}`;
+        if (res.status !== 429 && res.status < 500) break;
       }
-    } catch {
-      // retry once on transient network/timeout
+    } catch (e) {
+      lastErr = (e && e.message) || "fetch_err";
+    } finally {
+      t.clear();
     }
     if (attempt < retries) {
       await new Promise((r) => setTimeout(r, 180));
     }
   }
+  if (lastErr) console.warn(`Exa ${toolName} miss:`, lastErr);
   // Session handshake fallback only if stateless returned 400/406
   if (lastStatus === 400 || lastStatus === 406) {
+    const t1 = makeTimeoutSignal(4500);
     try {
       const initRes = await fetch(EXA_MCP_ENDPOINT, {
         method: "POST",
@@ -356,19 +373,23 @@ async function callExaMcpTool(toolName, args, timeoutMs = 6500, retries = 1) {
           jsonrpc: "2.0", id: 1, method: "initialize",
           params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "nexus-a1", version: "3.0.0" } }
         }),
-        signal: AbortSignal.timeout(4500)
+        signal: t1.signal
       });
+      t1.clear();
       if (initRes.ok) {
         const sid = initRes.headers.get("mcp-session-id");
         await initRes.text().catch(() => "");
         const callHeaders = { ...headers, "MCP-Protocol-Version": "2025-03-26" };
         if (sid) callHeaders["mcp-session-id"] = sid;
-        const callRes = await fetch(EXA_MCP_ENDPOINT, {
-          method: "POST", headers: callHeaders, body, signal: AbortSignal.timeout(timeoutMs)
-        });
-        if (callRes.ok) return parseMcpJsonRpc(await callRes.text(), 2);
+        const t2 = makeTimeoutSignal(timeoutMs);
+        try {
+          const callRes = await fetch(EXA_MCP_ENDPOINT, {
+            method: "POST", headers: callHeaders, body, signal: t2.signal
+          });
+          if (callRes.ok) return parseMcpJsonRpc(await callRes.text(), 2);
+        } finally { t2.clear(); }
       }
-    } catch {}
+    } catch { t1.clear(); }
   }
   return null;
 }
@@ -379,7 +400,10 @@ export async function webSearchExaPro(query, opts = {}) {
   const numResults = Math.min(Math.max(Number(opts.numResults) || 6, 3), 10);
   const args = { query: q, numResults };
   if (opts.objective) args.objective = String(opts.objective).slice(0, 420);
-  const payload = await callExaMcpTool("web_search_exa", args, opts.timeoutMs || 6800, opts.retries ?? 1);
+  let payload = await callExaMcpTool("web_search_exa", args, opts.timeoutMs || 6800, opts.retries ?? 1);
+  if (!payload && opts.objective) {
+    payload = await callExaMcpTool("web_search_exa", { query: q, numResults }, 5500, 0);
+  }
   return payload ? parseExaSearchPayload(payload) : null;
 }
 
@@ -397,6 +421,123 @@ export async function webFetchExa(urls, opts = {}) {
     opts.retries ?? 1
   );
   return payload ? parseExaFetchPayload(payload, list) : null;
+}
+
+export async function webFetchJina(url, opts = {}) {
+  const clean = canonicalizeSearchUrl(url);
+  if (!clean) return null;
+  const t = makeTimeoutSignal(opts.timeoutMs || 6500);
+  try {
+    const res = await fetch(`${JINA_READER_BASE}${clean}`, {
+      headers: {
+        "Accept": "text/plain",
+        "User-Agent": DEFAULT_UA
+      },
+      signal: t.signal
+    });
+    if (!res.ok) {
+      console.warn(`Jina reader miss: http_${res.status}`);
+      return null;
+    }
+    const raw = (await res.text()).trim();
+    if (!raw || raw.length < 60) return null;
+    const titleMatch = raw.match(/^Title:\s*([^\n]+)/im);
+    const mdIdx = raw.indexOf("Markdown Content:");
+    const body = (mdIdx >= 0 ? raw.slice(mdIdx + "Markdown Content:".length) : raw).trim();
+    const maxCharacters = Math.min(Math.max(Number(opts.maxCharacters) || 6500, 1000), 12000);
+    return {
+      url: clean,
+      title: decodeEntities(titleMatch?.[1] || extractDomain(clean) || clean).slice(0, 180),
+      content: body.slice(0, maxCharacters),
+      charCount: body.length,
+      engine: "jina_reader"
+    };
+  } catch (e) {
+    console.warn("Jina reader err:", (e && e.message) || "err");
+    return null;
+  } finally {
+    t.clear();
+  }
+}
+
+/** Races keyless Exa web_fetch_exa + Jina Reader for ultra-fast, high-uptime Markdown page reading. */
+export async function webFetchUrlPro(urls, opts = {}) {
+  const list = (Array.isArray(urls) ? urls : [urls])
+    .map((u) => canonicalizeSearchUrl(u))
+    .filter(Boolean)
+    .slice(0, 3);
+  if (!list.length) return null;
+  const wrapNonNull = async (p) => {
+    const v = await p;
+    if (!v || !v.content || v.content.length < 60) throw new Error("empty");
+    return v;
+  };
+  try {
+    return await Promise.any([
+      wrapNonNull(webFetchExa(list, { ...opts, retries: 0 })),
+      wrapNonNull(webFetchJina(list[0], opts))
+    ]);
+  } catch {
+    return null;
+  }
+}
+
+/** Safe read-only diagnostic probe for Cloudflare Worker egress verification. */
+export async function probeSearchEngines() {
+  const timeCall = async (name, fn) => {
+    const t0 = Date.now();
+    try {
+      const out = await fn();
+      return { name, ok: !!out, ms: Date.now() - t0, detail: out };
+    } catch (e) {
+      return { name, ok: false, ms: Date.now() - t0, error: (e && e.message) || String(e) };
+    }
+  };
+  const probes = await Promise.all([
+    timeCall("exa_search", async () => {
+      const t = makeTimeoutSignal(6000);
+      try {
+        const r = await fetch(EXA_MCP_ENDPOINT, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Accept": "application/json, text/event-stream", "User-Agent": DEFAULT_UA },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "web_search_exa", arguments: { query: "Class 9 Hindi Ganga chapter 5 summary", numResults: 3 } } }),
+          signal: t.signal
+        });
+        const txt = await r.text();
+        return { status: r.status, len: txt.length, parsedCount: parseExaSearchPayload(parseMcpJsonRpc(txt, 2))?.sources?.length || 0, head: txt.slice(0, 120) };
+      } finally { t.clear(); }
+    }),
+    timeCall("exa_fetch", async () => {
+      const t = makeTimeoutSignal(6000);
+      try {
+        const r = await fetch(EXA_MCP_ENDPOINT, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Accept": "application/json, text/event-stream", "User-Agent": DEFAULT_UA },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "web_fetch_exa", arguments: { urls: ["https://open-meteo.com/"], maxCharacters: 1500 } } }),
+          signal: t.signal
+        });
+        const txt = await r.text();
+        return { status: r.status, len: txt.length, parsedChars: parseExaFetchPayload(parseMcpJsonRpc(txt, 2), ["https://open-meteo.com/"])?.charCount || 0, head: txt.slice(0, 120) };
+      } finally { t.clear(); }
+    }),
+    timeCall("jina_reader", async () => {
+      const out = await webFetchJina("https://open-meteo.com/", { maxCharacters: 1500, timeoutMs: 5500 });
+      return out ? { chars: out.charCount, title: out.title } : null;
+    }),
+    timeCall("hn_algolia", async () => {
+      const out = await webSearchHnAlgolia("Cloudflare Workers", { limit: 3, timeoutMs: 4500 });
+      return out ? { count: out.sources.length } : null;
+    }),
+    timeCall("stackoverflow", async () => {
+      const out = await webSearchStackOverflow("Cloudflare Workers D1", { limit: 3, timeoutMs: 4500 });
+      return out ? { count: out.sources.length } : null;
+    }),
+    timeCall("google_news_rss", async () => {
+      const out = await webSearchGoogleNewsRss("AI news", { region: "in", lang: "en", timeoutMs: 4500 });
+      return out ? { count: out.sources.length } : null;
+    })
+  ]);
+  return probes;
 }
 
 export async function webSearchHnAlgolia(query, opts = {}) {
