@@ -123,7 +123,26 @@ export async function handleRouterInsights(env, auth, body) {
     }
   }
 
-  const providers = Object.entries(byProvider).map(([provider, s]) => {
+  const isAdmin = !!auth?.isVerifiedAdmin;
+  const brandOf = (raw) => {
+    if (isAdmin) return raw;
+    const s = String(raw || "").toLowerCase();
+    if (s.includes("groq") || s.includes("cerebras") || s.includes("flash")) return "NEXUS Fast";
+    if (s.includes("council") || s.includes("pro") || s.includes("think")) return "NEXUS Pro";
+    if (s.includes("flux") || s.includes("sdxl") || s.includes("lucid") || s.includes("phoenix") || s.includes("agnes")) return "NEXUS Studio";
+    if (s.includes("vision") || s.includes("vl")) return "NEXUS Vision";
+    return "NEXUS Core";
+  };
+
+  const mergedProviders = {};
+  for (const [rawP, s] of Object.entries(byProvider)) {
+    const label = brandOf(rawP);
+    const cur = mergedProviders[label] || { up: 0, down: 0, latencySum: 0, samples: 0 };
+    cur.up += s.up; cur.down += s.down; cur.latencySum += s.latencySum; cur.samples += s.samples;
+    mergedProviders[label] = cur;
+  }
+
+  const providers = Object.entries(mergedProviders).map(([provider, s]) => {
     const total = s.up + s.down;
     return {
       provider,
@@ -149,7 +168,7 @@ export async function handleRouterInsights(env, auth, body) {
     overallSatisfaction: totalVotes ? Math.round((totalUp / totalVotes) * 100) : null,
     providers,
     tasks,
-    recommendedProvider: providers[0]?.provider || "gemini",
+    recommendedProvider: providers[0]?.provider || (isAdmin ? "gemini" : "NEXUS Core"),
     schemaVersion: 2
   });
 }

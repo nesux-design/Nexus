@@ -302,43 +302,46 @@ export function App() {
 
         <div className="nx-workspace">
           <main className="nx-stage">
-            {section === "chat" && (
-              <ChatView
-                messages={messages}
-                setMessages={setMessages}
-                conversationId={conversationId}
-                setConversationId={setConversationId}
-                temporary={temporary}
-                setTemporary={setTemporary}
-                projectId={projectId}
-                onClearProject={() => setProjectId(null)}
-                onSendToStudio={(imgUrl) => { setStudioEditImage(imgUrl); navigate("studio"); }}
-                serifProse={serifProse}
-                onOpenArtifact={setArtifact}
-                onChatSaved={handleChatSaved}
-                onRefreshQuota={refreshQuota}
-                pendingPrompt={pendingPrompt}
-                clearPendingPrompt={() => setPendingPrompt(null)}
-                toast={toast}
-              />
-            )}
-            {section === "discover" && <DiscoverView toast={toast} />}
-            {section === "library" && <LibraryView onOpenArtifact={setArtifact} onUseProject={(id, name) => { setProjectId(id); toast(`Active project: ${name}`, "ok"); navigate("chat"); }} toast={toast} />}
-            {section === "automate" && <AutomateView toast={toast} />}
-            {section === "studio" && <StudioView initialEditImage={studioEditImage} clearInitialEditImage={() => setStudioEditImage(null)} toast={toast} />}
-            {section === "lab" && <ApexLabView onRunInChat={runInChat} toast={toast} />}
-            {section === "connect" && <ConnectView toast={toast} />}
-            {section === "settings" && (
-              <SettingsView
-                quota={quota}
-                onRefreshQuota={refreshQuota}
-                serifProse={serifProse}
-                setSerifProse={setSerifProse}
-                theme={theme}
-                toggleTheme={toggleTheme}
-                toast={toast}
-              />
-            )}
+            <div key={section} className="nx-view-enter">
+              {section === "chat" && (
+                <ChatView
+                  messages={messages}
+                  setMessages={setMessages}
+                  sessionId={activeLocalId}
+                  conversationId={conversationId}
+                  setConversationId={setConversationId}
+                  temporary={temporary}
+                  setTemporary={setTemporary}
+                  projectId={projectId}
+                  onClearProject={() => setProjectId(null)}
+                  onSendToStudio={(imgUrl) => { setStudioEditImage(imgUrl); navigate("studio"); }}
+                  serifProse={serifProse}
+                  onOpenArtifact={setArtifact}
+                  onChatSaved={handleChatSaved}
+                  onRefreshQuota={refreshQuota}
+                  pendingPrompt={pendingPrompt}
+                  clearPendingPrompt={() => setPendingPrompt(null)}
+                  toast={toast}
+                />
+              )}
+              {section === "discover" && <DiscoverView toast={toast} />}
+              {section === "library" && <LibraryView onOpenArtifact={setArtifact} onUseProject={(id, name) => { setProjectId(id); toast(`Active project: ${name}`, "ok"); navigate("chat"); }} toast={toast} />}
+              {section === "automate" && <AutomateView toast={toast} />}
+              {section === "studio" && <StudioView initialEditImage={studioEditImage} clearInitialEditImage={() => setStudioEditImage(null)} toast={toast} />}
+              {section === "lab" && <ApexLabView onRunInChat={runInChat} toast={toast} />}
+              {section === "connect" && <ConnectView toast={toast} />}
+              {section === "settings" && (
+                <SettingsView
+                  quota={quota}
+                  onRefreshQuota={refreshQuota}
+                  serifProse={serifProse}
+                  setSerifProse={setSerifProse}
+                  theme={theme}
+                  toggleTheme={toggleTheme}
+                  toast={toast}
+                />
+              )}
+            </div>
           </main>
 
           {artifact && <ArtifactPane artifact={artifact} onClose={() => setArtifact(null)} toast={toast} />}

@@ -143,8 +143,14 @@ test("answer_feedback + router_insights aggregate telemetry with zero KV.list()"
   const ins = await (await handleRouterInsights(env, auth, { days: 7 })).json();
   assert.equal(ins.totalVotes, 3);
   assert.equal(ins.overallSatisfaction, 67);
-  assert.equal(ins.recommendedProvider, "gemini");
-  const gem = ins.providers.find((p) => p.provider === "gemini");
+  assert.equal(ins.recommendedProvider, "NEXUS Core");
+  const core = ins.providers.find((p) => p.provider === "NEXUS Core");
+  assert.equal(core.winRate, 100);
+  assert.equal(core.avgLatencyMs, 1000);
+
+  const adminIns = await (await handleRouterInsights(env, { ...auth, isVerifiedAdmin: true }, { days: 7 })).json();
+  assert.equal(adminIns.recommendedProvider, "gemini");
+  const gem = adminIns.providers.find((p) => p.provider === "gemini");
   assert.equal(gem.winRate, 100);
   assert.equal(gem.avgLatencyMs, 1000);
 });

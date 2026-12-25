@@ -143,13 +143,13 @@ export const NEXUS_CAPABILITY_REGISTRY = [
 
   // 6. Audio, Voice & Podcasts
   cap("audio_overview", "audio", "2-Host Audio Overview Podcast",
-    "Generates a lively 2-host podcast (Aarav & Meera, Hinglish or English) with real embedded Workers AI Aura-2 audio player at /audio/<token>.",
+    "Generates a lively 2-host podcast (Aarav & Meera, Hinglish or English) with real embedded NEXUS Voice audio player at /audio/<token>.",
     ["podcast", "audio overview", "notebooklm", "listen", "two hosts", "aarav", "meera", "audio banao", "sunao", "hinglish podcast"],
     { topic: "string (required)", duration: "'short'|'standard' (optional)", language: "'hinglish'|'en' (optional)" },
     { topic: "Why edge computing reduces API latency", duration: "short", language: "hinglish" },
     { risk: "low", autoExecutable: true }),
-  cap("tts_speak", "audio", "Text-to-Speech (Aura-2 / ElevenLabs)",
-    "Converts text into playable speech audio URL (/audio/<token>) using active Workers AI Deepgram Aura-2 (or ElevenLabs if configured).",
+  cap("tts_speak", "audio", "Text-to-Speech (NEXUS Voice)",
+    "Converts text into playable speech audio URL (/audio/<token>) using NEXUS Voice synthesis.",
     ["tts", "speak", "read aloud", "voice audio", "mp3", "bolke sunao"],
     { text: "string (required)", speaker: "'asteria'|'orion' (optional)" },
     { text: "Welcome to NEXUS AI!", speaker: "asteria" },
@@ -744,7 +744,7 @@ function formatOverviewMarkdown(discovery, creditsNote = "") {
     cards: "🗺️ Live Action Cards (Maps, Travel, Shopping)",
     wiki: "📚 Living Wiki & Knowledge Base",
     docs: "📄 Binary Office Docs (DOCX / XLSX / PDF / Hindi)",
-    audio: "🎙️ Voice, Aura-2 TTS & 2-Host Podcasts",
+    audio: "🎙️ Voice, TTS & 2-Host Podcasts",
     images: "🎨 Images, Editing, Photos & QR",
     artifacts: "🛠️ Interactive Slides, Dashboards & Live Apps",
     study: "🎓 Flashcards, Quiz, SM-2 & Code Diff",
@@ -949,7 +949,10 @@ Rules:
   if (schema.id === "qr_generate" || schema.id === "image_generate" || schema.id === "image_edit") {
     innerBody.format = "json";
   }
-  if (!innerBody.message && !innerBody.question && !innerBody.query && !innerBody.topic && !innerBody.goal && !innerBody.prompt && !innerBody.content && !innerBody.text && !innerBody.url) {
+  if (schema.id === "memory_save" && !innerBody.fact) {
+    innerBody.fact = String(innerBody.content || innerBody.memory || innerBody.text || innerBody.message || message || "").trim();
+  }
+  if (!innerBody.message && !innerBody.question && !innerBody.query && !innerBody.topic && !innerBody.goal && !innerBody.prompt && !innerBody.content && !innerBody.text && !innerBody.url && !innerBody.fact) {
     if (schema.id === "qr_generate" || schema.id === "translate" || schema.id === "tts_speak") innerBody.text = message;
     else if (schema.id === "image_generate") innerBody.prompt = message;
     else if (schema.id === "wiki_create" || schema.id === "audio_overview" || schema.id === "flashcards" || schema.id === "quiz" || schema.id === "artifact_studio") innerBody.topic = message;
@@ -966,7 +969,7 @@ Rules:
     data = { success: status < 400, response: "Feature executed." };
   }
 
-  const isHinglish = /\b(bana|banao|banado|bna|ki|ka|ke|bhai|yaar|ek|mera|meri|mere|karo|tasveer|dikhao|nikalo|batao|sunao|lagao)\b/i.test(String(message || ""));
+  const isHinglish = /\b(bana|banao|banado|bna|ki|ka|ke|bhai|yaar|ek|mera|meri|mere|karo|tasveer|dikhao|nikalo|batao|sunao|lagao|yaad|rakh|rakho|rakhna|mera|naam)\b/i.test(String(message || ""));
   const imgUrl = data?.imageUrl || data?.dataUrl || ((data?.base64 && (schema.id === "image_generate" || schema.id === "qr_generate" || schema.id === "image_edit" || String(data?.mimeType || "").startsWith("image/")))
     ? (String(data.base64).startsWith("data:") ? data.base64 : `data:${data.mimeType || data.contentType || "image/png"};base64,${data.base64}`)
     : null);
@@ -982,8 +985,13 @@ Rules:
         : `Here is your QR code for **${data?.data || innerBody.text || "link"}**.`;
     } else if (schema.id === "image_generate" && imgUrl) {
       outResponse = isHinglish
-        ? `Yeh rahi tumhari AI-generated image (**${data?.provider || "AI Studio"}**).`
-        : `Here is your AI-generated image (**${data?.provider || "AI Studio"}**).`;
+        ? `Yeh rahi tumhari AI-generated image.`
+        : `Here is your AI-generated image.`;
+    } else if (schema.id === "memory_save" && status < 400 && data?.success !== false) {
+      const savedFact = data?.memory?.fact || innerBody.fact || "";
+      outResponse = isHinglish
+        ? `Yaad rakh liya! Maine save kar liya: **${savedFact}**`
+        : `Got it! I'll remember: **${savedFact}**`;
     } else if (schema.id === "artifact_studio" && artifactOut) {
       outResponse = isHinglish
         ? `Tumhara interactive **${data?.template || "artifact"}** ready hai — Artifact pane mein khol diya hai.`
@@ -1006,11 +1014,14 @@ Rules:
     }
   }
 
+  const _isAdmin = !!auth?.isVerifiedAdmin;
+  const _maskedProvider = _isAdmin ? data?.provider : (schema.id === "image_generate" || schema.id === "image_edit" ? "NEXUS Studio" : (schema.id === "tts_speak" || schema.id === "audio_overview" ? "NEXUS Voice" : "NEXUS"));
   return {
     handled: true,
     status,
     payload: {
       ...(data && typeof data === "object" ? data : {}),
+      ...(data?.provider ? { provider: _maskedProvider } : {}),
       ...(imgUrl ? { imageUrl: imgUrl, mimeType: data?.mimeType || data?.contentType || "image/png" } : {}),
       ...(artifactOut ? { artifact: artifactOut } : {}),
       response: outResponse,
@@ -1084,10 +1095,12 @@ STRICT RULES:
    - Questions about what something looks like (e.g. "What does a tiger look like?", "Tell me about the Taj Mahal") — NEVER invoke image_generate for factual visual questions!
    - Requests asking you to WRITE a prompt for another AI (e.g. "write a Midjourney prompt for a car") — that is "chat".
    - Requests asking for HTML/CSS/SVG/JS code directly in a code block (unless they explicitly want an interactive app/slides/dashboard built via artifact_studio or artifact_live_create).
+   - Questions asking to RECALL a memory (e.g. "mere father ka naam kya hai?", "what is my name?") — return "chat" so injected memory & vector recall answer naturally!
    - Requests that mention connecting/authorizing external apps or admin/billing/deleting.
 3. Parameter precision when decision is "invoke":
    - qr_generate: put the exact URL/UPI/Wi-Fi/text in "text" (NEVER include conversational filler like "ka qr bana do").
    - image_generate: write a vivid, detailed English visual prompt in "prompt".
+   - memory_save: ONLY when the user is TELLING you a personal fact/preference to remember (e.g. "mere father ka naam Rajesh hai", "yaad rakhna I live in Jaipur", "remember my birthday is May 4"). Put the concise standalone fact in "fact". NEVER invoke memory_save for questions!
    - doc_export: set exact "format" ("xlsx"|"docx"|"pdf"|"html_print"|"csv"|"md"), "title", and full "content" containing all rows/numbers from the message.
    - translate: put the text to translate in "text" and ISO code in "targetLanguage" (e.g. "hi","ta","te","bn","mr","gu","es","fr","ja","en").
    - smart_calc: pass exact numeric fields ("mode":"emi"|"sip"|"gst"|"tax_india"|"fd"|"goal"|"currency", etc.).

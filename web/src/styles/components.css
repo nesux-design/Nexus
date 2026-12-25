@@ -1297,3 +1297,109 @@
     margin-left: auto;
   }
 }
+
+/* ── Smoothness, Transitions & Micro-Interactions (60fps GPU-composited) ── */
+.nx-view-enter {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+  animation: nxViewIn var(--dur-med) var(--ease-out);
+  will-change: transform, opacity;
+}
+.nx-chat-scroll,
+.nx-page {
+  scroll-behavior: smooth;
+}
+.nx-sidebar {
+  transition: width 240ms var(--ease-out), min-width 240ms var(--ease-out), transform 260ms var(--ease-out), opacity 200ms var(--ease-out);
+}
+.nx-sidebar.collapsed {
+  opacity: 0;
+}
+.nx-nav-item,
+.nx-btn,
+.nx-chip,
+.nx-icon-btn,
+.nx-new-btn,
+.nx-mode-pill,
+.nx-subtab,
+.nx-kbd-btn {
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), transform 110ms var(--ease-spring), box-shadow var(--dur-fast) var(--ease-out);
+}
+.nx-nav-item:active,
+.nx-btn:active:not(:disabled),
+.nx-chip:active,
+.nx-icon-btn:active,
+.nx-new-btn:active,
+.nx-mode-pill:active,
+.nx-send-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+.nx-nav-item.active {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.nx-item-card {
+  transition: border-color var(--dur-fast) var(--ease-out), transform 160ms var(--ease-out), box-shadow 160ms var(--ease-out);
+}
+.nx-item-card:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
+}
+.nx-panel {
+  animation: fadeInUp var(--dur-med) var(--ease-out);
+}
+.nx-hero-title {
+  animation: fadeInUp 360ms var(--ease-out) both;
+}
+.nx-hero-sub {
+  animation: fadeInUp 360ms var(--ease-out) 55ms both;
+}
+.nx-hero .nx-composer-wrap {
+  animation: nxPopIn 360ms var(--ease-out) 100ms both;
+}
+.nx-hero .nx-suggestions {
+  animation: fadeInUp 360ms var(--ease-out) 150ms both;
+}
+.nx-slash-menu {
+  animation: nxPopIn 180ms var(--ease-spring);
+  transform-origin: bottom center;
+}
+.nx-msg-user,
+.nx-msg-ai {
+  animation: fadeInUp 220ms var(--ease-out);
+}
+.nx-thinking-steps {
+  animation: fadeInUp 160ms var(--ease-out);
+}
+.nx-thinking-toggle svg {
+  transition: transform 160ms var(--ease-out);
+}
+.nx-artifact-pane {
+  animation: nxSlideRight 240ms var(--ease-out);
+}
+.nx-modal-bg {
+  animation: nxBackdropIn 180ms var(--ease-out);
+  backdrop-filter: blur(4px);
+}
+.nx-modal {
+  animation: nxPopIn 220ms var(--ease-spring);
+}
+.nx-toast {
+  animation: nxToastIn 220ms var(--ease-spring);
+}
+.nx-flashcard {
+  transition: border-color var(--dur-fast) var(--ease-out), transform 180ms var(--ease-spring), background var(--dur-fast) var(--ease-out);
+}
+.nx-flashcard:active {
+  transform: scale(0.985);
+}
+.nx-mobile-backdrop.open {
+  animation: nxBackdropIn 180ms var(--ease-out);
+}
+.nx-stream-dot {
+  box-shadow: 0 0 10px var(--accent);
+}

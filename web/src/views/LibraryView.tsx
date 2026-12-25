@@ -322,7 +322,7 @@ export function LibraryView({ onOpenArtifact, onUseProject, toast }: Props) {
               <input className="nx-input" style={{ flex: 1 }} placeholder="Save a persistent memory (e.g. Prefer Hinglish concise replies)" value={memInput} onChange={(e) => setMemInput(e.target.value)} />
               <button className="nx-btn primary" onClick={async () => {
                 if (!memInput.trim()) return;
-                const d = await api({ action: "memory_save", content: memInput.trim(), memory: memInput.trim() });
+                const d = await api({ action: "memory_save", fact: memInput.trim() });
                 if (d?.success !== false) { setMemInput(""); toast("Memory saved", "ok"); void loadMemories(); }
                 else toast(d?.error || "Failed to save memory", "err");
               }}>Save</button>
@@ -341,8 +341,8 @@ export function LibraryView({ onOpenArtifact, onUseProject, toast }: Props) {
                   <div>{m.content || m.fact || m.value || m.key}</div>
                   {m.id && (
                     <div className="nx-row" style={{ gap: 6 }}>
-                      <button className="nx-chip" onClick={() => api({ action: "memory_pin", id: m.id, pinned: !m.pinned }).then(() => void loadMemories())}>{m.pinned ? "Unpin" : "Pin"}</button>
-                      <button className="nx-chip" onClick={() => api({ action: "memory_forget", id: m.id, key: m.key }).then(() => void loadMemories())}>Forget</button>
+                      <button className="nx-chip" onClick={() => api({ action: "memory_pin", memoryId: m.id, id: m.id, pinned: !m.pinned }).then(() => { toast(m.pinned ? "Unpinned" : "Pinned", "ok"); void loadMemories(); })}>{m.pinned ? "Unpin" : "Pin"}</button>
+                      <button className="nx-chip" onClick={() => api({ action: "memory_forget", memoryId: m.id, id: m.id }).then((d) => { toast(d?.success !== false ? "Memory forgotten" : d?.error || "Failed", d?.success !== false ? "ok" : "err"); void loadMemories(); })}>Forget</button>
                     </div>
                   )}
                 </div>

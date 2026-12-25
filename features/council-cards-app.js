@@ -70,17 +70,18 @@ export async function handleCouncilAction(env, auth, body, deps) {
   const keyTakeaways = Array.isArray(parsed?.keyTakeaways) ? parsed.keyTakeaways.slice(0, 6) : [];
   const confidence = typeof parsed?.confidence === "number" ? Math.max(0, Math.min(1, parsed.confidence)) : 0.82;
 
+  const publicAgents = agentResults.map((a) => ({ ...a, model: auth?.isVerifiedAdmin ? a.model : "NEXUS Specialist" }));
   return jsonRes({
     success: true,
     action: "council",
     question,
     response: consensus,
     consensus,
-    agents: agentResults,
+    agents: publicAgents,
     disagreements,
     keyTakeaways,
     confidence,
-    coordinatorModel: coordOut?.model || "auto",
+    coordinatorModel: auth?.isVerifiedAdmin ? (coordOut?.model || "auto") : "NEXUS Pro",
     sources,
     presentation: { version: 1, kind: "council", features: { hasCouncil: true, agentCount: agentResults.length } },
     schemaVersion: 2

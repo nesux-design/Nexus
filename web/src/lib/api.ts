@@ -176,9 +176,39 @@ export async function downloadMediaUrl(url: string, filename = "nexus-image.png"
   }
 }
 
+export function formatNexusModel(raw?: string): string {
+  const s = String(raw || "").trim().toLowerCase();
+  if (!s) return "";
+  if (s.includes("vision") || s.includes("llava")) return "NEXUS Vision";
+  if (s.includes("flux") || s.includes("sdxl") || s.includes("lucid") || s.includes("phoenix") || s.includes("agnes") || s.includes("image")) return "NEXUS Studio";
+  if (s.includes("aura") || s.includes("eleven") || s.includes("deepgram") || s.includes("cartesia") || s.includes("whisper") || s.includes("tts") || s.includes("voice")) return "NEXUS Voice";
+  if (s.includes("groq") || s.includes("cerebras") || s.includes("flash")) return "NEXUS Fast";
+  if (s.includes("council") || s.includes("pro") || s.includes("think") || s.includes("big_brain")) return "NEXUS Pro";
+  if (s.includes("mcp")) return "NEXUS Connected";
+  if (s.includes("plugin")) return "NEXUS App";
+  if (s.includes("nexus")) return raw && raw.startsWith("NEXUS") ? raw : "NEXUS";
+  if (s.includes("gemini") || s.includes("sambanova") || s.includes("openrouter") || s.includes("mimo") || s.includes("gemma") || s.includes("llama") || s.includes("mistral") || s.includes("nemotron") || s.includes("glm") || s.includes("deepseek") || s.includes("gpt") || s.includes("claude")) return "NEXUS Core";
+  return "NEXUS";
+}
+
+export function speakBrowserFallback(text: string): boolean {
+  try {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return false;
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(String(text || "").slice(0, 1200));
+    u.rate = 1.02;
+    u.lang = /[\u0900-\u097F]/.test(text) ? "hi-IN" : "en-IN";
+    window.speechSynthesis.speak(u);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function streamChatSSE(
   opts: {
     message: string;
+    sessionId?: string | null;
     conversationId?: string | null;
     mode: ChatMode;
     style: ResponseStyle;
@@ -191,6 +221,7 @@ export async function streamChatSSE(
   cb: StreamCallbacks,
   signal?: AbortSignal
 ): Promise<any> {
+  const sid = opts.temporary ? uid("tmp") : (opts.sessionId || opts.conversationId || "default");
   if (opts.mode !== "chat" && !opts.image) {
     const payload =
       opts.mode === "council"
@@ -212,7 +243,8 @@ export async function streamChatSSE(
     message: opts.message,
     stream: true,
     style: opts.style,
-    effort: opts.effort
+    effort: opts.effort,
+    sessionId: sid
   };
   if (opts.image) body.image = opts.image;
   if (!opts.temporary && opts.conversationId) body.conversationId = opts.conversationId;
@@ -224,7 +256,8 @@ export async function streamChatSSE(
     method: "POST",
     headers: buildHeaders({
       Accept: "text/event-stream, application/json",
-      "X-Stream-Mode": "sse"
+      "X-Stream-Mode": "sse",
+      "X-Session-ID": sid
     }),
     body: JSON.stringify(body),
     signal
@@ -241,10 +274,10 @@ export async function streamChatSSE(
   if (ct.startsWith("image/")) {
     const blob = await res.blob();
     const objUrl = URL.createObjectURL(blob);
-    const provider = res.headers.get("X-Provider") || "FLUX";
+    const provider = formatNexusModel(res.headers.get("X-Provider") || "image");
     const textResp = (() => {
       try { return decodeURIComponent(res.headers.get("X-Text-Response") || ""); } catch { return ""; }
-    })() || `Here is your AI-generated image (**${provider}**).`;
+    })() || "Here is your AI-generated image.";
     const out = { success: true, response: textResp, imageUrl: objUrl, provider, intent: "image_generate", mimeType: ct };
     cb.onImage?.(out);
     cb.onDelta(textResp);

@@ -28,7 +28,8 @@ export function SettingsView({ quota, onRefreshQuota, serifProse, setSerifProse,
   useEffect(() => {
     api({ action: "get_custom_instructions" })
       .then((d) => {
-        if (typeof d.instructions === "string") setCustomInstr(d.instructions);
+        const val = typeof d.customInstructions === "string" ? d.customInstructions : (typeof d.instructions === "string" ? d.instructions : "");
+        if (val) setCustomInstr(val);
       })
       .catch(() => {});
   }, []);
@@ -140,8 +141,8 @@ export function SettingsView({ quota, onRefreshQuota, serifProse, setSerifProse,
             <div className="nx-panel">
               <h3>Appearance &amp; Custom Instructions</h3>
               <div className="nx-row">
-                <button className={`nx-chip${theme === "dark" ? " active" : ""}`} onClick={() => theme !== "dark" && toggleTheme()}>Obsidian Dark (Grok)</button>
-                <button className={`nx-chip${theme === "light" ? " active" : ""}`} onClick={() => theme !== "light" && toggleTheme()}>Warm Parchment (Claude)</button>
+                <button className={`nx-chip${theme === "dark" ? " active" : ""}`} onClick={() => theme !== "dark" && toggleTheme()}>Obsidian Dark</button>
+                <button className={`nx-chip${theme === "light" ? " active" : ""}`} onClick={() => theme !== "light" && toggleTheme()}>Warm Parchment</button>
                 <button className={`nx-chip${serifProse ? " active" : ""}`} onClick={() => setSerifProse(!serifProse)}>Editorial Serif Prose {serifProse ? "ON" : "OFF"}</button>
               </div>
               <textarea className="nx-textarea" rows={4} placeholder="Default instructions for every chat (e.g. Reply in concise Hinglish with code examples)…" value={customInstr} onChange={(e) => setCustomInstr(e.target.value)} />

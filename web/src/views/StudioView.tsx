@@ -3,7 +3,7 @@ import {
   Download, FileSpreadsheet, Headphones, Image as ImageIcon, Languages,
   Mic, QrCode, Upload, Volume2, Wand2, Youtube
 } from "lucide-react";
-import { api, downloadMediaUrl, extractImageFromPayload, fileToBase64 } from "../lib/api";
+import { api, downloadMediaUrl, extractImageFromPayload, fileToBase64, formatNexusModel, speakBrowserFallback } from "../lib/api";
 import type { ToastFn } from "../lib/types";
 import { FileDownloadCard } from "../components/ChatWidgets";
 import { Markdown } from "../components/Markdown";
@@ -89,7 +89,7 @@ export function StudioView({ initialEditImage, clearInitialEditImage, toast }: P
         <div className="nx-page-header">
           <div>
             <h1 className="nx-page-title">Voice &amp; Studio</h1>
-            <p className="nx-page-desc">Generate Office files, 2-host Aura-2 podcasts, ambient soundscapes, AI art, edits, QR PNGs, and video summaries.</p>
+            <p className="nx-page-desc">Generate Office files, 2-host NEXUS Voice podcasts, ambient soundscapes, AI art, edits, QR PNGs, and video summaries.</p>
           </div>
         </div>
 
@@ -160,7 +160,8 @@ export function StudioView({ initialEditImage, clearInitialEditImage, toast }: P
                 <button className="nx-btn sm" onClick={async () => {
                   if (!ttsText.trim()) return toast("Text required", "err");
                   const d = await api({ action: "tts_speak", text: ttsText });
-                  if (d.url || d.audioUrl) { setAudioUrl(d.url || d.audioUrl); toast("TTS audio ready!", "ok"); }
+                  if (d.url || d.audioUrl) { setAudioUrl(d.url || d.audioUrl); toast("Audio ready!", "ok"); }
+                  else if (d.fallback && speakBrowserFallback(ttsText)) { toast("Speaking with device voice", "ok"); }
                   else toast(d.error || "TTS failed", "err");
                 }}>Speak</button>
               </div>
@@ -214,12 +215,12 @@ export function StudioView({ initialEditImage, clearInitialEditImage, toast }: P
                 <input className="nx-input" placeholder="Describe an image (e.g. matte black supercar in neon Tokyo)…" value={imgPrompt} onChange={(e) => setImgPrompt(e.target.value)} />
                 <div className="nx-row">
                   <select className="nx-select" value={imgEngine} onChange={(e) => setImgEngine(e.target.value)}>
-                    <option value="auto">Auto Best Engine</option>
-                    <option value="flux">FLUX 1 Schnell</option>
-                    <option value="sdxl">SDXL</option>
-                    <option value="lucid">Lucid Origin</option>
-                    <option value="phoenix">Phoenix 1.0</option>
-                    <option value="agnes">Agnes 2.1</option>
+                    <option value="auto">Auto Best</option>
+                    <option value="flux">Ultra-Fast</option>
+                    <option value="sdxl">Photorealistic</option>
+                    <option value="lucid">Artistic HD</option>
+                    <option value="phoenix">Cinematic Pro</option>
+                    <option value="agnes">Creative V2</option>
                   </select>
                   <button className="nx-btn primary" disabled={busy} onClick={async () => {
                     if (!imgPrompt.trim()) return toast("Prompt required", "err");
@@ -230,8 +231,8 @@ export function StudioView({ initialEditImage, clearInitialEditImage, toast }: P
                     const src = extractImageFromPayload(d);
                     if (d?.success !== false && src) {
                       setImgSrc(src);
-                      setImgMeta({ provider: d.provider, mimeType: d.mimeType, kvSaved: d.kvSaved });
-                      toast(`Generated with ${d.provider || "AI"}`, "ok");
+                      setImgMeta({ provider: formatNexusModel(d.provider || "image"), mimeType: d.mimeType, kvSaved: d.kvSaved });
+                      toast("Image generated!", "ok");
                     } else toast(d?.error || "Image generation failed", "err");
                   }}>{busy ? "Generating…" : "Generate Art"}</button>
                   <button className="nx-btn" onClick={async () => {

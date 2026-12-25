@@ -8,7 +8,7 @@ import {
 } from "lucide-react";
 import {
   api, copyText, downloadMediaUrl, extractImageFromPayload,
-  fileToBase64, streamChatSSE, uid
+  fileToBase64, formatNexusModel, speakBrowserFallback, streamChatSSE, uid
 } from "../lib/api";
 import type {
   ArtifactPayload, ChatMessage, ChatMode, EffortLevel,
@@ -23,6 +23,7 @@ import {
 interface Props {
   messages: ChatMessage[];
   setMessages: React.Dispatch<React.SetStateAction<ChatMessage[]>>;
+  sessionId: string;
   conversationId: string | null;
   setConversationId: (id: string | null) => void;
   temporary: boolean;
@@ -50,14 +51,14 @@ interface PendingAttachment {
 }
 
 const SLASH_CMDS = [
-  { cmd: "/image ", label: "Generate AI Image", desc: "FLUX / SDXL / Lucid / Agnes directly in chat" },
+  { cmd: "/image ", label: "Generate AI Image", desc: "Photorealistic art & logos directly in chat" },
   { cmd: "Create a QR code for ", label: "Generate QR Code", desc: "Auto-routed PNG QR right inside chat" },
   { cmd: "/council ", label: "4-Agent Council", desc: "Debate with 3 specialists + consensus" },
   { cmd: "/brain ", label: "Big Brain (xhigh)", desc: "Draft → Critique → Refine deep reasoning" },
   { cmd: "/deeper ", label: "Deeper Search", desc: "Web + Hacker News + StackOverflow pulse" },
   { cmd: "/research ", label: "Deep Research", desc: "Executive multi-source cited report" },
   { cmd: "Mere monthly budget ke liye downloadable excel file bana do: Rent 18000, Food 7000, Travel 3000", label: "Excel Budget (.xlsx)", desc: "Auto-builds numeric spreadsheet with =SUM" },
-  { cmd: "Is topic pe 2-host hinglish podcast bana do: ", label: "2-Host Podcast", desc: "Aarav & Meera Aura-2 audio overview" },
+  { cmd: "Is topic pe 2-host hinglish podcast bana do: ", label: "2-Host Podcast", desc: "Aarav & Meera NEXUS Voice audio overview" },
   { cmd: "Create flashcards for ", label: "Interactive Flashcards", desc: "Flip cards + optional SM-2 save" },
   { cmd: "Create a 5 question quiz on ", label: "Interactive Quiz", desc: "Graded MCQ with explanations" },
   { cmd: "Plan my SaaS launch (ask clarifying questions first)", label: "Clarify Card", desc: "Interactive options before planning" },
@@ -80,7 +81,7 @@ function extractAuthUrl(d: any): string | undefined {
 }
 
 export function ChatView({
-  messages, setMessages, conversationId, setConversationId,
+  messages, setMessages, sessionId, conversationId, setConversationId,
   temporary, setTemporary, projectId, onClearProject, onSendToStudio,
   serifProse, onOpenArtifact, onChatSaved, onRefreshQuota,
   pendingPrompt, clearPendingPrompt, toast
@@ -227,15 +228,15 @@ export function ChatView({
     if (text.startsWith("/image ")) {
       const imgPrompt = text.slice(7).trim();
       try {
-        setMessages((prev) => prev.map((m) => (m.id === aiId ? { ...m, thinkingSteps: [{ title: "Image Engine", detail: "Generating with FLUX / AI Studio…" }] } : m)));
+        setMessages((prev) => prev.map((m) => (m.id === aiId ? { ...m, thinkingSteps: [{ title: "NEXUS Studio", detail: "Creating your image…" }] } : m)));
         const d = await api({ action: "image_generate", prompt: imgPrompt, format: "json" }, ctrl.signal);
         const src = extractImageFromPayload(d);
         if (d?.success !== false && src) {
-          const provider = d.provider || "FLUX";
+          const provider = formatNexusModel(d.provider || "image");
           const updatedMsg: ChatMessage = {
             id: aiId,
             role: "assistant",
-            content: `Here is your AI-generated image (**${provider}**).`,
+            content: "Here is your AI-generated image.",
             createdAt: new Date().toISOString(),
             streaming: false,
             intent: "image_generate",
@@ -273,6 +274,7 @@ export function ChatView({
       await streamChatSSE(
         {
           message: text,
+          sessionId,
           conversationId,
           mode: activeMode,
           style,
@@ -298,7 +300,7 @@ export function ChatView({
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === aiId
-                  ? { ...m, imageUrl: src, imageMimeType: evt.mimeType || "image/png", imageProvider: evt.provider }
+                  ? { ...m, imageUrl: src, imageMimeType: evt.mimeType || "image/png", imageProvider: formatNexusModel(evt.provider) }
                   : m
               )
             );
@@ -348,7 +350,7 @@ export function ChatView({
               content: data?.consensus || data?.response || data?.analysis || data?.error || "",
               createdAt: new Date().toISOString(),
               streaming: false,
-              model: data?.model || data?.provider,
+              model: formatNexusModel(data?.model || data?.provider),
               intent: data?.intent || activeMode,
               latencyMs: data?.latency || elapsed,
               searchPerformed: !!data?.searchPerformed,
@@ -377,7 +379,7 @@ export function ChatView({
               authorizeUrl: extractAuthUrl(data),
               imageUrl: finalImg,
               imageMimeType: data?.mimeType,
-              imageProvider: data?.provider,
+              imageProvider: formatNexusModel(data?.provider),
               invokedTitle: data?.metaDiscovery?.invokedTitle,
               diff: data?.diff,
               diffStats: data?.stats,
@@ -451,11 +453,13 @@ export function ChatView({
       return;
     }
     if (action === "tts_speak") {
-      toast("Synthesizing Aura-2 speech…");
+      toast("Preparing NEXUS Voice…");
       const d = await api({ action: "tts_speak", text: msg.content.slice(0, 1800) });
       if (d.url || d.audioUrl) {
         setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, mediaUrl: d.url || d.audioUrl } : m)));
         toast("Voice ready — click Open Audio", "ok");
+      } else if (d.fallback && speakBrowserFallback(msg.content)) {
+        toast("Speaking with device voice", "ok");
       } else toast(d.error || "TTS failed", "err");
       return;
     }
@@ -778,7 +782,7 @@ export function ChatView({
                   {m.intent && m.intent !== "general_chat" && m.intent !== "chat" && (
                     <span className="nx-badge">{m.intent.replace(/_/g, " ")}</span>
                   )}
-                  {m.model && <span className="nx-muted" style={{ fontSize: 11.5 }}>{m.model}</span>}
+                  {m.model && <span className="nx-muted" style={{ fontSize: 11.5 }}>{formatNexusModel(m.model)}</span>}
                   {m.latencyMs ? <span className="nx-muted" style={{ fontSize: 11 }}>{(m.latencyMs / 1000).toFixed(1)}s</span> : null}
                 </div>
 
@@ -896,7 +900,7 @@ export function ChatView({
                       </button>
                       {m.content && (
                         <>
-                          <button className="nx-icon-btn" title="Speak aloud (Aura-2)" onClick={() => void runQuickAction(m, "tts_speak")}>
+                          <button className="nx-icon-btn" title="Speak aloud (NEXUS Voice)" onClick={() => void runQuickAction(m, "tts_speak")}>
                             <Volume2 size={14} />
                           </button>
                           <button className="nx-icon-btn" title="Generate 3 tone variants" onClick={() => void runQuickAction(m, "variants")}>

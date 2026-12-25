@@ -164,7 +164,7 @@ export function ApexLabView({ onRunInChat, toast }: { onRunInChat: (prompt: stri
                   </div>
                   <div className="nx-muted" style={{ fontSize: 12 }}>{c.description}</div>
                   <div className="nx-row-nowrap" style={{ justifyContent: "space-between", marginTop: "auto", gap: 6 }}>
-                    <button className="nx-chip" style={{ flexShrink: 0 }} onClick={() => api({ action: "capabilities_schema", actionId: c.id, id: c.id }).then(setCapSchema)}>Schema</button>
+                    <button className="nx-chip" style={{ flexShrink: 0 }} onClick={() => api({ action: "capability_schema", id: c.id, actionId: c.id }).then((d) => { if (d?.success === false) toast(d.error || "Schema unavailable", "err"); else setCapSchema(d); })}>Schema</button>
                     <button className="nx-chip" style={{ flexShrink: 0 }} onClick={() => onRunInChat(`Use ${c.id} (${c.title})`)}>Try in Chat</button>
                   </div>
                 </div>
@@ -370,11 +370,11 @@ export function ApexLabView({ onRunInChat, toast }: { onRunInChat: (prompt: stri
               <button className="nx-btn primary sm" style={{ alignSelf: "flex-start" }} onClick={() => api({ action: "router_insights", days: 7 }).then(setInsights)}>Load Telemetry</button>
               {insights && (
                 <div className="nx-col">
-                  <div className="nx-muted">Total Votes: <strong>{insights.totalVotes ?? 0}</strong> · Satisfaction: <strong>{insights.overallSatisfaction ?? 0}%</strong> · Best: <strong>{insights.recommendedProvider}</strong></div>
+                  <div className="nx-muted">Total Votes: <strong>{insights.totalVotes ?? 0}</strong> · Satisfaction: <strong>{insights.overallSatisfaction ?? 0}%</strong> · Best: <strong>{String(insights.recommendedProvider || "NEXUS Core").startsWith("NEXUS") ? insights.recommendedProvider : "NEXUS Core"}</strong></div>
                   {(insights.providers || []).map((p: any) => (
                     <div className="nx-item-card" key={p.provider}>
                       <div className="nx-row" style={{ justifyContent: "space-between" }}>
-                        <strong>{p.provider}</strong>
+                        <strong>{String(p.provider || "NEXUS Core").startsWith("NEXUS") ? p.provider : "NEXUS Core"}</strong>
                         <span className="nx-badge ok">{p.winRate ?? 0}% win</span>
                       </div>
                       <div className="nx-progress"><i style={{ width: `${p.winRate ?? 0}%` }} /></div>

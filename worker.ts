@@ -2044,8 +2044,9 @@ var MemorySystem = /* @__PURE__ */ __name2(class {
       const embedding = await generateEmbedding(this.env, text);
       if (!embedding)
         return false;
-      const vectorData = { id: "mem_" + Date.now() + "_" + Math.random().toString(36).substring(2, 8), values: embedding, metadata: Object.assign({ userId: this.userId, text: text.substring(0, 1e3), timestamp: Date.now() }, metadata) };
-      await this.vector.insert(vectorData);
+      const values = Array.isArray(embedding) ? embedding : Object.values(embedding);
+      const vectorData = { id: "mem_" + Date.now() + "_" + Math.random().toString(36).substring(2, 8), values, metadata: Object.assign({ userId: this.userId, kind: "memory", text: text.substring(0, 1e3), timestamp: Date.now() }, metadata) };
+      await this.vector.insert([vectorData]);
       await this.saveToKV("memory:" + this.userId + ":" + vectorData.id, vectorData.metadata, 86400 * 30);
       return true;
     } catch (e) {
@@ -2059,7 +2060,8 @@ var MemorySystem = /* @__PURE__ */ __name2(class {
       if (settings.enabled === false) {
         return { success: false, error: "Memory is disabled in your settings", code: "MEMORY_DISABLED" };
       }
-      const cleanFact = String(fact).substring(0, 500);
+      const cleanFact = String(fact).trim().substring(0, 500);
+      if (!cleanFact) return { success: false, error: "Empty fact" };
       const guard = checkSensitiveMemory(cleanFact, settings);
       if (guard.blocked) {
         return { success: false, error: guard.reason, code: "SENSITIVE_MEMORY_BLOCKED", category: guard.category, hardBlock: guard.hardBlock };
@@ -2069,10 +2071,19 @@ var MemorySystem = /* @__PURE__ */ __name2(class {
       let userRow = { plan: "free", isPremium: false };
       try { userRow = await getUser(this.env, this.userId); } catch (_) {}
       const maxMem = getExplicitMemoryLimit(this.userId, userRow);
+      const norm = cleanFact.toLowerCase().replace(/\s+/g, " ");
+      const dupIdx = existing.findIndex((m) => m && String(m.fact || "").trim().toLowerCase().replace(/\s+/g, " ") === norm);
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      if (dupIdx >= 0) {
+        const refreshed = { ...existing[dupIdx], updatedAt: now, ...(opts && opts.pinned !== undefined ? { pinned: !!opts.pinned } : {}) };
+        const copy = existing.slice();
+        copy[dupIdx] = refreshed;
+        await this.kv.put(key, JSON.stringify(copy));
+        return { success: true, deduplicated: true, memory: refreshed, total: copy.length, limit: maxMem, plan: userRow.plan || "free" };
+      }
       if (maxMem !== Infinity && existing.length >= maxMem) {
         return { success: false, error: "Explicit memory limit reached for your plan", code: "MEMORY_LIMIT", limit: maxMem, used: existing.length, plan: userRow.plan || "free" };
       }
-      const now = (/* @__PURE__ */ new Date()).toISOString();
       const newEntry = {
         id: crypto.randomUUID(),
         fact: cleanFact,
@@ -2086,6 +2097,9 @@ var MemorySystem = /* @__PURE__ */ __name2(class {
       const keep = maxMem === Infinity ? 5000 : maxMem;
       const updated = [...existing, newEntry].slice(-keep);
       await this.kv.put(key, JSON.stringify(updated));
+      if (this.vector) {
+        this.saveToVector(cleanFact, { type: "explicit_memory", kind: "memory", memoryId: newEntry.id, category: newEntry.category }).catch(() => {});
+      }
       return { success: true, memory: newEntry, total: updated.length, limit: maxMem, plan: userRow.plan || "free" };
     } catch (e) {
       console.error("saveExplicitMemory error:", e.message);
@@ -2754,7 +2768,7 @@ function calculateImportance(message) {
   if (!message)
     return 0.3;
   let score = 0.5;
-  const critical = ["remember", "important", "note", "save", "reminder", "my name", "email", "phone", "birthday", "password", "address", "\u092F\u093E\u0926", "\u091C\u0930\u0942\u0930\u0940", "\u092E\u0939\u0924\u094D\u0935\u092A\u0942\u0930\u094D\u0923"];
+  const critical = ["remember", "important", "note", "save", "reminder", "my name", "mera naam", "father", "papa", "dad", "mother", "mummy", "mom", "brother", "bhai", "sister", "behen", "wife", "husband", "friend", "dost", "family", "live in", "rehta", "rehti", "city", "college", "school", "company", "prefer", "always", "favorite", "pasand", "email", "phone", "birthday", "password", "address", "yaad", "rakh", "\u092F\u093E\u0926", "\u091C\u0930\u0942\u0930\u0940", "\u092E\u0939\u0924\u094D\u0935\u092A\u0942\u0930\u094D\u0923", "\u092A\u093F\u0924\u093E", "\u092E\u093E\u0924\u093E", "\u0928\u093E\u092E"];
   const trivial = ["?", "hello", "hi", "hey", "thanks", "ok", "hmm", "lol", "bye"];
   for (const kw of critical) {
     if (message.toLowerCase().includes(kw))
@@ -2781,6 +2795,7 @@ async function buildContext(env2, ip, userId, sessionId, query, modelProvider) {
   const MAX_MSGS = CONFIG.CONTEXT_WINDOW.max_messages;
   const MAX_MSG_CHARS = 2400;
   const est = /* @__PURE__ */ __name22((t) => Math.ceil((t || "").length / 4), "est");
+  const seenUserTexts = new Set();
   if (session.messages?.length > 0) {
     ctx += "## Previous Conversation\n\n";
     const sorted = smartContextWindow(session.messages, Math.min(MAX_MSGS, 80));
@@ -2789,6 +2804,7 @@ async function buildContext(env2, ip, userId, sessionId, query, modelProvider) {
       const m = sorted[i];
       const uTxt = String(m.user || "").substring(0, MAX_MSG_CHARS);
       const aTxt = String(m.assistant || "").substring(0, MAX_MSG_CHARS);
+      seenUserTexts.add(uTxt.trim().toLowerCase().slice(0, 120));
       const mt = est(uTxt) + est(aTxt) + 30;
       if (tokens + mt > MAX_TOKENS) {
         ctx += "\n*... " + (sorted.length - i) + " older messages omitted*\n";
@@ -2798,6 +2814,39 @@ async function buildContext(env2, ip, userId, sessionId, query, modelProvider) {
       tokens += mt;
       added++;
     }
+  }
+  // Vectorize semantic recall strictly scoped per userId in JS (index has metadataIndexes: [])
+  if (env2 && env2.VECTOR && userId && userId !== "anonymous" && query && String(query).trim().length >= 3) {
+    try {
+      const qEmb = await generateEmbedding(env2, String(query).substring(0, 500));
+      if (qEmb) {
+        const vals = Array.isArray(qEmb) ? qEmb : Object.values(qEmb);
+        const qRes = await env2.VECTOR.query(vals, { topK: 20, returnMetadata: "all" });
+        const vecHits = [];
+        for (const m of (qRes && qRes.matches) || []) {
+          const md = m && m.metadata;
+          if (!md || md.userId !== userId) continue;
+          if (md.kind === "rag_doc") continue;
+          if (typeof m.score === "number" && m.score < 0.38) continue;
+          const uText = String(md.text || "").trim();
+          if (!uText) continue;
+          const sig = uText.toLowerCase().slice(0, 120);
+          if (seenUserTexts.has(sig)) continue;
+          seenUserTexts.add(sig);
+          vecHits.push({ text: uText.slice(0, 400), resp: String(md.response || "").slice(0, 300), type: md.type || md.kind || "memory" });
+          if (vecHits.length >= 5) break;
+        }
+        if (vecHits.length) {
+          ctx += "## Recalled Semantic Memory\n";
+          for (const h of vecHits) {
+            ctx += h.type === "explicit_memory"
+              ? ("- [Fact] " + h.text + "\n")
+              : ("- [Past chat] User: " + h.text + (h.resp ? (" -> Assistant: " + h.resp) : "") + "\n");
+          }
+          ctx += "\n";
+        }
+      }
+    } catch (_) {}
   }
   if (session.lastCode && tokens + est(session.lastCode.code?.substring(0, 3000)) + 100 < MAX_TOKENS) {
     ctx += "## Last Code\n```" + (session.lastCode.language || "") + "\n" + session.lastCode.code.substring(0, 3000) + "\n```\n\n";
@@ -6582,6 +6631,21 @@ function intelligentChunk(text, mode) {
 __name(intelligentChunk, "intelligentChunk");
 __name2(intelligentChunk, "intelligentChunk");
 __name22(intelligentChunk, "intelligentChunk");
+function maskPublicModel(raw, isAdmin = false) {
+  if (isAdmin) return raw || "auto";
+  const s = String(raw || "").trim().toLowerCase();
+  if (!s) return "NEXUS";
+  if (s.includes("vision") || s.includes("llava") || s.includes("nemotron") && s.includes("vl")) return "NEXUS Vision";
+  if (s.includes("flux") || s.includes("sdxl") || s.includes("lucid") || s.includes("phoenix") || s.includes("agnes") || s.includes("image")) return "NEXUS Studio";
+  if (s.includes("aura") || s.includes("eleven") || s.includes("deepgram") || s.includes("cartesia") || s.includes("whisper") || s.includes("tts") || s.includes("voice")) return "NEXUS Voice";
+  if (s.includes("groq") || s.includes("cerebras") || s.includes("flash-lite") || s.includes("flash")) return "NEXUS Fast";
+  if (s.includes("council") || s.includes("big_brain") || s.includes("think") || s.includes("reasoning")) return "NEXUS Pro";
+  if (s.includes("mcp")) return "NEXUS Connected";
+  if (s.includes("plugin")) return "NEXUS App";
+  if (s.includes("gemini") || s.includes("sambanova") || s.includes("openrouter") || s.includes("mimo") || s.includes("gemma") || s.includes("llama") || s.includes("mistral") || s.includes("nemotron") || s.includes("glm") || s.includes("deepseek") || s.includes("gpt") || s.includes("claude")) return "NEXUS Core";
+  if (s.startsWith("nexus")) return "NEXUS";
+  return "NEXUS";
+}
 async function quantumStreaming(gen, stream, mode, metadata, onComplete) {
   const config = STREAMING_MODES[mode] || STREAMING_MODES.quantum;
   let fullResponse = "";
@@ -6592,7 +6656,7 @@ async function quantumStreaming(gen, stream, mode, metadata, onComplete) {
     for await (const chunk of gen) {
       if (chunk && chunk.provider && chunk.provider !== providerSeen) {
         providerSeen = chunk.provider;
-        stream.send({ type: "provider", provider: chunk.provider });
+        stream.send({ type: "provider", provider: maskPublicModel(chunk.provider, !!(metadata && metadata.isAdmin)) });
       }
       if (chunk && chunk.text) {
         fullResponse += chunk.text;
@@ -6966,8 +7030,9 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
           ultra.done(vText, {
             intent: "vision",
             analysis: vText,
-            provider: visionRes.provider || "Gemini Vision",
-            model: visionRes.provider || "Gemini Vision"
+            provider: maskPublicModel(visionRes.provider, !!options.isAdmin),
+            model: maskPublicModel(visionRes.provider || "vision", !!options.isAdmin),
+            conversationId: options.conversationId || null
           });
           return vText;
         }
@@ -6978,7 +7043,7 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
       }
       // Explicit Image Generation directly over SSE (English & Hinglish)
       if (options.autoRoute !== false && isExplicitImageGenRequest(message)) {
-        ultra.thinking("Generating image with FLUX / AI Studio...");
+        ultra.thinking("Creating image with NEXUS Studio...");
         const imageCheck = await checkUsageLimit2026(env2, userId || "anonymous", "images");
         if (!imageCheck.allowed) {
           const limMsg = imageCheck.upgradeMessage || "Daily image limit reached.";
@@ -6993,16 +7058,17 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
           await updateDailyStat(env2, "images").catch(() => {});
           const isHinglish = /\b(bana|banao|banado|bna|ki|ka|ke|bhai|yaar|ek|mera|meri|karo|tasveer|dikhao)\b/i.test(String(message || ""));
           const caption = isHinglish
-            ? ("Yeh rahi tumhari AI-generated image (**" + imgRes.provider + "**).")
-            : ("Here is your AI-generated image (**" + imgRes.provider + "**).");
+            ? "Yeh rahi tumhari AI-generated image."
+            : "Here is your AI-generated image.";
           const outUrl = imgRes.kvSaved !== false
             ? imgRes.url
             : ("data:" + (imgRes.mimeType || "image/png") + ";base64," + imgRes.base64);
+          const pubImgProv = maskPublicModel(imgRes.provider || "image", !!options.isAdmin);
           ultra.send({
             type: "image",
             imageUrl: outUrl,
             imageId: imgRes.imageId,
-            provider: imgRes.provider,
+            provider: pubImgProv,
             mimeType: imgRes.mimeType || "image/png",
             kvSaved: imgRes.kvSaved !== false,
             prompt: imgRes.prompt
@@ -7016,11 +7082,12 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
             success: true,
             imageUrl: outUrl,
             imageId: imgRes.imageId,
-            provider: imgRes.provider,
+            provider: pubImgProv,
             mimeType: imgRes.mimeType || "image/png",
             kvSaved: imgRes.kvSaved !== false,
             prompt: imgRes.prompt,
-            model: imgRes.provider,
+            model: pubImgProv,
+            conversationId: options.conversationId || null,
             ...(imgRes.kvSaved === false && imgRes.base64 ? { base64: imgRes.base64 } : {})
           });
           return caption;
@@ -7390,12 +7457,14 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
             }
             const mText = String(pLoad.response || "");
             const mNext = buildSmartNextActions(pLoad.intent || "", mText);
+            if (pLoad.provider) pLoad.provider = maskPublicModel(pLoad.provider, !!options.isAdmin);
+            if (pLoad.model) pLoad.model = maskPublicModel(pLoad.model, !!options.isAdmin);
             if (pLoad.imageUrl || pLoad.dataUrl) {
               ultra.send({
                 type: "image",
                 imageUrl: pLoad.imageUrl || pLoad.dataUrl,
                 mimeType: pLoad.mimeType || "image/png",
-                provider: pLoad.provider,
+                provider: pLoad.provider || "NEXUS Studio",
                 kvSaved: pLoad.kvSaved !== false,
                 action: pLoad.metaDiscovery?.invokedAction || pLoad.intent
               });
@@ -7407,8 +7476,15 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
             ultra.chunk(mText);
             if (userId !== "anonymous" && !options.temporary) {
               await addMessage(env2, ip, userId, sessionId, message, mText, !!(pLoad.imageUrl && pLoad.kvSaved !== false), pLoad.kvSaved !== false ? pLoad.imageUrl : null).catch(() => {});
+              if (options.conversationId) {
+                try {
+                  const _sm = new MemorySystem(env2, userId, options.supabase || null);
+                  const _nextM = [...(options.existingMessages || []), { role: "user", content: String(message) }, { role: "assistant", content: mText }];
+                  await _sm.saveChatToSupabase(options.conversationId, _nextM, options.conversationTitle || String(message).slice(0, 80));
+                } catch (_) {}
+              }
             }
-            ultra.done(mText, { ...pLoad, nextActions: mNext });
+            ultra.done(mText, { ...pLoad, nextActions: mNext, conversationId: options.conversationId || null });
             return;
           }
         } catch (metaStreamErr) {
@@ -7489,7 +7565,7 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
       const finalPrompt = streamSystem + "\n\n" + streamUser;
       const messages = [{ role: "system", content: streamSystem }, { role: "user", content: streamUser }];
       const gen = quantumStreamGenerator(messages, finalPrompt, { enableWebSearch: streamNeedSearch && streamSources.length === 0 });
-      fullResponse = await quantumStreaming(gen, ultra, mode, { intent: decision.intent, sources: streamSources, searchPerformed: streamSources.length > 0, thinking_steps: typeof streamThinkingSteps !== "undefined" ? streamThinkingSteps : [] }, async (answerText) => {
+      fullResponse = await quantumStreaming(gen, ultra, mode, { intent: decision.intent, isAdmin: !!options.isAdmin, conversationId: options.conversationId || null, model: maskPublicModel("gemini", !!options.isAdmin), sources: streamSources, searchPerformed: streamSources.length > 0, thinking_steps: typeof streamThinkingSteps !== "undefined" ? streamThinkingSteps : [] }, async (answerText) => {
         const trimmedMessage = String(message || "").trim();
         const isSmallTalk = /^(?:hi|hello|hey|thanks|thank you|ok|okay|bye)[.!?\s]*$/i.test(trimmedMessage);
         const relatedQuestions = trimmedMessage.length > 30 && !isSmallTalk
@@ -7499,9 +7575,22 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
       });
       if (fullResponse && userId !== "anonymous" && !options.temporary) {
         await addMessage(env2, ip, userId, sessionId, message, fullResponse, false);
+        if (options.conversationId) {
+          try {
+            const _sm = new MemorySystem(env2, userId, options.supabase || null);
+            const _nextM = [...(options.existingMessages || []), { role: "user", content: String(message) }, { role: "assistant", content: String(fullResponse) }];
+            await _sm.saveChatToSupabase(options.conversationId, _nextM, options.conversationTitle || String(message).slice(0, 80));
+          } catch (_) {}
+        }
+        try {
+          await appendHistoryRecallIndex(env2, userId, { conversationId: options.conversationId || null, title: options.conversationTitle || String(message).slice(0, 60), user: String(message).slice(0, 500), assistant: String(fullResponse).slice(0, 700) });
+        } catch (_) {}
         await saveToVectorDB(env2, userId, message, {
           response: fullResponse.substring(0, 500),
           type: "chat",
+          kind: "chat_turn",
+          conversationId: options.conversationId || null,
+          title: options.conversationTitle || String(message).slice(0, 60),
           intent: decision.intent
         });
       }
@@ -9505,14 +9594,15 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       if (!auth.userId || auth.userId === "anonymous") {
         return new Response(JSON.stringify({ error: "Valid X-User-ID required", code: "USER_REQUIRED" }), { status: 401, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
       }
-      if (!body.fact) {
+      const memFact = String(body.fact || body.content || body.memory || body.text || "").trim();
+      if (!memFact) {
         return new Response(JSON.stringify({ error: "fact is required" }), {
           status: 400,
           headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
         });
       }
       const memSystem = new MemorySystem(env2, auth.userId, auth.supabase);
-      const saveResult = await memSystem.saveExplicitMemory(body.fact, {
+      const saveResult = await memSystem.saveExplicitMemory(memFact, {
         category: body.category,
         pinned: body.pinned,
         paused: body.paused,
@@ -9540,14 +9630,15 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       if (!auth.userId || auth.userId === "anonymous") {
         return new Response(JSON.stringify({ error: "Valid X-User-ID required", code: "USER_REQUIRED" }), { status: 401, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
       }
-      if (!body.memoryId) {
+      const forgetId = body.memoryId || body.id;
+      if (!forgetId) {
         return new Response(JSON.stringify({ error: "memoryId is required" }), {
           status: 400,
           headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
         });
       }
       const memSystem3 = new MemorySystem(env2, auth.userId, auth.supabase);
-      const forgetResult = await memSystem3.forgetExplicitMemory(body.memoryId);
+      const forgetResult = await memSystem3.forgetExplicitMemory(forgetId);
       return new Response(JSON.stringify(forgetResult), {
         headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
       });
@@ -9833,7 +9924,7 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
     case "council": {
       const cr = await consumeCredits(env2, auth, "council");
       if (!cr.allowed) return apiError("CREDITS_EXHAUSTED", cr.upgradeMessage, 402, cr);
-      return await handleCouncilAction(env2, auth, body, buildFrontierV2Deps(env2));
+      return await handleCouncilAction(env2, { ...auth, isVerifiedAdmin: isVerifiedAdminAuth(auth) }, body, buildFrontierV2Deps(env2));
     }
     case "doc_export": {
       const cr = await consumeCredits(env2, auth, "doc_export");
@@ -9860,11 +9951,12 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
         getMcpTools: async (e, uid) => (typeof loadMcpToolsForUser === "function" ? ((await loadMcpToolsForUser(e, uid, { limit: 15 }))?.tools || []) : [])
       });
     case "capability_schema":
-      return await handleCapabilitySchema(env2, auth, body);
+    case "capabilities_schema":
+      return await handleCapabilitySchema(env2, auth, { ...body, id: body.id || body.actionId });
     case "answer_feedback":
       return await handleAnswerFeedback(env2, auth, body);
     case "router_insights":
-      return await handleRouterInsights(env2, auth, body);
+      return await handleRouterInsights(env2, { ...auth, isVerifiedAdmin: isVerifiedAdminAuth(auth) }, body);
     case "prompt_templates":
       return handlePromptTemplates(body);
     case "prompt_enhance":
@@ -10321,6 +10413,7 @@ case "integration_status": {
 __name(handleAction, "handleAction");
 __name2(handleAction, "handleAction");
 __name22(handleAction, "handleAction");
+function isTemporaryChat_pre(b) { return !!(b && (b.temporary === true || b.incognito === true)); }
 async function handleChatAction(env2, request, auth, body, params, ctx) {
   const startTime = Date.now();
   let message = body.message;
@@ -10328,7 +10421,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   const streamMode = request.headers.get("X-Stream-Mode") || params.streamMode || "normal";
   const targetLanguage = request.headers.get("X-Target-Language") || body.targetLanguage || "en";
   const ip = request.headers.get("CF-Connecting-IP") || "unknown";
-  const sessionId = params.sessionId || generateId();
+  const sessionId = request.headers.get("X-Session-ID") || body.sessionId || (isTemporaryChat_pre(body) ? generateId() : (body.conversationId || params.sessionId || generateId()));
   const contentType = request.headers.get("Content-Type") || "";
   if (contentType.includes("multipart/form-data") && body.action === "chat") {
     const formData = await request.formData();
@@ -10433,19 +10526,29 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     _projectContext = _botPrefix + (_projectContext ? "\n\n" + _projectContext : "");
   }
   const effectiveStyle = responseStyle !== "normal" ? responseStyle : (_projectStyle || "normal");
-  // PHASE4_MEMORY_SHIP — extract fact text, not whole utterance (skip in temporary/incognito chat)
-  if (!isTemporaryChat && message && /\b(remember|yaad\s*rakh|yaad rakhna)/i.test(message) && auth.userId && auth.userId !== "anonymous") {
-    try {
-      let fact = String(message).trim();
-      const mFact = fact.match(/\b(?:remember(?:\s+that)?|yaad\s*rakh(?:na|o)?)\s*[:,\-]?\s*(.+)$/i);
-      if (mFact && mFact[1]) fact = mFact[1].trim();
-      fact = fact.replace(/[.!?]+$/, "").trim();
-      if (fact.length >= 3) {
-        const memSystemAuto = new MemorySystem(env2, auth.userId, auth.supabase);
-        memSystemAuto.saveExplicitMemory(fact).catch((e) => console.error("auto memory save failed:", e.message));
+  // PHASE4_MEMORY_SHIP — extract & await explicit + personal facts (English & Hinglish; skip temporary/questions)
+  if (!isTemporaryChat && message && auth.userId && auth.userId !== "anonymous") {
+    const _rawMemMsg = String(message).trim();
+    const _looksLikeQ = /[?？]\s*$/.test(_rawMemMsg) || /\b(kya|what|who|kaun|where|kahan|when|kab|batao|tell me|do you remember|yaad hai)\b/i.test(_rawMemMsg);
+    const _isExplicitMem = /\b(remember|yaad\s*rakh|yaad rakhna|yaad rakho)\b/i.test(_rawMemMsg);
+    const _isPersonalFact = !_looksLikeQ && _rawMemMsg.length <= 240 && (
+      /\b(mere|meri|mera)\s+(?:father|papa|dad|mother|mummy|mom|brother|bhai|sister|behen|wife|husband|friend|dost|naam|name)\b/i.test(_rawMemMsg) ||
+      /\bmy\s+(?:father|dad|mother|mom|brother|sister|wife|husband|friend|name)(?:\x27s\s+name)?\s+is\b/i.test(_rawMemMsg) ||
+      /\b(?:i live in|main\s+\w+\s+m(?:e|ein)\s+reht[ai])\b/i.test(_rawMemMsg)
+    );
+    if (_isExplicitMem && !_looksLikeQ || _isPersonalFact) {
+      try {
+        let fact = _rawMemMsg;
+        const mFact = fact.match(/\b(?:remember(?:\s+that)?|yaad\s*rakh(?:na|o)?)\s*[:,\-]?\s*(.+)$/i);
+        if (mFact && mFact[1] && mFact[1].trim().length >= 3) fact = mFact[1].trim();
+        fact = fact.replace(/[.!?]+$/, "").trim();
+        if (fact.length >= 3) {
+          const memSystemAuto = new MemorySystem(env2, auth.userId, auth.supabase);
+          await memSystemAuto.saveExplicitMemory(fact).catch((e) => console.error("auto memory save failed:", e.message));
+        }
+      } catch (eMemSave) {
+        console.error("PHASE4 memory save", eMemSave && eMemSave.message);
       }
-    } catch (eMemSave) {
-      console.error("PHASE4 memory save", eMemSave && eMemSave.message);
     }
   }
   if (body.reminderMessage && body.reminderMinutes) {
@@ -10481,13 +10584,17 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     // STREAM_CONTEXT_V1 — same memory/thread enrichment as non-stream chat (skipped when temporary/incognito)
     let context = isTemporaryChat ? "" : await buildContext(env2, ip, auth.userId, sessionId, message);
     if (_projectContext) context = _projectContext + (context ? "\n\n" + context : "");
+    let _sConvMeta = (!isTemporaryChat && auth.userId && auth.userId !== "anonymous")
+      ? { id: body.conversationId || crypto.randomUUID(), msgs: [], title: body.title || String(message || "").substring(0, 80) || "New Chat" }
+      : null;
     try {
       if (!isTemporaryChat && auth.userId && auth.userId !== "anonymous") {
         const streamMem = new MemorySystem(env2, auth.userId, auth.supabase);
-        const streamConvId = body.conversationId || null;
-        if (streamConvId) {
-          const existingConv = await streamMem.getChatFromSupabase(streamConvId);
+        if (body.conversationId) {
+          const existingConv = await streamMem.getChatFromSupabase(body.conversationId);
           if (existingConv && Array.isArray(existingConv.messages)) {
+            _sConvMeta.msgs = existingConv.messages;
+            if (existingConv.title) _sConvMeta.title = existingConv.title;
             const hist = existingConv.messages.slice(-20).map((m) => (m.role || "user") + ": " + String(m.content || "").substring(0, 500)).join("\n");
             if (hist) context = context + "\n\n**Conversation history:**\n" + hist;
           }
@@ -10501,13 +10608,13 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
           const memCap = getExplicitMemoryLimit(auth.userId, userRowMem);
           const cap = memCap === Infinity ? 50 : Math.min(memCap, 50);
           const lines = facts.slice(0, cap).map((m) => "- " + String(m && m.fact != null ? m.fact : m).substring(0, 300));
-          context = context + "\n\n**User memory (explicit facts):**\n" + lines.join("\n");
+          context = context + "\n\n**User memory (explicit facts — always trust these):**\n" + lines.join("\n");
         }
       }
     } catch (streamCtxErr) {
       console.error("stream context enrich", streamCtxErr && streamCtxErr.message);
     }
-    const { stream, processPromise } = await ultimateChatHandler(env2, message, context, auth.userId, sessionId, ip, streamMode, { image: image || null, memoryAlreadyInjected: true, deepResearch: body.deepResearch === true || body.mode === "deep_research", style: effectiveStyle, effort: responseEffort, temporary: isTemporaryChat, autoRoute: body.autoRoute !== false, autoClarify: body.autoClarify !== false, asCanvas: body.asCanvas !== false, hasProject: !!body.projectId, hasClarifyAnswers: !!body.clarifyAnswers });
+    const { stream, processPromise } = await ultimateChatHandler(env2, message, context, auth.userId, sessionId, ip, streamMode, { image: image || null, memoryAlreadyInjected: true, deepResearch: body.deepResearch === true || body.mode === "deep_research", style: effectiveStyle, effort: responseEffort, temporary: isTemporaryChat, autoRoute: body.autoRoute !== false, autoClarify: body.autoClarify !== false, asCanvas: body.asCanvas !== false, hasProject: !!body.projectId, hasClarifyAnswers: !!body.clarifyAnswers, isAdmin: isVerifiedAdminAuth(auth), conversationId: _sConvMeta ? _sConvMeta.id : null, conversationTitle: _sConvMeta ? _sConvMeta.title : null, existingMessages: _sConvMeta ? _sConvMeta.msgs : [], supabase: auth.supabase || null });
     ctx.waitUntil(processPromise);
     return new Response(stream, { headers: { ...CORS_HEADERS, "Content-Type": "text/event-stream", "Cache-Control": "no-cache", "Connection": "keep-alive", "X-Stream-Mode": streamMode, "X-Schema-Version": "2", ...rateLimitHeaders(typeof globalThis !== "undefined" ? globalThis.__nexusLastRateLimit : null) } });
   }
@@ -11003,7 +11110,8 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     const imageResult = await pureAIImageGenerator(env2, imgPrompt);
     if (imageResult.success) {
       const mimeType = imageResult.mimeType || "image/png";
-      const aiRespText = "Here is your AI-generated image (**" + imageResult.provider + "**).";
+      const _pubImgP = maskPublicModel(imageResult.provider || "image", isVerifiedAdminAuth(auth));
+      const aiRespText = isVerifiedAdminAuth(auth) ? ("Here is your AI-generated image (**" + imageResult.provider + "**).") : "Here is your AI-generated image.";
       if (!isTemporaryChat) {
         await addMessage(
           env2,
@@ -11033,7 +11141,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
           intent: "image_generate",
           imageUrl: outUrl,
           imageId: imageResult.imageId,
-          provider: imageResult.provider,
+          provider: _pubImgP,
           mimeType,
           kvSaved: imageResult.kvSaved !== false,
           prompt: imageResult.prompt,
@@ -11044,7 +11152,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
       return new Response(imageResult.blob, {
         headers: {
           "Content-Type": mimeType,
-          "X-Provider": imageResult.provider,
+          "X-Provider": _pubImgP,
           "X-Image-Id": imageResult.imageId,
           "X-Style": imageResult.styleDecision?.style || "auto",
           "X-Confidence": String(imageResult.styleDecision?.confidence ?? 0.8),
@@ -11080,7 +11188,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
         success: true,
         response: visionResult.analysis,
         analysis: visionResult.analysis,
-        provider: visionResult.provider,
+        provider: maskPublicModel(visionResult.provider, isVerifiedAdminAuth(auth)),
         intent: "vision",
         schemaVersion: 2
       }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
@@ -11210,7 +11318,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
         thinking_steps: thinking.thinking_steps || [],
         connected_tools: thinking.connected_tools || [],
         intent: thinking.action,
-        model: response.model,
+        model: maskPublicModel(response.model, isVerifiedAdminAuth(auth)),
         latency: Date.now() - startTime,
         isPremium: auth.isPremium,
         plan: auth.plan || "free",
@@ -11265,7 +11373,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     // PHASE2_AGENT_LOOP_V1 — prefer agent steps from quantumResponse
     thinking_steps: (response.thinking_steps && response.thinking_steps.length) ? response.thinking_steps : (thinking.thinking_steps || []),
     intent: thinking.action,
-    model: response.model,
+    model: maskPublicModel(response.model, isVerifiedAdminAuth(auth)),
     style: effectiveStyle,
     effort: responseEffort,
     temporary: isTemporaryChat,
@@ -11333,16 +11441,16 @@ async function handleImageGenerateAction(env2, auth, body) {
         success: true,
         imageId: result.imageId,
         imageUrl: outUrl,
-        provider: result.provider,
+        provider: maskPublicModel(result.provider || "image", isVerifiedAdminAuth(auth)),
         mimeType,
         kvSaved: result.kvSaved !== false,
         prompt: result.prompt,
         originalPrompt: prompt,
         base64: b64,
         schemaVersion: 2
-      }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json", "X-Provider": result.provider || "", "X-Image-Id": result.imageId || "" } });
+      }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json", "X-Provider": maskPublicModel(result.provider || "image", isVerifiedAdminAuth(auth)), "X-Image-Id": result.imageId || "" } });
     }
-    return new Response(result.blob, { headers: { "Content-Type": mimeType, "X-Provider": result.provider, "X-Image-Id": result.imageId, ...CORS_HEADERS } });
+    return new Response(result.blob, { headers: { "Content-Type": mimeType, "X-Provider": maskPublicModel(result.provider || "image", isVerifiedAdminAuth(auth)), "X-Image-Id": result.imageId, ...CORS_HEADERS } });
   }
   return new Response(JSON.stringify({ success: false, error: result.error || "Image generation failed", code: "IMAGE_FAILED" }), { status: 500, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
 }
@@ -12778,7 +12886,10 @@ async function handleClearSessionAction(env2, auth, params) {
   const targetUserId = params.userId || auth.userId;
   if (targetUserId !== auth.userId && !isVerifiedAdminAuth(auth))
     return new Response(JSON.stringify({ error: "You can only clear your own session. Admin access required for other users." }), { status: 403, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
-  await env2.KV.delete("session:" + ip + "|" + targetUserId + "|" + sessionId);
+  await Promise.all([
+    env2.KV.delete("session:" + targetUserId + "|" + sessionId),
+    env2.KV.delete("session:" + ip + "|" + targetUserId + "|" + sessionId)
+  ]);
   return new Response(JSON.stringify({ success: true, message: "Session cleared for user: " + targetUserId }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
 }
 __name(handleClearSessionAction, "handleClearSessionAction");

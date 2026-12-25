@@ -601,7 +601,7 @@ export async function handleAudioOverview(env, auth, body, deps) {
   const ambient = ["rain", "lofi", "none"].includes(String(body.ambient || "none")) ? String(body.ambient || "none") : "none";
   const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title>
 <style>body{margin:0;background:#070b14;color:#e2e8f0;font-family:system-ui,sans-serif;padding:22px}.wrap{max-width:720px;margin:auto}h1{font-size:22px;margin:0 0 8px}.ctrl{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}button{background:#4f46e5;color:#fff;border:0;border-radius:10px;padding:9px 16px;font-weight:600;cursor:pointer}button.alt{background:#1e293b}.turn{padding:12px 14px;border-radius:12px;background:#111827;border:1px solid #1f2937;margin:8px 0}.turn.active{border-color:#6366f1;background:#1e1b4b}.spk{font-size:12px;font-weight:700;color:#818cf8;margin-bottom:4px}</style></head><body>
-<div class="wrap"><h1>🎙️ ${escapeHtml(title)}</h1><div style="color:#94a3b8;font-size:13px">${serverAudio ? "Powered by Workers AI Aura-2 + synced transcript" : "Synced transcript player (device voice fallback)"} · Ambient: ${escapeHtml(ambient)}</div>
+<div class="wrap"><h1>🎙️ ${escapeHtml(title)}</h1><div style="color:#94a3b8;font-size:13px">${serverAudio ? "Powered by NEXUS Voice + synced transcript" : "Synced transcript player (device voice fallback)"} · Ambient: ${escapeHtml(ambient)}</div>
 <div class="ctrl"><button onclick="playAll()">▶ Play Podcast</button><button class="alt" onclick="stopAll()">■ Stop</button><button class="alt" onclick="toggleSpeed()" id="spd">1.0x</button></div>
 <div id="list"></div></div>
 <script>

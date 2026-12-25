@@ -106,8 +106,8 @@ export function CouncilGrid({
       <div className="nx-grid-3">
         {agents.map((a, i) => (
           <div className="nx-item-card" key={i}>
-            <div style={{ fontWeight: 600, fontSize: 13 }}>{a.label || a.role || `Agent ${i + 1}`}</div>
-            <div className="nx-muted" style={{ fontSize: 11 }}>{a.model || "auto"}</div>
+            <div style={{ fontWeight: 600, fontSize: 13 }}>{a.label || a.role || `Specialist ${i + 1}`}</div>
+            <div className="nx-muted" style={{ fontSize: 11 }}>NEXUS Specialist</div>
             <div style={{ fontSize: 12.8, lineHeight: 1.5, color: "var(--text-secondary)" }}>
               {a.perspective}
             </div>
