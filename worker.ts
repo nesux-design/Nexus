@@ -3550,7 +3550,8 @@ async function webSearchWikipediaLang(query, lang = "en") {
 async function performWebSearchUncached(query) {
   const today = (/* @__PURE__ */ new Date()).toISOString().split("T")[0];
   const q = String(query || "").trim();
-  const isEvergreenEdu = /\b(book|textbook|chapter|paath|path|syllabus|ncert|cbse|up\s*board|icse|state\s*board|class\s*\d+|grade\s*\d+|summary|notes|poem|kavita|essay|tutorial|docs|documentation|guide|meaning|definition|formula|theorem|biography|history of)\b/i.test(q);
+  const isSchoolTextbookQuery = /\b(book|textbook|chapter|paath|path|syllabus|ncert|cbse|up\s*board|icse|state\s*board|class\s*\d+|grade\s*\d+|hindi\s*book|english\s*book|math\s*book)\b/i.test(q);
+  const isEvergreenEdu = isSchoolTextbookQuery || /\b(summary|notes|poem|kavita|essay|tutorial|docs|documentation|guide|meaning|definition|formula|theorem|biography|history of)\b/i.test(q);
   const isWeatherQuery = /\b(weather|temperature|temp|baarish|mausam|aaj ka mausam)\b/i.test(q);
   const isNewsQuery = !isEvergreenEdu && /\b(news|breaking|headline|headlines|score|match|cricket|ipl|election|price|stock|share|crypto|today|aaj|abhi|current events|recent news|live update)\b/i.test(q);
   const cleanEduQuery = q
@@ -3607,8 +3608,8 @@ async function performWebSearchUncached(query) {
     const matched = tokens.filter((t) => hay.includes(t));
     return matched.length >= (tokens.length >= 2 ? 2 : 1) || (tokens.length >= 2 && matched.length >= 1 && (hit.sources || []).some((s) => String(s.title || "").toLowerCase().includes(matched[0])));
   };
-  // Non-news evergreen fallbacks (Wikipedia EN/HI + DuckDuckGo — NEVER News RSS, NEVER irrelevant hits!)
-  if (!isNewsQuery) {
+  // Non-news evergreen fallbacks (Wikipedia EN/HI + DuckDuckGo — NEVER News RSS, NEVER irrelevant hits, NEVER for textbook chapters!)
+  if (!isNewsQuery && !isSchoolTextbookQuery) {
     try {
       const wikiResult = await webSearchWikipedia(wikiQuery);
       if (isRelevantSearchHit(q, wikiResult)) {
@@ -3646,7 +3647,9 @@ async function performWebSearch(query) {
   try {
     if (env.KV) {
       const cached = await env.KV.get(cacheKey, { type: "json" });
-      if (cached) {
+      const _qIsTextbook = /\b(book|textbook|chapter|paath|path|syllabus|ncert|cbse|up\s*board|icse|state\s*board|class\s*\d+|grade\s*\d+)\b/i.test(String(query || ""));
+      const _isStaleWikiForTextbook = _qIsTextbook && /^wikipedia/i.test(String(cached?.source || ""));
+      if (cached && !_isStaleWikiForTextbook) {
         console.log("\u26A1 Web Search: Cache hit");
         return cached;
       }
@@ -6778,12 +6781,16 @@ async function quantumStreaming(gen, stream, mode, metadata, onComplete) {
   let fullResponse = "";
   let totalChunks = 0;
   let providerSeen = null;
+  const streamedSources = [];
   stream.thinking("Preparing your response...");
   try {
     for await (const chunk of gen) {
       if (chunk && chunk.provider && chunk.provider !== providerSeen) {
         providerSeen = chunk.provider;
         stream.send({ type: "provider", provider: maskPublicModel(chunk.provider, !!(metadata && metadata.isAdmin)) });
+      }
+      if (chunk && Array.isArray(chunk.sources) && chunk.sources.length) {
+        streamedSources.push(...chunk.sources);
       }
       if (chunk && chunk.text) {
         fullResponse += chunk.text;
@@ -6802,11 +6809,11 @@ async function quantumStreaming(gen, stream, mode, metadata, onComplete) {
     if (typeof fullResponse === "string") {
       fullResponse = fullResponse.replace(/\u3010[^\u3011]*\u3011/g, "").replace(/[ \t]+\n/g, "\n").replace(/ {2,}(?=[.,;:!?])/g, "").trim();
     }
-    const sourceList = normalizeWebSources(metadata && metadata.sources);
+    const sourceList = normalizeWebSources([...(Array.isArray(metadata && metadata.sources) ? metadata.sources : []), ...streamedSources]);
     let streamArtifact = null;
     try { streamArtifact = extractArtifact(fullResponse); } catch (_) {}
     const thinkingSteps = (metadata && metadata.thinking_steps) || (completionMetadata && completionMetadata.thinking_steps) || [];
-    const searchPerformed = !!(metadata && (metadata.searchPerformed || (metadata.sources && metadata.sources.length)));
+    const searchPerformed = !!(sourceList.length || (metadata && metadata.searchPerformed));
     stream.done(fullResponse, {
       mode: config.name,
       totalChunks,
@@ -6853,11 +6860,14 @@ async function* quantumStreamGenerator(messages, prompt, options = {}) {
   ];
   for (const s of streamers) {
     try {
-      const state = { finishReason: null, aborted: false };
+      const state = { finishReason: null, aborted: false, sources: [] };
       let hasContent = false;
       let acc = "";
       for await (const chunk of s.gen(state)) {
         if (chunk) { hasContent = true; acc += chunk; yield { text: chunk, provider: s.name }; }
+      }
+      if (state.sources && state.sources.length) {
+        yield { text: "", provider: s.name, sources: state.sources };
       }
       if (hasContent) {
         if (looksTruncatedStream(acc, state)) {
@@ -6911,6 +6921,10 @@ async function* quantumGeminiStream(prompt, messages, enableWebSearch = false, s
         const data = JSON.parse(line.slice(5).trim());
         const fr = data?.candidates?.[0]?.finishReason;
         if (fr && streamState) streamState.finishReason = fr;
+        if (streamState && Array.isArray(data?.candidates?.[0]?.groundingMetadata?.groundingChunks)) {
+          const gSrc = extractGeminiSources(data);
+          if (gSrc.length) streamState.sources = (streamState.sources || []).concat(gSrc);
+        }
         return extractGeminiText(data);
       } catch (_) { return ""; }
     };
@@ -6974,6 +6988,18 @@ async function* quantumGroqStream(messages, enableWebSearch = false, streamState
         const data = JSON.parse(line.slice(5).trim());
         const fr = data?.choices?.[0]?.finish_reason;
         if (fr && streamState) streamState.finishReason = fr;
+        const execTools = data?.choices?.[0]?.delta?.executed_tools || data?.choices?.[0]?.message?.executed_tools;
+        if (streamState && Array.isArray(execTools)) {
+          for (const tool of execTools) {
+            const sr = tool?.search_results?.results || tool?.search_results || [];
+            if (Array.isArray(sr)) {
+              for (const r of sr) {
+                const u = r?.url || r?.link;
+                if (u) streamState.sources = (streamState.sources || []).concat([{ title: r.title || u, url: u }]);
+              }
+            }
+          }
+        }
         return data?.choices?.[0]?.delta?.content || "";
       } catch (_) { return ""; }
     };
@@ -7342,8 +7368,9 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
       const _preIsDiscovery = isCapabilityDiscoveryQuestion(message);
       const _preMsgLower = String(message || "").toLowerCase();
       const _preExplicitConnector = /\b(mcp|connector|cloudflare|workers?|wrangler|github|vercel|netlify|supabase|linear|notion|stripe|sentry|atlassian|jira|confluence|asana|canva|slack|discord|airtable|dropbox|figma|hubspot|linkedin|spotify|twitch|zoom|firebase|google\s+cloud|gcp|bigquery)\b/i.test(_preMsgLower);
+      const _preIsWeatherReq = /\b(weather|temperature|temp|baarish|mausam|forecast|humidity)\b/i.test(_preMsgLower);
       const _preIsWebSearchReq = !(_preExplicitConnector) && /\b(web\s*search|google\s*search|online\s*search|internet\s*(?:par|pe|search)|search\s*karke|search\s*karo|khojo|khoj\s*na|google\s*it|cbse|ncert|icse|up\s*board|class\s*\d+|chapter\s*\d+|textbook|hindi\s*book)\b/i.test(_preMsgLower);
-      const _unifiedPromise = (_streamCanAutoRoutePre && !_preIsDiscovery && !_preIsWebSearchReq)
+      const _unifiedPromise = (_streamCanAutoRoutePre && !_preIsDiscovery && !_preIsWebSearchReq && !_preIsWeatherReq)
         ? decideUnifiedChatAction(message, {
             runLLM: (p, msgs, opts) => quantumAIOrchestrator(p, msgs, { ...opts, webSearch: false, priority: "speed" })
           }).catch(() => null)
@@ -7616,6 +7643,7 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
         _streamCanAutoRoute &&
         !streamIsDiscovery &&
         !_preIsWebSearchReq &&
+        !_preIsWeatherReq &&
         decision.intent !== "discover_capabilities" &&
         decision.intent !== "capability_schema" &&
         decision.intent !== "invoke_capability"
@@ -7756,7 +7784,7 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
       }
       // Resolve vague follow-up search commands ("Aree web search karke khojo na") from the previous user turn
       let effectiveSearchQuery = (decision && decision.args && decision.args.search_query) || message;
-      const isVagueSearchFollowUp = /^(?:aree?|are|yaar|bhai|please|pls)?\s*(?:web\s*search|google\s*search|search|online\s*search|dobara\s*search|phir\s*se\s*search|google\s*it|khojo|khoj)(?:\s+(?:kar|karke|karo|na|do|ke|online|internet|par|pe|batao|dekho|it|that|this))*[.!?\s]*$/i.test(String(message || "").trim());
+      const isVagueSearchFollowUp = /^(?:aree?|are|yaar|bhai|please|pls)?\s*(?:web\s*search|google\s*search|search|online\s*search|dobara\s*search|phir\s*se\s*search|google\s*it|khojo|khoj)(?:\s+(?:kar|karke|karo|na|do|ke|online|internet|par|pe|batao|dekho|khojo|khoj|it|that|this))*[.!?\s]*$/i.test(String(message || "").trim());
       if (isVagueSearchFollowUp && streamNeedSearch) {
         const prevMsgs = Array.isArray(options.existingMessages) ? options.existingMessages : [];
         const priorUser = [...prevMsgs].reverse().find((m) => {
