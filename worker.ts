@@ -5437,10 +5437,85 @@ async function quantumVisionAnalyze(imageData, prompt, env2) {
     return { analysis: geminiResult, provider: "Gemini 2.5 Flash", success: true };
   diagnostics.push("gemini:failed");
 
-  // 2) Cloudflare Workers AI Vision (bound, zero external API key limit)
+  // 2) OpenRouter Free Vision models (Dec 2026 active roster: Gemma 4 31B, Nemotron 3.5 Super VL, openrouter/free)
+  try {
+    const orKey = getNextKey("openrouter");
+    if (orKey) {
+      for (const modelId of ["google/gemma-4-31b-it:free", "nvidia/nemotron-3.5-super-vl:free", "openrouter/free"]) {
+        try {
+          const orRes = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+            method: "POST",
+            headers: {
+              "Authorization": "Bearer " + orKey,
+              "Content-Type": "application/json",
+              "HTTP-Referer": CONFIG.WORKER_URL,
+              "X-Title": CONFIG.APP_NAME
+            },
+            body: JSON.stringify({
+              model: modelId,
+              messages: [{
+                role: "user",
+                content: [
+                  { type: "text", text: cleanPrompt },
+                  { type: "image_url", image_url: { url: dataUrl } }
+                ]
+              }],
+              max_tokens: 512
+            })
+          });
+          if (orRes.ok) {
+            const d = await orRes.json();
+            const txt = d?.choices?.[0]?.message?.content;
+            if (txt && String(txt).trim().length > 0) {
+              return { analysis: String(txt).trim(), provider: modelId, success: true };
+            }
+            diagnostics.push("or:" + modelId + ":empty");
+          } else {
+            diagnostics.push("or:" + modelId + ":" + orRes.status);
+          }
+        } catch (e) {
+          diagnostics.push("or:" + modelId + ":" + String(e?.message || "err").slice(0, 30));
+        }
+      }
+    }
+  } catch (_) {}
+
+  // 3) SambaNova Gemma 4 31B (exact case gemma-4-31B-it per SambaCloud docs)
+  try {
+    const snKey = getNextKey("sambanova");
+    if (snKey) {
+      const snRes = await fetch("https://api.sambanova.ai/v1/chat/completions", {
+        method: "POST",
+        headers: { "Authorization": "Bearer " + snKey, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: "gemma-4-31B-it",
+          messages: [{
+            role: "user",
+            content: [
+              { type: "text", text: cleanPrompt },
+              { type: "image_url", image_url: { url: dataUrl } }
+            ]
+          }],
+          max_tokens: 512
+        })
+      });
+      if (snRes.ok) {
+        const sd = await snRes.json();
+        const txt = sd?.choices?.[0]?.message?.content;
+        if (txt && String(txt).trim().length > 0) {
+          return { analysis: String(txt).trim(), provider: "Gemma-4-31B (SambaNova)", success: true };
+        }
+      } else {
+        diagnostics.push("sambanova:" + snRes.status);
+      }
+    }
+  } catch (e) {
+    diagnostics.push("sambanova:" + String(e?.message || "err").slice(0, 30));
+  }
+
+  // 4) Cloudflare Workers AI active Vision models (zero external API key limit)
   if (env2?.AI) {
-    // 2a) Multimodal OpenAI-style messages models (Gemma 3 12B, Mistral Small 3.1 24B)
-    for (const m of ["@cf/google/gemma-3-12b-it", "@cf/mistralai/mistral-small-3.1-24b-instruct"]) {
+    for (const m of ["@cf/google/gemma-4-26b-a4b-it", "@cf/mistralai/mistral-small-3.1-24b-instruct"]) {
       try {
         const r = await env2.AI.run(m, {
           messages: [{
@@ -5458,79 +5533,41 @@ async function quantumVisionAnalyze(imageData, prompt, env2) {
         }
         diagnostics.push(m.split("/").pop() + ":empty");
       } catch (e) {
-        diagnostics.push(m.split("/").pop() + ":" + String(e?.message || "err").slice(0, 60));
+        diagnostics.push(m.split("/").pop() + ":" + String(e?.message || "err").slice(0, 50));
       }
     }
-    // 2b) Byte-array Vision models (LLaVA 1.5, LLaMA 3.2 11B Vision)
     try {
       const cleanB64 = dataUrl.replace(/^data:[^;]+;base64,/, "").replace(/\s+/g, "");
       const bin = atob(cleanB64);
       const bytes = Array.from({ length: bin.length }, (_, i) => bin.charCodeAt(i));
-      for (const m of ["@cf/llava-hf/llava-1.5-7b-hf", "@cf/meta/llama-3.2-11b-vision-instruct"]) {
-        try {
-          const r = await env2.AI.run(m, { image: bytes, prompt: cleanPrompt, max_tokens: 512 });
-          const txt = r?.description || r?.response || "";
-          if (txt && String(txt).trim().length > 0) {
-            return { analysis: String(txt).trim(), provider: m.split("/").pop(), success: true };
-          }
-          diagnostics.push(m.split("/").pop() + ":empty");
-        } catch (e) {
-          diagnostics.push(m.split("/").pop() + ":" + String(e?.message || "err").slice(0, 60));
+      const m = "@cf/meta/llama-3.2-11b-vision-instruct";
+      try {
+        const r = await env2.AI.run(m, { image: bytes, prompt: cleanPrompt, max_tokens: 512 });
+        const txt = r?.description || r?.response || "";
+        if (txt && String(txt).trim().length > 0) {
+          return { analysis: String(txt).trim(), provider: "llama-3.2-11b-vision-instruct", success: true };
         }
+      } catch (e) {
+        if (String(e?.message || "").includes("5016")) {
+          await env2.AI.run(m, { prompt: "agree" }).catch(() => {});
+          const r2 = await env2.AI.run(m, { image: bytes, prompt: cleanPrompt, max_tokens: 512 });
+          const txt2 = r2?.description || r2?.response || "";
+          if (txt2 && String(txt2).trim().length > 0) {
+            return { analysis: String(txt2).trim(), provider: "llama-3.2-11b-vision-instruct", success: true };
+          }
+        }
+        diagnostics.push("llama-3.2-vision:" + String(e?.message || "err").slice(0, 50));
       }
     } catch (e) {
       diagnostics.push("cf-bytes:" + String(e?.message || "err").slice(0, 40));
     }
-  } else {
-    diagnostics.push("cf-ai:unbound");
   }
 
-  // 3) Groq Multimodal (Llama 4 Maverick)
-  try {
-    const gKey = getNextKey("groq");
-    if (gKey) {
-      const gr = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-        method: "POST",
-        headers: { "Authorization": "Bearer " + gKey, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model: "meta-llama/llama-4-maverick-17b-128e-instruct",
-          messages: [{
-            role: "user",
-            content: [
-              { type: "text", text: cleanPrompt },
-              { type: "image_url", image_url: { url: dataUrl } }
-            ]
-          }],
-          max_tokens: 512
-        })
-      });
-      if (gr.ok) {
-        const gd = await gr.json();
-        const txt = gd?.choices?.[0]?.message?.content;
-        if (txt && String(txt).trim().length > 0) {
-          return { analysis: String(txt).trim(), provider: "Groq Llama 4 Maverick Vision", success: true };
-        }
-      } else {
-        diagnostics.push("groq-vis:" + gr.status);
-      }
-    }
-  } catch (e) {
-    diagnostics.push("groq-vis:" + String(e?.message || "err").slice(0, 40));
-  }
-
-  // 4) Existing fallbacks: SambaNova Gemma → GLM-4V → OpenRouter
-  const gemmaResult = await analyzeImageWithGemma(dataUrl, cleanPrompt);
-  if (gemmaResult)
-    return { analysis: gemmaResult, provider: "Gemma-3 (SambaNova)", success: true };
-  diagnostics.push("sambanova:failed");
+  // 5) GLM-4V fallback if configured
   const glmResult = await analyzeImageWithGLM(dataUrl, cleanPrompt);
   if (glmResult)
     return { analysis: glmResult, provider: "GLM-4V (Zhipu AI)", success: true };
   diagnostics.push("glm:failed");
-  const openDeepResult = await analyzeImageWithOpenDeep(dataUrl, cleanPrompt);
-  if (openDeepResult)
-    return { analysis: openDeepResult, provider: "OpenRouter Vision", success: true };
-  diagnostics.push("openrouter:failed");
 
   return { success: false, error: "All vision engines failed (" + diagnostics.join(", ") + ")", diagnostics };
 }
