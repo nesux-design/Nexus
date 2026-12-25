@@ -7,7 +7,8 @@ import {
   extractUrlsFromMessage,
   parseExaSearchPayload,
   parseExaFetchPayload,
-  fuseAndRerankSearchResults
+  fuseAndRerankSearchResults,
+  htmlToCleanText
 } from "../features/search-engine.js";
 import {
   extractMemorySlot,
@@ -165,4 +166,13 @@ test("rankMemoriesForQuery prioritizes pinned, semantic Vectorize hits, lexical 
 test("checkSensitiveMemory blocks credentials & API keys", () => {
   assert.equal(checkSensitiveMemory("My OpenAI key is sk-1234567890abcdefghijklmnop").blocked, true);
   assert.equal(checkSensitiveMemory("I live in Bangalore").blocked, false);
+});
+
+test("htmlToCleanText strips scripts, styles, nav & extracts title and description", () => {
+  const html = `<html><head><title>Open-Meteo API</title><meta name="description" content="Free weather API"></head><body><nav>Menu</nav><script>alert(1)</script><main><h1>Forecasts</h1><p>30+ weather models with no API key.</p></main><footer>Copyright</footer></body></html>`;
+  const out = htmlToCleanText(html, 1000);
+  assert.equal(out.title, "Open-Meteo API");
+  assert.match(out.content, /Free weather API/);
+  assert.match(out.content, /30\+ weather models/);
+  assert.doesNotMatch(out.content, /alert\(1\)|Menu|Copyright/);
 });

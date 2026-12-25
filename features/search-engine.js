@@ -460,7 +460,137 @@ export async function webFetchJina(url, opts = {}) {
   }
 }
 
-/** Races keyless Exa web_fetch_exa + Jina Reader for ultra-fast, high-uptime Markdown page reading. */
+export function htmlToCleanText(html, maxChars = 6500) {
+  const raw = String(html || "");
+  const titleMatch = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const descMatch = raw.match(/<meta[^>]+(?:name=["']description["']|property=["']og:description["'])[^>]+content=["']([^"']+)["']/i)
+    || raw.match(/<meta[^>]+content=["']([^"']+)["'][^>]+(?:name=["']description["']|property=["']og:description["'])/i);
+  const cleaned = raw
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<(script|style|noscript|svg|canvas|iframe|header|footer|nav|aside)[^>]*>[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<(h[1-6]|p|li|tr|div|section|article|br)\b[^>]*>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  const text = decodeEntities(cleaned);
+  const title = decodeEntities(titleMatch ? titleMatch[1] : "").replace(/\s+/g, " ").trim().slice(0, 180);
+  const description = decodeEntities(descMatch ? descMatch[1] : "").replace(/\s+/g, " ").trim().slice(0, 320);
+  const combined = (description && !text.slice(0, 400).includes(description.slice(0, 40)) ? `${description}\n\n${text}` : text).slice(0, maxChars);
+  return { title, description, content: combined, charCount: combined.length };
+}
+
+/** SSRF-safe direct HTML page reader (works inside Cloudflare Workers even when proxy readers 403). */
+export async function webFetchDirect(url, opts = {}) {
+  const clean = canonicalizeSearchUrl(url);
+  if (!clean) return null;
+  const t = makeTimeoutSignal(opts.timeoutMs || 5500);
+  try {
+    const res = await fetch(clean, {
+      redirect: "follow",
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,text/plain,text/markdown;q=0.9,*/*;q=0.5",
+        "Accept-Language": "en-IN,en;q=0.9"
+      },
+      signal: t.signal
+    });
+    if (!res.ok) return null;
+    // Block redirects to private/local IPs
+    const finalSafe = canonicalizeSearchUrl(res.url || clean);
+    if (!finalSafe) return null;
+    const ct = String(res.headers.get("content-type") || "").toLowerCase();
+    if (!ct.includes("text/") && !ct.includes("html") && !ct.includes("xml") && !ct.includes("json")) return null;
+    const body = (await res.text()).slice(0, 180000);
+    if (!body || body.length < 60) return null;
+    const maxCharacters = Math.min(Math.max(Number(opts.maxCharacters) || 6500, 1000), 12000);
+    if (ct.includes("text/plain") || ct.includes("text/markdown")) {
+      return { url: finalSafe, title: extractDomain(finalSafe), content: body.slice(0, maxCharacters), charCount: body.length, engine: "direct_fetch" };
+    }
+    const parsed = htmlToCleanText(body, maxCharacters);
+    if (!parsed.content || parsed.content.length < 60) return null;
+    // Reject Cloudflare/CAPTCHA interstitial pages
+    if (/just a moment\.\.\.|verify you are human|cf-browser-verification|attention required! \| cloudflare/i.test(parsed.title + " " + parsed.content.slice(0, 300))) {
+      return null;
+    }
+    return {
+      url: finalSafe,
+      title: parsed.title || extractDomain(finalSafe),
+      content: parsed.content,
+      charCount: parsed.charCount,
+      engine: "direct_fetch"
+    };
+  } catch (e) {
+    console.warn("direct fetch err:", (e && e.message) || "err");
+    return null;
+  } finally {
+    t.clear();
+  }
+}
+
+/** Optional authenticated Exa REST search (activates automatically when EXA_API_KEY secret is set). */
+export async function webSearchExaApi(query, apiKey, opts = {}) {
+  const key = String(apiKey || "").trim();
+  const q = String(query || "").trim();
+  if (!key || !q) return null;
+  const t = makeTimeoutSignal(opts.timeoutMs || 6500);
+  try {
+    const res = await fetch("https://api.exa.ai/search", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-api-key": key },
+      body: JSON.stringify({
+        query: q,
+        numResults: Math.min(Math.max(Number(opts.numResults) || 6, 3), 10),
+        type: "auto",
+        contents: { highlights: { numSentences: 4 } }
+      }),
+      signal: t.signal
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const results = Array.isArray(data?.results) ? data.results : [];
+    const sources = results.map((r) => {
+      const url = canonicalizeSearchUrl(r?.url);
+      if (!url) return null;
+      const snippet = (Array.isArray(r?.highlights) ? r.highlights.join(" ") : (r?.text || "")).replace(/\s+/g, " ").trim().slice(0, 420);
+      return { title: String(r?.title || extractDomain(url)).slice(0, 200), url, snippet, pubDate: r?.publishedDate ? String(r.publishedDate).slice(0, 16) : undefined, engine: "exa" };
+    }).filter(Boolean);
+    if (!sources.length) return null;
+    return { source: "Exa API", engine: "exa", content: sources.map((s) => `${s.title} (${s.url}): ${s.snippet}`).join("\n\n").slice(0, 12000), sources };
+  } catch {
+    return null;
+  } finally { t.clear(); }
+}
+
+/** Optional authenticated Tavily REST search (activates automatically when TAVILY_API_KEY secret is set). */
+export async function webSearchTavilyApi(query, apiKey, opts = {}) {
+  const key = String(apiKey || "").trim();
+  const q = String(query || "").trim();
+  if (!key || !q) return null;
+  const t = makeTimeoutSignal(opts.timeoutMs || 6500);
+  try {
+    const res = await fetch("https://api.tavily.com/search", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ api_key: key, query: q, search_depth: opts.deep ? "advanced" : "basic", max_results: Math.min(Number(opts.numResults) || 6, 10) }),
+      signal: t.signal
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const results = Array.isArray(data?.results) ? data.results : [];
+    const sources = results.map((r) => {
+      const url = canonicalizeSearchUrl(r?.url);
+      if (!url) return null;
+      return { title: String(r?.title || extractDomain(url)).slice(0, 200), url, snippet: String(r?.content || "").replace(/\s+/g, " ").trim().slice(0, 420), engine: "tavily" };
+    }).filter(Boolean);
+    if (!sources.length) return null;
+    return { source: "Tavily", engine: "tavily", content: sources.map((s) => `${s.title} (${s.url}): ${s.snippet}`).join("\n\n").slice(0, 12000), sources };
+  } catch {
+    return null;
+  } finally { t.clear(); }
+}
+
+/** Races Exa web_fetch_exa + Jina Reader + SSRF-safe direct HTML fetch for ultra-fast, high-uptime reading. */
 export async function webFetchUrlPro(urls, opts = {}) {
   const list = (Array.isArray(urls) ? urls : [urls])
     .map((u) => canonicalizeSearchUrl(u))
@@ -474,6 +604,7 @@ export async function webFetchUrlPro(urls, opts = {}) {
   };
   try {
     return await Promise.any([
+      wrapNonNull(webFetchDirect(list[0], opts)),
       wrapNonNull(webFetchExa(list, { ...opts, retries: 0 })),
       wrapNonNull(webFetchJina(list[0], opts))
     ]);

@@ -229,6 +229,8 @@ import {
   buildSearchObjective,
   extractUrlsFromMessage,
   webSearchExaPro,
+  webSearchExaApi,
+  webSearchTavilyApi,
   webFetchExa,
   webFetchUrlPro,
   probeSearchEngines,
@@ -3602,35 +3604,49 @@ async function performWebSearchUncached(query, opts = {}) {
     return matched.length >= (tokens.length >= 2 ? 2 : 1) || (tokens.length >= 2 && matched.length >= 1 && (hit.sources || []).some((s) => String(s.title || "").toLowerCase().includes(matched[0])));
   };
 
-  // Parallel multi-source fusion (free keyless Exa MCP + RSS + HN + StackOverflow + Wikipedia)
+  // Parallel multi-source fusion (optional Exa/Tavily API keys + Gemini Grounding + Bing News + Wikipedia + keyless Exa/HN)
   const tasks = [];
-  const exaTimeout = searchMode === "deep" ? 8000 : (searchMode === "fast" ? 4500 : 6500);
+  const exaTimeout = searchMode === "deep" ? 4500 : 2800;
   const exaCount = searchMode === "deep" ? 8 : 6;
+  const hasExaKey = !!(env && env.EXA_API_KEY);
+  const hasTavilyKey = !!(env && env.TAVILY_API_KEY);
+  const exaTask = (qq, count = exaCount) => hasExaKey
+    ? webSearchExaApi(qq, env.EXA_API_KEY, { numResults: count, timeoutMs: 6500 })
+    : webSearchExaPro(qq, { objective, numResults: count, timeoutMs: exaTimeout, retries: 0 });
+  const groundingTask = () => webSearchGeminiFlash(searchQuery).then((r) => (r ? { ...r, source: "Google Search", engine: "gemini_grounding" } : null)).catch(() => null);
+
+  if (hasTavilyKey) {
+    tasks.push(webSearchTavilyApi(searchQuery, env.TAVILY_API_KEY, { deep: searchMode === "deep", numResults: exaCount, timeoutMs: 6000 }));
+  }
 
   if (cls.isNews) {
     tasks.push(webSearchBingNews(newsQuery, UA).then((r) => (r ? { ...r, engine: "bing_news" } : null)));
-    tasks.push(webSearchGoogleNewsRss(newsQuery, { region, lang: "en", timeoutMs: 4800 }));
+    tasks.push(webSearchGoogleNewsRss(newsQuery, { region, lang: "en", timeoutMs: 2500 }));
     if (cls.hasDevanagari || cls.isHinglish) {
-      tasks.push(webSearchGoogleNewsRss(cls.cleanQuery, { region: "in", lang: "hi", timeoutMs: 4800 }));
+      tasks.push(webSearchGoogleNewsRss(cls.cleanQuery, { region: "in", lang: "hi", timeoutMs: 2500 }));
     }
     if (searchMode !== "fast") {
-      tasks.push(webSearchExaPro(newsQuery, { objective, numResults: exaCount, timeoutMs: exaTimeout, retries: 1 }));
+      tasks.push(exaTask(newsQuery));
+      tasks.push(groundingTask());
     }
   } else if (cls.isSchoolTextbook) {
-    tasks.push(webSearchExaPro(searchQuery, { objective, numResults: exaCount, timeoutMs: exaTimeout, retries: 1 }));
+    tasks.push(groundingTask());
+    tasks.push(exaTask(searchQuery));
     if (searchMode === "deep" && !/ncert|cbse/i.test(searchQuery)) {
-      tasks.push(webSearchExaPro(searchQuery + " NCERT CBSE chapter summary", { objective, numResults: 5, timeoutMs: exaTimeout, retries: 0 }));
+      tasks.push(exaTask(searchQuery + " NCERT CBSE chapter summary", 5));
     }
   } else if (cls.isTech || cls.isComparison) {
-    tasks.push(webSearchExaPro(searchQuery, { objective, numResults: exaCount, timeoutMs: exaTimeout, retries: 1 }));
+    tasks.push(groundingTask());
+    tasks.push(exaTask(searchQuery));
     if (searchMode !== "fast") {
-      tasks.push(webSearchHnAlgolia(cls.cleanQuery, { limit: 6, timeoutMs: 4500, recent: /latest|2026|2025|new/i.test(cls.cleanQuery) }));
+      tasks.push(webSearchHnAlgolia(cls.cleanQuery, { limit: 6, timeoutMs: 2400, recent: /latest|2026|2025|new/i.test(cls.cleanQuery) }));
       if (cls.isTech && !cls.isComparison) {
-        tasks.push(webSearchStackOverflow(cls.cleanQuery, { limit: 5, timeoutMs: 4500 }));
+        tasks.push(webSearchStackOverflow(cls.cleanQuery, { limit: 5, timeoutMs: 2200 }));
       }
     }
   } else {
-    tasks.push(webSearchExaPro(searchQuery, { objective, numResults: exaCount, timeoutMs: exaTimeout, retries: 1 }));
+    tasks.push(groundingTask());
+    tasks.push(exaTask(searchQuery));
     if (searchMode !== "fast") {
       tasks.push(webSearchWikipediaLang(cls.wikiQuery, "en").then((r) => (isRelevantSearchHit(q, r) ? { ...r, engine: "wiki_en" } : null)));
       if (cls.isIndianOrHindi) {
@@ -3642,7 +3658,7 @@ async function performWebSearchUncached(query, opts = {}) {
   const settled = await Promise.allSettled(tasks);
   const engineResults = settled.filter((s) => s.status === "fulfilled" && s.value).map((s) => s.value);
 
-  // In Deep mode, enrich with full Markdown page read of the top #1 canonical URL via keyless web_fetch_exa
+  // In Deep mode, enrich with full page read of the top #1 canonical URL (Direct HTML + Exa + Jina race)
   let fused = fuseAndRerankSearchResults(cls.cleanQuery, engineResults, {
     cls,
     maxSources: searchMode === "deep" ? 10 : 8
@@ -3650,9 +3666,9 @@ async function performWebSearchUncached(query, opts = {}) {
 
   if (searchMode === "deep" && fused && fused.sources && fused.sources[0] && fused.sources[0].url && !/wikipedia\.org$/i.test(fused.sources[0].domain || "")) {
     try {
-      const topFetch = await webFetchUrlPro([fused.sources[0].url], { maxCharacters: 4500, timeoutMs: 5500 });
+      const topFetch = await webFetchUrlPro([fused.sources[0].url], { maxCharacters: 4500, timeoutMs: 5000 });
       if (topFetch && topFetch.content && topFetch.content.length > 120) {
-        const readerLabel = topFetch.engine === "jina_reader" ? "Jina Reader" : "Exa Page Reader";
+        const readerLabel = topFetch.engine === "direct_fetch" ? "Direct Page Reader" : (topFetch.engine === "jina_reader" ? "Jina Reader" : "Exa Page Reader");
         engineResults.push({
           source: readerLabel,
           engine: "exa_fetch",
@@ -3672,12 +3688,14 @@ async function performWebSearchUncached(query, opts = {}) {
   // Fallback high-precision engines if parallel free engines returned empty or <2 sources
   const fallbackPool = [];
   if (fused) fallbackPool.push(...engineResults);
-  try {
-    const geminiResult = await webSearchGeminiFlash(searchQuery);
-    if (geminiResult && geminiResult.content && geminiResult.content.length > 50) {
-      fallbackPool.push({ ...geminiResult, engine: "gemini_grounding" });
-    }
-  } catch (e) { console.error("Gemini Flash failed:", e && e.message); }
+  if (!fallbackPool.some((r) => r && r.engine === "gemini_grounding")) {
+    try {
+      const geminiResult = await webSearchGeminiFlash(searchQuery);
+      if (geminiResult && geminiResult.content && geminiResult.content.length > 50) {
+        fallbackPool.push({ ...geminiResult, source: "Google Search", engine: "gemini_grounding" });
+      }
+    } catch (e) { console.error("Gemini Flash failed:", e && e.message); }
+  }
 
   if (!fallbackPool.some((r) => r && r.sources && r.sources.length)) {
     try {
@@ -6878,9 +6896,12 @@ async function quantumStreaming(gen, stream, mode, metadata, onComplete) {
       try { completionMetadata = await onComplete(fullResponse) || {}; } catch (_) {}
     }
     if (typeof fullResponse === "string") {
-      fullResponse = fullResponse.replace(/\u3010[^\u3011]*\u3011/g, "").replace(/[ \t]+\n/g, "\n").replace(/ {2,}(?=[.,;:!?])/g, "").trim();
+      fullResponse = fullResponse.replace(/\u3010[^\u3011]*\u3011?/g, "").replace(/[ \t]+\n/g, "\n").replace(/ {2,}(?=[.,;:!?])/g, "").trim();
     }
     const sourceList = normalizeWebSources([...(Array.isArray(metadata && metadata.sources) ? metadata.sources : []), ...streamedSources]);
+    const finalEngines = Array.isArray(metadata && metadata.enginesUsed) && metadata.enginesUsed.length
+      ? metadata.enginesUsed
+      : (streamedSources.length ? ["Google Search"] : []);
     let streamArtifact = null;
     try { streamArtifact = extractArtifact(fullResponse); } catch (_) {}
     const thinkingSteps = (metadata && metadata.thinking_steps) || (completionMetadata && completionMetadata.thinking_steps) || [];
@@ -6891,6 +6912,7 @@ async function quantumStreaming(gen, stream, mode, metadata, onComplete) {
       schemaVersion: 2,
       ...(metadata || {}),
       ...completionMetadata,
+      enginesUsed: finalEngines,
       model: maskPublicModel(providerSeen || (metadata && metadata.model) || "gemini", !!(metadata && metadata.isAdmin)),
       artifact: streamArtifact || (completionMetadata && completionMetadata.artifact) || null,
       thinking_steps: thinkingSteps,
@@ -7924,7 +7946,7 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
           ultra.thinking("Reading webpage: " + _domLabel);
           const _fetched = await webFetchUrlPro(_urlInfo.urls, { maxCharacters: 6500, timeoutMs: 7000 });
           if (_fetched && _fetched.content && _fetched.content.length > 60) {
-            streamEnginesUsed = [_fetched.engine === "jina_reader" ? "Jina Reader" : "Exa Page Reader"];
+            streamEnginesUsed = [_fetched.engine === "direct_fetch" ? "Direct Page Reader" : (_fetched.engine === "jina_reader" ? "Jina Reader" : "Exa Page Reader")];
             streamSources = normalizeWebSources([{ title: _fetched.title || _domLabel, url: _fetched.url || _urlInfo.urls[0], snippet: _fetched.content.slice(0, 260) }]);
             enrichedContext = "\n\n**LIVE WEBPAGE CONTENT (" + _domLabel + "):**\n" + _fetched.content + "\n\n" + enrichedContext + "\n\n**CITE SOURCE:** Answer directly from the fetched webpage content above and cite [1] (" + (_fetched.url || _urlInfo.urls[0]) + ").";
             streamThinkingSteps.push({ title: "Page read", detail: _domLabel + " (" + Math.round(_fetched.content.length / 100) / 10 + "k chars)", status: "done" });
