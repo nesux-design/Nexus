@@ -3112,9 +3112,76 @@ __name(callGroqCompound, "callGroqCompound");
 __name2(callGroqCompound, "callGroqCompound");
 __name22(callGroqCompound, "callGroqCompound");
 async function webSearchExa(query) {
+  const endpoint = "https://mcp.exa.ai/mcp";
+  const headers = {
+    "Content-Type": "application/json",
+    "Accept": "application/json, text/event-stream",
+    "User-Agent": "NexusAI/8.2 (+https://nexus-a1.apikeyakhilka.workers.dev)"
+  };
+  const parseMcp = (raw, expectedId = null) => {
+    const dataLines = raw.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim());
+    const candidates = dataLines.length ? dataLines : [raw.trim()];
+    const parsedList = [];
+    for (const candidate of candidates) {
+      try {
+        const parsed = JSON.parse(candidate);
+        if (parsed && (parsed.result !== undefined || parsed.error !== undefined)) parsedList.push(parsed);
+      } catch (_) {}
+    }
+    if (expectedId != null) {
+      const exact = parsedList.find((p) => String(p.id) === String(expectedId));
+      if (exact) return exact;
+    }
+    return parsedList[parsedList.length - 1] || null;
+  };
+  const parseExaPayload = (payload) => {
+    if (!payload || payload.error || !payload.result || payload.result.isError) return null;
+    const blocks = payload.result.content || [];
+    const resultText = blocks.filter((block) => block.type === "text" && block.text).map((block) => block.text).join("\n");
+    if (!resultText || resultText.length < 40) return null;
+    const sources = [];
+    const seen = new Set();
+    const sections = resultText.split(/\n---+\n|\n(?=Title:\s*)/);
+    for (const sec of sections) {
+      const tm = sec.match(/Title:\s*([^\n]+)/i);
+      const um = sec.match(/URL:\s*(https?:\/\/[^\s)\]>]+)/i);
+      if (!um) continue;
+      const url = cleanSearchUrl(um[1]);
+      if (!url || seen.has(url)) continue;
+      seen.add(url);
+      const title = String(tm ? tm[1] : url).trim().slice(0, 200);
+      const hm = sec.match(/(?:Highlights|Text|Summary):\s*([\s\S]*)/i);
+      const snippet = String(hm ? hm[1] : sec).replace(/\s+/g, " ").trim().slice(0, 320);
+      sources.push({ title: title || url, url, snippet });
+    }
+    if (!sources.length) {
+      for (const match of resultText.matchAll(/https?:\/\/[^\s)\]>]+/g)) {
+        const url = cleanSearchUrl(match[0]);
+        if (url && !seen.has(url)) { seen.add(url); sources.push({ title: url, url, snippet: "" }); }
+      }
+    }
+    return { source: "Exa Web Search", content: resultText.slice(0, 12000), sources: sources.slice(0, 10) };
+  };
+  const toolBody = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/call",
+    params: { name: "web_search_exa", arguments: { query: String(query || "").trim(), numResults: 6 } }
+  });
+  // Fast path: 1 stateless POST (works on mcp.exa.ai without cross-PoP session stickiness!)
   try {
-    const endpoint = "https://mcp.exa.ai/mcp";
-    const headers = { "Content-Type": "application/json", "Accept": "application/json, text/event-stream" };
+    const directRes = await fetch(endpoint, { method: "POST", headers, body: toolBody, signal: AbortSignal.timeout(9000) });
+    if (directRes.ok) {
+      const out = parseExaPayload(parseMcp(await directRes.text(), 2));
+      if (out) return out;
+    } else {
+      console.error("Exa direct HTTP:", directRes.status);
+    }
+  } catch (e) {
+    console.error("Exa direct err:", e && e.message);
+  }
+  // Fallback path: initialize -> tools/call (2-step)
+  try {
     const initResponse = await fetch(endpoint, {
       method: "POST",
       headers,
@@ -3122,67 +3189,19 @@ async function webSearchExa(query) {
         jsonrpc: "2.0", id: 1, method: "initialize",
         params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "nexus-a1", version: "2.0.0" } }
       }),
-      signal: AbortSignal.timeout(6500)
+      signal: AbortSignal.timeout(5500)
     });
-    if (!initResponse.ok) return null;
+    if (!initResponse.ok) {
+      console.error("Exa init HTTP:", initResponse.status);
+      return null;
+    }
     const sessionId = initResponse.headers.get("mcp-session-id");
-    const initText = await initResponse.text();
-    const parseMcp = (raw, expectedId = null) => {
-      const dataLines = raw.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim());
-      const candidates = dataLines.length ? dataLines : [raw.trim()];
-      const parsedList = [];
-      for (const candidate of candidates) {
-        try {
-          const parsed = JSON.parse(candidate);
-          if (parsed && (parsed.result !== undefined || parsed.error !== undefined)) parsedList.push(parsed);
-        } catch (_) {}
-      }
-      if (expectedId != null) {
-        const exact = parsedList.find((p) => String(p.id) === String(expectedId));
-        if (exact) return exact;
-      }
-      return parsedList[parsedList.length - 1] || null;
-    };
-    const initialized = parseMcp(initText, 1);
-    if (initialized?.error) return null;
+    await initResponse.text().catch(() => "");
     const callHeaders = { ...headers, "MCP-Protocol-Version": "2025-03-26" };
     if (sessionId) callHeaders["mcp-session-id"] = sessionId;
-    const notificationResponse = await fetch(endpoint, {
-      method: "POST", headers: callHeaders,
-      body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
-      signal: AbortSignal.timeout(5000)
-    });
-    if (!notificationResponse.ok && notificationResponse.status !== 202) return null;
-    const callResponse = await fetch(endpoint, {
-      method: "POST", headers: callHeaders,
-      body: JSON.stringify({
-        jsonrpc: "2.0", id: 2, method: "tools/call",
-        params: { name: "web_search_exa", arguments: { query: String(query || "").trim(), numResults: 8 } }
-      }),
-      signal: AbortSignal.timeout(9500)
-    });
+    const callResponse = await fetch(endpoint, { method: "POST", headers: callHeaders, body: toolBody, signal: AbortSignal.timeout(9000) });
     if (!callResponse.ok) return null;
-    const payload = parseMcp(await callResponse.text(), 2);
-    if (!payload || payload.error || !payload.result || payload.result.isError) return null;
-    const blocks = payload.result.content || [];
-    const resultText = blocks.filter((block) => block.type === "text" && block.text).map((block) => block.text).join("\n");
-    if (!resultText || resultText.length < 40) return null;
-    const sources = [];
-    const seen = new Set();
-    const pairRe = /Title:\s*([^\n]+)\s*\n(?:[^\n]*\n){0,2}URL:\s*(https?:\/\/[^\s)\]>]+)/gi;
-    let pm;
-    while ((pm = pairRe.exec(resultText)) !== null) {
-      const title = String(pm[1] || "").trim().slice(0, 200);
-      const url = cleanSearchUrl(pm[2]);
-      if (url && !seen.has(url)) { seen.add(url); sources.push({ title: title || url, url }); }
-    }
-    if (!sources.length) {
-      for (const match of resultText.matchAll(/https?:\/\/[^\s)\]>]+/g)) {
-        const url = cleanSearchUrl(match[0]);
-        if (url && !seen.has(url)) { seen.add(url); sources.push({ title: url, url }); }
-      }
-    }
-    return { source: "Exa Web Search", content: resultText.slice(0, 12000), sources: sources.slice(0, 10) };
+    return parseExaPayload(parseMcp(await callResponse.text(), 2));
   } catch (e) {
     console.error("Exa MCP Search Error:", e && e.message);
     return null;
@@ -3335,7 +3354,7 @@ async function webSearchRSS(query) {
       return {
         source: "Google News",
         content,
-        sources: items.map((it) => ({ title: it.title, url: it.url }))
+        sources: items.map((it) => ({ title: it.title, url: it.url, snippet: it.desc || it.title }))
       };
     }
   } catch (e) {
@@ -3494,7 +3513,7 @@ async function webSearchBingNews(searchQuery, UA) {
     return {
       source: "Bing News",
       content,
-      sources: items.map((it) => ({ title: it.title, url: it.url }))
+      sources: items.map((it) => ({ title: it.title, url: it.url, snippet: it.desc || it.title }))
     };
   } catch (e) {
     console.error("Bing RSS failed:", e && e.message);
@@ -3579,11 +3598,20 @@ async function performWebSearchUncached(query) {
     if (groqResult && groqResult.content && groqResult.content.length > 50) return groqResult;
   } catch (e) { console.error("Groq Compound failed:", e && e.message); }
 
-  // Non-news evergreen fallbacks (Wikipedia EN/HI + DuckDuckGo — NEVER News RSS!)
+  const isRelevantSearchHit = (rawQ, hit) => {
+    if (!hit || !hit.content || hit.content.length < 40) return false;
+    const stop = new Set(["class", "grade", "board", "cbse", "ncert", "icse", "book", "textbook", "chapter", "paath", "path", "summary", "notes", "latest", "new", "kya", "hai", "hain", "ka", "ki", "ke", "ko", "se", "mein", "par", "pe", "aur", "do", "de", "karo", "karke", "batao", "web", "search", "google", "online", "khojo", "the", "and", "for", "with", "from", "about", "what", "how", "who", "this", "that", "pdf", "hindi", "english"]);
+    const tokens = String(rawQ || "").toLowerCase().replace(/[^a-z0-9\u0900-\u097F]+/g, " ").split(/\s+/).filter((w) => w.length >= 3 && !stop.has(w));
+    if (!tokens.length) return true;
+    const hay = ((hit.sources || []).map((s) => s.title).join(" ") + " " + String(hit.content).slice(0, 700)).toLowerCase();
+    const matched = tokens.filter((t) => hay.includes(t));
+    return matched.length >= (tokens.length >= 2 ? 2 : 1) || (tokens.length >= 2 && matched.length >= 1 && (hit.sources || []).some((s) => String(s.title || "").toLowerCase().includes(matched[0])));
+  };
+  // Non-news evergreen fallbacks (Wikipedia EN/HI + DuckDuckGo — NEVER News RSS, NEVER irrelevant hits!)
   if (!isNewsQuery) {
     try {
       const wikiResult = await webSearchWikipedia(wikiQuery);
-      if (wikiResult && wikiResult.content && wikiResult.content.length > 40) {
+      if (isRelevantSearchHit(q, wikiResult)) {
         console.log("✅ Web Search: Wikipedia");
         return wikiResult;
       }
@@ -3591,7 +3619,7 @@ async function performWebSearchUncached(query) {
 
     if (/[\u0900-\u097F]/.test(q) || /\b(hindi|ncert|cbse|up board|ganga|bharat|india|itihas|kavit[aā])\b/i.test(q)) {
       const hiWiki = await webSearchWikipediaLang(wikiQuery, "hi");
-      if (hiWiki) return hiWiki;
+      if (isRelevantSearchHit(q, hiWiki)) return hiWiki;
     }
 
     try {
@@ -6128,7 +6156,9 @@ function normalizeWebSources(sources) {
     seen.add(url);
     const rawTitle = decodeXmlEntities(String(source.title || url));
     const title = rawTitle.replace(/\s+/g, " ").trim().slice(0, 240) || url;
-    normalized.push({ title, url });
+    const item = { title, url };
+    if (typeof source.snippet === "string" && source.snippet.trim()) item.snippet = decodeXmlEntities(source.snippet).replace(/\s+/g, " ").trim().slice(0, 320);
+    normalized.push(item);
   }
   return normalized;
 }
@@ -7772,7 +7802,12 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
       if (options.deepResearch) {
         streamSystem += "\n\n**DEEP RESEARCH OUTPUT FORMAT (required):** Start with a 3–5 sentence executive summary, then clear `##` sections with `-` bullets and tables, inline `[1]`/`[2]` citations, and end with `## Sources` listing clickable `[Title](url)` links.";
       }
-      const cleanedContext = String(enrichedContext || "").replace(/\n*## Current Query\n[\s\S]*$/, "").trim();
+      const _qMarker = "## Current Query\n" + String(message || "");
+      const cleanedContext = String(enrichedContext || "")
+        .replace("\n\n" + _qMarker, "")
+        .replace("\n" + _qMarker, "")
+        .replace(_qMarker, "")
+        .trim();
       const queryLabel = (isVagueSearchFollowUp && effectiveSearchQuery !== message)
         ? (message + " (Referring to previous request: " + effectiveSearchQuery + ")")
         : message;
