@@ -3487,7 +3487,7 @@ async function fetchLiveWeather(query) {
       "Humidity: " + (cur.relative_humidity_2m ?? "n/a") + "%",
       "Wind: " + (cur.wind_speed_10m ?? "n/a") + " km/h",
       "Observed: " + (cur.time || "now"),
-      "Source: Open-Meteo (open-meteo.com) — use these numbers; do not invent."
+      "Source: Open-Meteo (open-meteo.com) — use these numbers; do not invent. Write temperatures in plain text like 20.7°C (NEVER use LaTeX like ^\\circ or \\text{C})."
     ].join("\n");
     return {
       content,
@@ -3564,17 +3564,8 @@ async function performWebSearchUncached(query) {
   const wikiQuery = cleanEduQuery.replace(/\b(today|breaking|right now|summary|do|ka|ki|ke|ko|se|mein)\b/ig, " ").replace(/\s+/g, " ").trim() || cleanEduQuery;
   const UA = { "User-Agent": "NexusAI/8.2 (+https://nexus-a1.apikeyakhilka.workers.dev; research-bot)", "Accept": "application/json, text/xml, */*" };
 
-  // Primary free, high-signal full-text web search (returns exact pages & highlights, e.g. NCERT chapters)
-  try {
-    const exaResult = await webSearchExa(searchQuery);
-    if (exaResult && exaResult.content && exaResult.content.length > 60 && (!isNewsQuery || (exaResult.sources && exaResult.sources.length >= 2))) {
-      console.log("✅ Web Search: Exa");
-      return exaResult;
-    }
-  } catch (e) { console.error("Exa MCP failed:", e && e.message); }
-
   if (isNewsQuery) {
-    // For live news, clean RSS feeds with unwrapped publisher URLs are fast and fresh
+    // Live news fast-lane: clean unwrapped RSS (<0.5s) avoids waiting 20s on Exa timeouts
     const bingRes = await webSearchBingNews(searchQuery, UA);
     if (bingRes && bingRes.sources && bingRes.sources.length > 0) {
       console.log("✅ Web Search: Bing News");
@@ -3587,6 +3578,17 @@ async function performWebSearchUncached(query) {
         return rssResult;
       }
     } catch (e) { console.error("RSS failed:", e && e.message); }
+  }
+
+  // Primary free, high-signal full-text web search for non-news / edu queries
+  if (!isNewsQuery) {
+    try {
+      const exaResult = await webSearchExa(searchQuery);
+      if (exaResult && exaResult.content && exaResult.content.length > 60) {
+        console.log("✅ Web Search: Exa");
+        return exaResult;
+      }
+    } catch (e) { console.error("Exa MCP failed:", e && e.message); }
   }
 
   try {
@@ -7367,7 +7369,7 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
       const _preMsgTrim = String(message || "").trim();
       const _preMsgLower = _preMsgTrim.toLowerCase();
       // Sub-second instant clock fast-path (no LLM wait!)
-      if (/^(?:what(?:'s| is) the )?(?:current )?(?:time|date|day)(?: right now| now| today| in (?:india|ist|utc|london|gmt|dubai|singapore|tokyo|sydney|new york|est|pst|california))?[?!.\s]*$/i.test(_preMsgTrim) || /^(?:abhi )?(?:kitn[ae]|kya) (?:baj(?:a|e)|time|samay|tarikh|date)(?: hai| hua hai| ho raha hai)?[?!.\s]*$/i.test(_preMsgTrim)) {
+      if (/^(?:what(?:'s| is)?(?: the)?(?: current)? time(?: is it)?(?: right now| now| today)?|current (?:time|date)|what(?:'s| is) today(?:'s)? date)(?: in (?:india|ist|utc|london|gmt|dubai|singapore|tokyo|sydney|new york|nyc|est|pst|california|delhi|mumbai))?[?!.\s]*$/i.test(_preMsgTrim) || /^(?:abhi )?(?:kitn[ae]|kya) (?:baj(?:a|e)|time|samay|tarikh|date)(?: hai| hua hai| ho raha hai)?[?!.\s]*$/i.test(_preMsgTrim)) {
         const nowInfo = getCurrentDate();
         let clockLine = "Abhi India mein (IST) **" + nowInfo.istString + "** ho raha hai (" + nowInfo.full + ").";
         if (/\b(new york|est|eastern)\b/i.test(_preMsgLower)) clockLine = "Current time in **New York (EST):** " + nowInfo.zones.EST + " · **India (IST):** " + nowInfo.istString + " (" + nowInfo.full + ").";
@@ -7390,7 +7392,7 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
       ultra.send({ type: "auto_route", tier: _sseRouteInfo.tier, priority: _sseRouteInfo.priority, taskType: _sseRouteInfo.taskType });
       const _streamCanAutoRoutePre = options.autoRoute !== false && !options.hasClarifyAnswers;
       const _preIsDiscovery = isCapabilityDiscoveryQuestion(message);
-      const _preIsPureGreeting = /^(?:hi+|hello+|hey+|hlo+|yo+|sup+|namaste|hola|good\s+(?:morning|afternoon|evening|night)|kaise\s+ho(?:\s+bhai|\s+yaar)?|kya\s+haal\s+hai|thanks?|thank\s+you|thx|ok(?:ay)?|bye|cool|nice)[.!?\s]*$/i.test(_preMsgTrim);
+      const _preIsPureGreeting = /^(?:(?:hi+|hello+|hey+|hlo+|yo+|sup+|namaste|hola)(?:\s+(?:bhai|yaar|bro|buddy|nexus|there|friend))?[!,\s]*)*(?:good\s+(?:morning|afternoon|evening|night)|kaise\s+(?:ho|hain)(?:\s+(?:bhai|yaar|bro))?|kya\s+haal(?:\s+hai)?|how\s+are\s+you|what'?s\s+up|thanks?|thank\s+you|thx|ok(?:ay)?|bye|cool|nice|hi+|hello+|hey+|namaste)[.!?\s]*$/i.test(_preMsgTrim);
       const _preExplicitConnector = /\b(mcp|connector|cloudflare|workers?|wrangler|github|vercel|netlify|supabase|linear|notion|stripe|sentry|atlassian|jira|confluence|asana|canva|slack|discord|airtable|dropbox|figma|hubspot|linkedin|spotify|twitch|zoom|firebase|google\s+cloud|gcp|bigquery)\b/i.test(_preMsgLower);
       const _preIsWeatherReq = !_preExplicitConnector && _preMsgTrim.length <= 120 && /\b(weather|temperature|temp|baarish|mausam|forecast|humidity)\b/i.test(_preMsgLower);
       const _preIsPureCode = /\`\`\`/.test(_preMsgTrim) || /^(?:write|implement|build|create|fix|debug|refactor|optimize)\s+(?:a|an|the|this)?\s*(?:complete|production[- ]ready|simple|clean|full)?\s*(?:typescript|javascript|python|go|rust|java|kotlin|sql|c\+\+|bash|react|node)\b/i.test(_preMsgTrim);
@@ -7411,7 +7413,8 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
 
       // PHASE_B_DAY34 — stream path plugin force-route parity with non-stream FORCE_PLUGIN
       try {
-        if (userId && userId !== "anonymous" && typeof getPluginToolsForUser === "function" && typeof matchPluginFromMessage === "function" && typeof executePluginNew === "function") {
+        const _hasAppPluginHint = !_preSkipRouters && !_preIsPureCode && !_preIsWebSearchReq && /\b(gmail|email|inbox|mail|calendar|meeting|drive|sheets|docs|spotify|music|song|track|playlist|playing|slack|discord|channel|guild|server|twitter|tweet|linkedin|post|notion|github|repo|issue|pr|figma|canva|dropbox|asana|linear|hubspot|zoom|twitch|airtable|telegram|whatsapp|send|post to|connected|plugin|app|integration|account|profile|whoami)\b/i.test(_preMsgLower);
+        if (_hasAppPluginHint && userId && userId !== "anonymous" && typeof getPluginToolsForUser === "function" && typeof matchPluginFromMessage === "function" && typeof executePluginNew === "function") {
           const tools = await getPluginToolsForUser(env2, userId, listIntegrations);
           const forced = matchPluginFromMessage(message, tools || []);
           if (forced && forced.scopes_ok !== false) {
@@ -7472,7 +7475,8 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
       }
       // PHASE_B_DAY35 - stream path MCP force-route parity with non-stream
       try {
-        if (userId && userId !== "anonymous" && typeof loadMcpToolsForUser === "function" && typeof matchMcpFromMessage === "function" && typeof callMcpTool === "function") {
+        const _needsMcpLookup = !_preSkipRouters && !_preIsPureCode && !_preIsWebSearchReq && (_preExplicitConnector || /\b(whoami|my account|mera account|connected|am i connected|authorize|connector|mcp|my repos|my workers|my zones|my issues|my tasks|my projects|my pages|my designs|my invoices|developer docs|api reference)\b/i.test(_preMsgLower));
+        if (_needsMcpLookup && userId && userId !== "anonymous" && typeof loadMcpToolsForUser === "function" && typeof matchMcpFromMessage === "function" && typeof callMcpTool === "function") {
           const mcpPack = await loadMcpToolsForUser(env2, userId, { limit: 12 });
           let mcpTools = (mcpPack && mcpPack.tools) || [];
           // Guard stream MCP auto-probe against deep_research & comparison/conceptual questions
@@ -9385,7 +9389,9 @@ async function metaThinking2026(env2, userMessage, sessionContext, hasLastImage,
   }
   let connected_tools = [];
   try {
-    if (userId && typeof getPluginToolsForUser === "function") {
+    const _mtLower = String(userMessage || "").toLowerCase();
+    const _mtHasApp = /\b(gmail|email|inbox|mail|calendar|meeting|drive|sheets|docs|spotify|music|song|track|playlist|playing|slack|discord|channel|guild|server|twitter|tweet|linkedin|post|notion|github|repo|issue|pr|figma|canva|dropbox|asana|linear|hubspot|zoom|twitch|airtable|telegram|whatsapp|cloudflare|workers?|vercel|netlify|supabase|stripe|sentry|atlassian|jira|mcp|connector|plugin|integration|whoami|my account|mera account|connected|authorize)\b/i.test(_mtLower);
+    if (_mtHasApp && userId && typeof getPluginToolsForUser === "function") {
       connected_tools = await getPluginToolsForUser(env2, userId, listIntegrations);
     }
   } catch (e) {
@@ -9393,7 +9399,7 @@ async function metaThinking2026(env2, userMessage, sessionContext, hasLastImage,
   }
   let mcpPack = { tools: [], decls: [], notes: [], oauthNeeded: [] };
   try {
-    if (userId && typeof loadMcpToolsForUser === "function") {
+    if (_mtHasApp && userId && typeof loadMcpToolsForUser === "function") {
       mcpPack = await loadMcpToolsForUser(env2, userId, { limit: 10 });
     }
   } catch (e) {
@@ -10891,14 +10897,19 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   if (!message && !image)
     return apiError("EMPTY_MESSAGE", "Message or image is required", 400);
   if (streamMode === "typing" || streamMode === "burst" || streamMode === "word" || streamMode === "quantum" || streamMode === "sse" || streamMode === "v2") {
-    // STREAM_CONTEXT_V1 — same memory/thread enrichment as non-stream chat (skipped when temporary/incognito)
-    let context = isTemporaryChat ? "" : await buildContext(env2, ip, auth.userId, sessionId, message);
+    const _fastTrim = String(message || "").trim();
+    const _isFastClock = /^(?:what(?:'s| is)?(?: the)?(?: current)? time(?: is it)?(?: right now| now| today)?|current (?:time|date)|what(?:'s| is) today(?:'s)? date)(?: in (?:india|ist|utc|london|gmt|dubai|singapore|tokyo|sydney|new york|nyc|est|pst|california|delhi|mumbai))?[?!.\s]*$/i.test(_fastTrim) || /^(?:abhi )?(?:kitn[ae]|kya) (?:baj(?:a|e)|time|samay|tarikh|date)(?: hai| hua hai| ho raha hai)?[?!.\s]*$/i.test(_fastTrim);
+    const _isFastGreet = /^(?:(?:hi+|hello+|hey+|hlo+|yo+|sup+|namaste|hola)(?:\s+(?:bhai|yaar|bro|buddy|nexus|there|friend))?[!,\s]*)*(?:good\s+(?:morning|afternoon|evening|night)|kaise\s+(?:ho|hain)(?:\s+(?:bhai|yaar|bro))?|kya\s+haal(?:\s+hai)?|how\s+are\s+you|what'?s\s+up|thanks?|thank\s+you|thx|ok(?:ay)?|bye|cool|nice|hi+|hello+|hey+|namaste)[.!?\s]*$/i.test(_fastTrim);
+    const _isFastWeather = _fastTrim.length <= 120 && /\b(weather|temperature|temp|baarish|mausam|forecast|humidity)\b/i.test(_fastTrim);
+    const _skipHeavyContext = isTemporaryChat || _isFastClock || _isFastGreet || _isFastWeather;
+    // STREAM_CONTEXT_V1 — same memory/thread enrichment as non-stream chat (skipped for temporary & instant fast lanes)
+    let context = _skipHeavyContext ? "" : await buildContext(env2, ip, auth.userId, sessionId, message);
     if (_projectContext) context = _projectContext + (context ? "\n\n" + context : "");
     let _sConvMeta = (!isTemporaryChat && auth.userId && auth.userId !== "anonymous")
       ? { id: body.conversationId || crypto.randomUUID(), msgs: [], title: body.title || String(message || "").substring(0, 80) || "New Chat" }
       : null;
     try {
-      if (!isTemporaryChat && auth.userId && auth.userId !== "anonymous") {
+      if (!_skipHeavyContext && auth.userId && auth.userId !== "anonymous") {
         const streamMem = new MemorySystem(env2, auth.userId, auth.supabase);
         if (body.conversationId) {
           const existingConv = await streamMem.getChatFromSupabase(body.conversationId);
