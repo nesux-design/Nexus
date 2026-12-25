@@ -219,6 +219,8 @@ export async function streamChatSSE(
     noCache?: boolean;
     projectId?: string | null;
     image?: string | null;
+    searchMode?: "fusion" | "fast" | "deep";
+    searchRegion?: "in" | "global";
   },
   cb: StreamCallbacks,
   signal?: AbortSignal
@@ -229,9 +231,9 @@ export async function streamChatSSE(
       opts.mode === "council"
         ? { action: "council", question: opts.message, message: opts.message }
         : opts.mode === "deeper_search"
-          ? { action: "deeper_search", query: opts.message, message: opts.message }
+          ? { action: "deeper_search", query: opts.message, message: opts.message, searchMode: opts.searchMode || "deep", searchRegion: opts.searchRegion || "in" }
           : opts.mode === "deep_research"
-            ? { action: "deep_research", message: opts.message }
+            ? { action: "deep_research", message: opts.message, searchMode: opts.searchMode || "deep", searchRegion: opts.searchRegion || "in" }
             : { action: "big_brain", message: opts.message, effort: "xhigh" };
     const data = await api(payload, signal);
     const full = data?.consensus || data?.response || data?.error || "";
@@ -246,7 +248,9 @@ export async function streamChatSSE(
     stream: true,
     style: opts.style,
     effort: opts.effort,
-    sessionId: sid
+    sessionId: sid,
+    searchMode: opts.searchMode || "fusion",
+    searchRegion: opts.searchRegion || "in"
   };
   if (opts.image) body.image = opts.image;
   if (!opts.temporary && opts.conversationId) body.conversationId = opts.conversationId;
@@ -259,7 +263,9 @@ export async function streamChatSSE(
   const extraHdr: Record<string, string> = {
     Accept: "text/event-stream, application/json",
     "X-Stream-Mode": "sse",
-    "X-Session-ID": sid
+    "X-Session-ID": sid,
+    "X-Search-Mode": opts.searchMode || "fusion",
+    "X-Search-Region": opts.searchRegion || "in"
   };
   if (opts.targetLanguage && opts.targetLanguage !== "auto") extraHdr["X-Target-Language"] = opts.targetLanguage;
 

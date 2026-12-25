@@ -1,0 +1,168 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  canonicalizeSearchUrl,
+  classifySearchQuery,
+  buildSearchObjective,
+  extractUrlsFromMessage,
+  parseExaSearchPayload,
+  parseExaFetchPayload,
+  fuseAndRerankSearchResults
+} from "../features/search-engine.js";
+import {
+  extractMemorySlot,
+  mergeOrUpdateMemory,
+  extractNaturalFactCandidates,
+  rankMemoriesForQuery,
+  checkSensitiveMemory
+} from "../features/claude-memory-skills.js";
+
+test("canonicalizeSearchUrl unwraps Bing, strips tracking params, blocks SSRF/RSS", () => {
+  const bing = "https://www.bing.com/news/apiclick.aspx?ref=FexRss&url=https%3A%2F%2Fexample.com%2Farticle%2F%3Futm_source%3Dbing%26fbclid%3Dabc123&tid=1";
+  assert.equal(canonicalizeSearchUrl(bing), "https://example.com/article");
+  assert.equal(canonicalizeSearchUrl("http://127.0.0.1:8080/secret"), null);
+  assert.equal(canonicalizeSearchUrl("http://169.254.169.254/latest/meta-data"), null);
+  assert.equal(canonicalizeSearchUrl("https://www.bing.com/news/search?q=ai&format=RSS"), null);
+  assert.equal(canonicalizeSearchUrl("https://learncbse.in/chapter-5/\\n"), "https://learncbse.in/chapter-5");
+});
+
+test("classifySearchQuery & buildSearchObjective tailor Exa objective accurately", () => {
+  const tb = classifySearchQuery("Class 9 Hindi Ganga chapter 5 summary");
+  assert.equal(tb.kind, "textbook");
+  assert.equal(tb.isSchoolTextbook, true);
+  assert.match(buildSearchObjective(tb.cleanQuery, tb.kind, "in"), /chapter title/i);
+
+  const news = classifySearchQuery("latest AI news today in India");
+  assert.equal(news.kind, "news");
+  assert.equal(news.isNews, true);
+  assert.match(buildSearchObjective(news.cleanQuery, news.kind, "in"), /recent verified news/i);
+
+  const tech = classifySearchQuery("Cloudflare Workers D1 vs Postgres");
+  assert.equal(tech.isTech, true);
+  assert.equal(tech.isComparison, true);
+  assert.equal(tech.kind, "comparison");
+});
+
+test("extractUrlsFromMessage auto-fetches webpages when reading intent present", () => {
+  const r1 = extractUrlsFromMessage("https://open-meteo.com/ ko short summary do");
+  assert.equal(r1.shouldAutoFetch, true);
+  assert.equal(r1.urls[0], "https://open-meteo.com/");
+
+  const r2 = extractUrlsFromMessage("https://example.com/post");
+  assert.equal(r2.shouldAutoFetch, true);
+
+  const r3 = extractUrlsFromMessage("make a qr code for https://example.com");
+  assert.equal(r3.shouldAutoFetch, false);
+
+  const r4 = extractUrlsFromMessage("summarize https://youtube.com/watch?v=abc123");
+  assert.equal(r4.urls.length, 0);
+});
+
+test("parseExaSearchPayload & parseExaFetchPayload parse MCP text cleanly", () => {
+  const searchPayload = {
+    jsonrpc: "2.0",
+    id: 2,
+    result: {
+      content: [{
+        type: "text",
+        text: "Title: NCERT Class 9 Hindi Ch 5\nURL: https://learncbse.in/ch5?utm_source=exa\nPublished Date: 2026-01-10\nHighlights: Aakhiri Chattan Tak summary by Mohan Rakesh.\n---\nTitle: Vedantu Hindi Notes\nURL: https://vedantu.com/ch5\nHighlights: Detailed chapter notes."
+      }]
+    }
+  };
+  const parsed = parseExaSearchPayload(searchPayload);
+  assert.equal(parsed.sources.length, 2);
+  assert.equal(parsed.sources[0].url, "https://learncbse.in/ch5");
+  assert.match(parsed.sources[0].snippet, /Aakhiri Chattan Tak/);
+
+  const fetchPayload = {
+    jsonrpc: "2.0",
+    id: 2,
+    result: { content: [{ type: "text", text: "# Open-Meteo\nURL: https://open-meteo.com/\nFree weather API with no API key required for non-commercial use." }] }
+  };
+  const fetched = parseExaFetchPayload(fetchPayload, ["https://open-meteo.com/"]);
+  assert.equal(fetched.title, "Open-Meteo");
+  assert.match(fetched.content, /Free weather API/);
+});
+
+test("fuseAndRerankSearchResults deduplicates, boosts multi-engine consensus, caps domains", () => {
+  const out = fuseAndRerankSearchResults(
+    "Cloudflare Workers D1 limits",
+    [
+      {
+        source: "Exa",
+        engine: "exa",
+        content: "Cloudflare D1 limits docs and production benchmarks across edge nodes.",
+        sources: [
+          { title: "D1 Limits - Docs", url: "https://developers.cloudflare.com/d1/limits/?utm_source=x", snippet: "Official Cloudflare Workers D1 database limits." },
+          { title: "Spam 1", url: "https://spam.example/1", snippet: "random" },
+          { title: "Spam 2", url: "https://spam.example/2", snippet: "random" },
+          { title: "Spam 3", url: "https://spam.example/3", snippet: "random" }
+        ]
+      },
+      {
+        source: "Hacker News",
+        engine: "hn",
+        content: "HN discussion",
+        sources: [
+          { title: "D1 Limits - Docs", url: "https://developers.cloudflare.com/d1/limits", snippet: "240 pts · 80 comments on HN" }
+        ]
+      }
+    ],
+    { maxSources: 6 }
+  );
+  assert.equal(out.sources[0].url, "https://developers.cloudflare.com/d1/limits");
+  assert.match(out.sources[0].engine, /exa\+hn|hn\+exa/);
+  const spamCount = out.sources.filter((s) => s.domain === "spam.example").length;
+  assert.ok(spamCount <= 2, "Domain diversity cap must restrict repeated domains to <= 2");
+});
+
+test("extractMemorySlot resolves English & Hinglish contradiction updates", () => {
+  assert.equal(extractMemorySlot("I live in Jaipur"), "profile:city");
+  assert.equal(extractMemorySlot("Actually I moved to Bangalore"), "profile:city");
+  assert.equal(extractMemorySlot("Ab main Mumbai mein rehta hoon"), "profile:city");
+  assert.equal(extractMemorySlot("Mere papa ka naam Rajesh hai"), "relation:father_name");
+  assert.equal(extractMemorySlot("My father's name is Suresh"), "relation:father_name");
+  assert.equal(extractMemorySlot("Always reply in Hinglish"), "pref:reply_language");
+  assert.equal(extractMemorySlot("My favourite color is emerald"), "pref:fav_color");
+});
+
+test("mergeOrUpdateMemory updates same-slot facts in-place with history", () => {
+  const m1 = mergeOrUpdateMemory([], { fact: "I live in Jaipur", source: "auto" }, 2);
+  assert.equal(m1.list.length, 1);
+  const m2 = mergeOrUpdateMemory(m1.list, { fact: "Actually I moved to Bangalore", source: "auto" }, 2);
+  assert.equal(m2.list.length, 1, "Contradictory slot must update in-place without duplicating");
+  assert.equal(m2.updated, true);
+  assert.equal(m2.replacedFact, "I live in Jaipur");
+  assert.equal(m2.memory.previousFact, "I live in Jaipur");
+  assert.equal(m2.memory.history.length, 1);
+});
+
+test("extractNaturalFactCandidates skips questions and captures Hinglish/English facts", () => {
+  assert.equal(extractNaturalFactCandidates("Where do I live?").length, 0);
+  assert.equal(extractNaturalFactCandidates("Mere papa ka naam kya hai?").length, 0);
+  const c1 = extractNaturalFactCandidates("Remember that I am building NEXUS AI on Cloudflare Workers.");
+  assert.equal(c1.length, 1);
+  assert.equal(c1[0].source, "explicit");
+  const c2 = extractNaturalFactCandidates("Main Jaipur mein rehta hoon. Always reply in Hinglish.");
+  assert.equal(c2.length, 2);
+});
+
+test("rankMemoriesForQuery prioritizes pinned, semantic Vectorize hits, lexical & core slots", () => {
+  const now = new Date().toISOString();
+  const memories = [
+    { id: "m1", fact: "I like rainy weather", category: "fact", pinned: false, updatedAt: now },
+    { id: "m2", fact: "I am building a Kotlin Compose Android app", category: "project", pinned: false, updatedAt: now },
+    { id: "m3", fact: "My name is Akhil", category: "profile", slotKey: "profile:name", pinned: true, updatedAt: now },
+    { id: "m4", fact: "Old paused fact", category: "fact", paused: true, updatedAt: now }
+  ];
+  const ranked = rankMemoriesForQuery(memories, { enabled: true }, "help me with Kotlin UI", [{ metadata: { memoryId: "m2" }, score: 0.92 }], 10);
+  assert.equal(ranked.some((m) => m.id === "m4"), false, "Paused memories must be excluded");
+  assert.equal(ranked[0].id, "m3", "Pinned memory stays first");
+  assert.equal(ranked[1].id, "m2", "Semantic + lexical match ranks above unrelated memory");
+  assert.equal(rankMemoriesForQuery(memories, { enabled: false }, "kotlin", [], 10).length, 0);
+});
+
+test("checkSensitiveMemory blocks credentials & API keys", () => {
+  assert.equal(checkSensitiveMemory("My OpenAI key is sk-1234567890abcdefghijklmnop").blocked, true);
+  assert.equal(checkSensitiveMemory("I live in Bangalore").blocked, false);
+});

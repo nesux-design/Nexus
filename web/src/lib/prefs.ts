@@ -4,11 +4,15 @@ export type ProseFontId = "sans" | "serif" | "mono";
 export type DensityId = "compact" | "comfortable" | "spacious";
 export type ChatWidthId = "focused" | "wide" | "full";
 export type MotionId = "normal" | "snappy" | "reduced";
+export type SurfaceStyleId = "glass" | "crisp";
+export type SearchModeId = "fusion" | "fast" | "deep";
+export type SearchRegionId = "in" | "global";
 
 export interface NexusPrefs {
   // Appearance & Design
   theme: ThemeId;
   accent: AccentId;
+  surfaceStyle: SurfaceStyleId;
   proseFont: ProseFontId;
   density: DensityId;
   chatWidth: ChatWidthId;
@@ -22,6 +26,8 @@ export interface NexusPrefs {
   defaultStyle: "normal" | "concise" | "explanatory" | "formal" | "developer" | "study";
   defaultEffort: "low" | "medium" | "high" | "xhigh";
   defaultMode: "chat" | "big_brain" | "deeper_search" | "deep_research" | "council";
+  searchMode: SearchModeId;
+  searchRegion: SearchRegionId;
   enterToSend: boolean;
   autoOpenArtifacts: boolean;
   expandThinking: boolean;
@@ -54,6 +60,7 @@ const LS_PREFS = "nx_prefs_v1";
 export const DEFAULT_PREFS: NexusPrefs = {
   theme: "obsidian",
   accent: "terracotta",
+  surfaceStyle: "glass",
   proseFont: "sans",
   density: "comfortable",
   chatWidth: "focused",
@@ -67,6 +74,8 @@ export const DEFAULT_PREFS: NexusPrefs = {
   defaultStyle: "normal",
   defaultEffort: "medium",
   defaultMode: "chat",
+  searchMode: "fusion",
+  searchRegion: "in",
   enterToSend: true,
   autoOpenArtifacts: true,
   expandThinking: false,
@@ -143,6 +152,7 @@ export function applyPrefsToDom(prefs: NexusPrefs) {
   const effTheme = resolveEffectiveTheme(prefs.theme);
   root.setAttribute("data-theme", effTheme);
   root.setAttribute("data-accent", prefs.accent);
+  root.setAttribute("data-surface", prefs.surfaceStyle || "glass");
   root.setAttribute("data-motion", prefs.motion);
   root.setAttribute("data-code-wrap", prefs.codeWrap ? "1" : "0");
   root.setAttribute("data-code-lig", prefs.codeLigatures ? "1" : "0");

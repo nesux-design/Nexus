@@ -142,6 +142,9 @@ export interface ChatMessage {
   feedback?: "up" | "down";
   userPrompt?: string;
   verificationTrace?: any;
+  memoriesUsed?: number;
+  memoryPreview?: string[];
+  enginesUsed?: string[];
 }
 
 export interface ConversationSummary {

@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  Activity, Bell, Brain, Code2, CreditCard, Download, Eye, EyeOff,
-  Keyboard, Lock, Palette, Play, RefreshCw, RotateCcw, Search, Shield,
-  SlidersHorizontal, Sparkles, Square, Trash2, User, Volume2
+  Activity, Bell, Brain, Check, Code2, CreditCard, Download, Eye, EyeOff,
+  Keyboard, Lock, Palette, Pause, Pencil, Pin, Play, Plus, RefreshCw, RotateCcw, Search, Shield,
+  SlidersHorizontal, Sparkles, Square, Trash2, User, Volume2, X
 } from "lucide-react";
 import { api, copyText, downloadTextFile, getJson, loadCredentials, saveCredentials } from "../lib/api";
 import {
   type AccentId, type ChatWidthId, type DensityId, type MotionId,
-  type NexusPrefs, type ProseFontId, type ThemeId,
+  type NexusPrefs, type ProseFontId, type SearchModeId, type SearchRegionId,
+  type SurfaceStyleId, type ThemeId,
   buildChatsMarkdown, playCompletionChime, resetPrefs, speakWithPrefs
 } from "../lib/prefs";
 import type { ClientCredentials, QuotaSummary, ToastFn } from "../lib/types";
@@ -37,10 +38,10 @@ interface Props {
 }
 
 const CATEGORIES: Array<{ id: SettingsTab; label: string; icon: any; keywords: string }> = [
-  { id: "general", label: "General & Chat", icon: SlidersHorizontal, keywords: "language style effort mode enter scroll cache chime artifacts follow up rag" },
-  { id: "appearance", label: "Appearance", icon: Palette, keywords: "theme dark light oled slate parchment paper accent color font serif mono density width motion code wrap ligatures timestamps" },
+  { id: "general", label: "General & Chat", icon: SlidersHorizontal, keywords: "language style effort mode enter scroll cache chime artifacts follow up rag web search exa fusion deep fast region india global" },
+  { id: "appearance", label: "Appearance", icon: Palette, keywords: "theme dark light oled slate parchment paper accent color font serif mono density width motion glass glassmorphism surface crisp code wrap ligatures timestamps" },
   { id: "personalization", label: "Personalization", icon: User, keywords: "profile name role preset instructions persona hinglish coder designer" },
-  { id: "memory", label: "Memory & Dreaming", icon: Brain, keywords: "memory dreaming auto save sensitive guard health politics religion export clear pin" },
+  { id: "memory", label: "Memory & Dreaming", icon: Brain, keywords: "memory vault list edit search dreaming review inbox auto save sensitive guard health politics religion export clear pin pause" },
   { id: "voice", label: "Voice & Speech", icon: Volume2, keywords: "voice speech tts speed pitch dictation auto read test audio" },
   { id: "privacy", label: "Data & Privacy", icon: Lock, keywords: "privacy incognito temporary training opt out export backup clear session delete chats reset" },
   { id: "notifications", label: "Notifications & Pulse", icon: Bell, keywords: "pulse notifications briefing digest hour mute boost telegram" },
@@ -157,6 +158,15 @@ export function SettingsView({
     blockedCategories: ["credentials", "financial_secret", "govt_id", "health", "politics", "religion"]
   });
   const [memBusy, setMemBusy] = useState(false);
+  const [memories, setMemories] = useState<Array<{ id: string; fact: string; category?: string; pinned?: boolean; paused?: boolean; source?: string; previousFact?: string; updatedAt?: string; savedAt?: string }>>([]);
+  const [memLimit, setMemLimit] = useState<number>(50);
+  const [memSearch, setMemSearch] = useState("");
+  const [memCatFilter, setMemCatFilter] = useState("all");
+  const [newMemText, setNewMemText] = useState("");
+  const [editingMemId, setEditingMemId] = useState<string | null>(null);
+  const [editingMemText, setEditingMemText] = useState("");
+  const [vaultLoading, setVaultLoading] = useState(false);
+  const [dreamStatus, setDreamStatus] = useState<{ lastRunAt?: string | null; pending?: any[]; latestReport?: any } | null>(null);
   const [confirmClearMem, setConfirmClearMem] = useState(false);
   const [confirmClearChats, setConfirmClearChats] = useState(false);
   const [confirmResetPrefs, setConfirmResetPrefs] = useState(false);
@@ -178,6 +188,18 @@ export function SettingsView({
   const [revokeJti, setRevokeJti] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const loadMemoryVault = async () => {
+    setVaultLoading(true);
+    const [mRes, dRes] = await Promise.all([
+      api({ action: "memory_list" }),
+      api({ action: "dream_status" })
+    ]);
+    if (Array.isArray(mRes?.memories)) setMemories(mRes.memories);
+    if (mRes?.limit != null) setMemLimit(mRes.limit === Infinity || mRes.limit === null ? 9999 : Number(mRes.limit) || 50);
+    if (dRes && dRes.success !== false) setDreamStatus(dRes);
+    setVaultLoading(false);
+  };
+
   useEffect(() => {
     api({ action: "get_custom_instructions" })
       .then((d) => {
@@ -194,6 +216,10 @@ export function SettingsView({
       .then((d) => setTgStatus(d))
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (tab === "memory") void loadMemoryVault();
+  }, [tab]);
 
   useEffect(() => {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
@@ -359,6 +385,22 @@ export function SettingsView({
                       <option value="council">4-Agent Council</option>
                     </select>
                   </SettingRow>
+                  <SettingRow title="Web Search Engine Mode" desc="Fusion runs multi-source parallel search; Deep also reads the top webpage in full">
+                    <div className="nx-seg">
+                      {(["fast", "fusion", "deep"] as SearchModeId[]).map((sm) => (
+                        <button key={sm} className={`nx-seg-btn${prefs.searchMode === sm ? " active" : ""}`} onClick={() => { updatePrefs({ searchMode: sm }); toast(`Web search: ${sm}`, "ok"); }}>{sm}</button>
+                      ))}
+                    </div>
+                  </SettingRow>
+                  <SettingRow title="Search Region & News Locale" desc="Prioritize India-first news & education portals or global English sources">
+                    <div className="nx-seg">
+                      {(["in", "global"] as SearchRegionId[]).map((reg) => (
+                        <button key={reg} className={`nx-seg-btn${prefs.searchRegion === reg ? " active" : ""}`} onClick={() => { updatePrefs({ searchRegion: reg }); toast(`Search region: ${reg === "in" ? "India" : "Global"}`, "ok"); }}>
+                          {reg === "in" ? "India" : "Global"}
+                        </button>
+                      ))}
+                    </div>
+                  </SettingRow>
                 </div>
 
                 <div className="nx-panel">
@@ -428,6 +470,30 @@ export function SettingsView({
                       >
                         <span style={{ background: a.hex }} />
                         <em>{a.name}</em>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="nx-panel">
+                  <h3>Surface Style &amp; Glassmorphism</h3>
+                  <p className="nx-muted" style={{ margin: 0, fontSize: 12.5 }}>Translucent frosted chrome applies only to floating bars, menus &amp; overlays — message text stays 100% crisp and high-contrast.</p>
+                  <div className="nx-surface-preview">
+                    {([
+                      { id: "glass" as SurfaceStyleId, name: "Subtle Glass", desc: "Frosted translucent chrome + hairline sheen" },
+                      { id: "crisp" as SurfaceStyleId, name: "Crisp Solid", desc: "Ultra-clean opaque flat surfaces" }
+                    ]).map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        className={`nx-surface-card${prefs.surfaceStyle === s.id ? " active" : ""}`}
+                        onClick={() => { updatePrefs({ surfaceStyle: s.id }); toast(`Surface: ${s.name}`, "ok"); }}
+                      >
+                        <div className="nx-surface-demo">
+                          <div className={`nx-surface-demo-bar ${s.id}`}><i /><b /></div>
+                        </div>
+                        <div style={{ fontWeight: 600, fontSize: 12.8 }}>{s.name}</div>
+                        <div className="nx-muted" style={{ fontSize: 11 }}>{s.desc}</div>
                       </button>
                     ))}
                   </div>
@@ -548,23 +614,224 @@ export function SettingsView({
               </div>
             )}
 
-            {tab === "memory" && (
+            {tab === "memory" && (() => {
+              const filteredMems = memories
+                .filter((m) => memCatFilter === "all" || String(m.category || "fact").toLowerCase() === memCatFilter)
+                .filter((m) => !memSearch.trim() || `${m.fact} ${m.category || ""} ${m.source || ""}`.toLowerCase().includes(memSearch.trim().toLowerCase()))
+                .slice()
+                .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || String(b.updatedAt || b.savedAt || "").localeCompare(String(a.updatedAt || a.savedAt || "")));
+              const pendingDream = Array.isArray(dreamStatus?.pending) ? dreamStatus!.pending! : [];
+              const latestReport = dreamStatus?.latestReport;
+              const usedPct = memLimit >= 9000 ? 0 : Math.min(100, Math.round((memories.length / Math.max(memLimit, 1)) * 100));
+
+              const addMemoryItem = async () => {
+                const fact = newMemText.trim();
+                if (!fact) return;
+                setMemBusy(true);
+                const d = await api({ action: "memory_save", fact });
+                setMemBusy(false);
+                if (d?.success) {
+                  setNewMemText("");
+                  toast(d.updated ? `Updated memory (replaced old fact)` : (d.deduplicated ? "Already remembered" : "Saved to Memory Vault"), "ok");
+                  void loadMemoryVault();
+                } else {
+                  toast(d?.error || "Could not save memory", "err");
+                }
+              };
+
+              const updateMemoryItem = async (id: string, patch: Record<string, any>, msg: string) => {
+                setMemBusy(true);
+                const d = await api({ action: "memory_update", memoryId: id, ...patch });
+                setMemBusy(false);
+                if (d?.success !== false) {
+                  if (patch.fact !== undefined) setEditingMemId(null);
+                  toast(msg, "ok");
+                  void loadMemoryVault();
+                } else {
+                  toast(d?.error || "Update failed", "err");
+                }
+              };
+
+              const deleteMemoryItem = async (id: string) => {
+                setMemBusy(true);
+                const d = await api({ action: "memory_forget", memoryId: id });
+                setMemBusy(false);
+                if (d?.success !== false) {
+                  toast("Memory forgotten", "ok");
+                  void loadMemoryVault();
+                } else {
+                  toast(d?.error || "Delete failed", "err");
+                }
+              };
+
+              const reviewDream = async (candidateId: string, decision: "approve" | "dismiss") => {
+                setMemBusy(true);
+                const d = await api({ action: "dream_review", candidateId, decision });
+                setMemBusy(false);
+                if (d?.success !== false) {
+                  toast(decision === "approve" ? "Added to Memory Vault" : "Candidate dismissed", "ok");
+                  void loadMemoryVault();
+                } else {
+                  toast(d?.error || "Review failed", "err");
+                }
+              };
+
+              return (
               <div className="nx-col" style={{ gap: 14 }}>
                 <div className="nx-panel">
+                  <div className="nx-row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+                    <h3><Brain size={15} color="var(--accent)" /> Live Memory Vault</h3>
+                    <div className="nx-row-nowrap" style={{ gap: 6 }}>
+                      <span className="nx-badge">{memories.length}{memLimit < 9000 ? ` / ${memLimit}` : ""} saved</span>
+                      <button className="nx-icon-btn" title="Refresh vault" onClick={() => void loadMemoryVault()} disabled={vaultLoading}>
+                        <RefreshCw size={13} />
+                      </button>
+                    </div>
+                  </div>
+                  {memLimit < 9000 && (
+                    <div className="nx-meter" aria-label="Memory capacity"><span style={{ width: `${usedPct}%` }} /></div>
+                  )}
+                  <div className="nx-row-nowrap" style={{ gap: 8 }}>
+                    <input
+                      className="nx-input"
+                      style={{ flex: 1 }}
+                      placeholder="Add a durable fact (e.g. I live in Bangalore, prefer crisp Hinglish)…"
+                      value={newMemText}
+                      onChange={(e) => setNewMemText(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === "Enter") void addMemoryItem(); }}
+                    />
+                    <button className="nx-btn primary sm" disabled={memBusy || !newMemText.trim()} onClick={() => void addMemoryItem()}>
+                      <Plus size={13} /> Add
+                    </button>
+                  </div>
+                  <div className="nx-row" style={{ justifyContent: "space-between", gap: 8 }}>
+                    <div className="nx-row" style={{ gap: 5 }}>
+                      {(["all", "profile", "preference", "project", "goal", "fact"] as const).map((cat) => (
+                        <button key={cat} type="button" className={`nx-chip${memCatFilter === cat ? " active" : ""}`} style={{ textTransform: "capitalize" }} onClick={() => setMemCatFilter(cat)}>
+                          {cat}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      className="nx-input"
+                      style={{ maxWidth: 190, fontSize: 12.2, paddingBlock: 5 }}
+                      placeholder="Filter memories…"
+                      value={memSearch}
+                      onChange={(e) => setMemSearch(e.target.value)}
+                    />
+                  </div>
+                  <div className="nx-mem-list">
+                    {vaultLoading && !memories.length && (
+                      <div className="nx-muted" style={{ fontSize: 12.5, padding: "10px 2px" }}>Loading Memory Vault…</div>
+                    )}
+                    {!vaultLoading && !filteredMems.length && (
+                      <div className="nx-item-card nx-muted" style={{ fontSize: 12.5 }}>
+                        {memories.length ? "No memories match this filter." : "Your Memory Vault is empty. Tell NEXUS facts in chat or add one above — contradictory updates (like moving cities) automatically update in place."}
+                      </div>
+                    )}
+                    {filteredMems.map((m) => (
+                      <div key={m.id} className={`nx-mem-card${m.pinned ? " pinned" : ""}${m.paused ? " paused" : ""}`}>
+                        {editingMemId === m.id ? (
+                          <div className="nx-row-nowrap" style={{ gap: 6 }}>
+                            <input
+                              className="nx-input"
+                              style={{ flex: 1, fontSize: 13 }}
+                              value={editingMemText}
+                              onChange={(e) => setEditingMemText(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") void updateMemoryItem(m.id, { fact: editingMemText.trim() }, "Memory updated");
+                                if (e.key === "Escape") setEditingMemId(null);
+                              }}
+                              autoFocus
+                            />
+                            <button className="nx-btn sm primary" onClick={() => void updateMemoryItem(m.id, { fact: editingMemText.trim() }, "Memory updated")}><Check size={12} /> Save</button>
+                            <button className="nx-icon-btn" onClick={() => setEditingMemId(null)} title="Cancel"><X size={13} /></button>
+                          </div>
+                        ) : (
+                          <div className="nx-mem-card-text">{m.fact}</div>
+                        )}
+                        <div className="nx-mem-card-foot">
+                          <div className="nx-row" style={{ gap: 5 }}>
+                            <span className="nx-badge" style={{ textTransform: "capitalize" }}>{m.category || "fact"}</span>
+                            {m.source && <span className="nx-badge">{m.source}</span>}
+                            {m.pinned && <span className="nx-badge accent">pinned</span>}
+                            {m.paused && <span className="nx-badge">paused</span>}
+                            {m.previousFact && (
+                              <span className="nx-badge ok" title={`Previously: ${m.previousFact}`}>updated</span>
+                            )}
+                          </div>
+                          <div className="nx-mem-actions">
+                            <button className="nx-icon-btn" title={m.pinned ? "Unpin memory" : "Pin memory (always active)"} onClick={() => void updateMemoryItem(m.id, { pinned: !m.pinned }, m.pinned ? "Unpinned" : "Pinned")}>
+                              <Pin size={12} color={m.pinned ? "var(--accent)" : undefined} />
+                            </button>
+                            <button className="nx-icon-btn" title={m.paused ? "Resume memory" : "Pause memory"} onClick={() => void updateMemoryItem(m.id, { paused: !m.paused }, m.paused ? "Resumed" : "Paused")}>
+                              <Pause size={12} color={m.paused ? "var(--warn)" : undefined} />
+                            </button>
+                            <button className="nx-icon-btn" title="Edit memory" onClick={() => { setEditingMemId(m.id); setEditingMemText(m.fact); }}>
+                              <Pencil size={12} />
+                            </button>
+                            <button className="nx-icon-btn" title="Forget memory" onClick={() => void deleteMemoryItem(m.id)}>
+                              <Trash2 size={12} color="var(--err)" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {(pendingDream.length > 0 || latestReport) && (
+                  <div className="nx-panel">
+                    <div className="nx-row" style={{ justifyContent: "space-between" }}>
+                      <h3><Sparkles size={15} color="var(--accent)" /> Dreaming Review Inbox</h3>
+                      {dreamStatus?.lastRunAt && <span className="nx-muted" style={{ fontSize: 11.5 }}>Last run: {new Date(dreamStatus.lastRunAt).toLocaleString()}</span>}
+                    </div>
+                    {pendingDream.length > 0 && (
+                      <div className="nx-col" style={{ gap: 8 }}>
+                        {pendingDream.map((p: any) => (
+                          <div key={p.id} className="nx-mem-card">
+                            <div className="nx-mem-card-text">{p.fact}</div>
+                            <div className="nx-mem-card-foot">
+                              <span className="nx-badge">{p.category || "fact"}</span>
+                              <div className="nx-row-nowrap" style={{ gap: 6 }}>
+                                <button className="nx-btn sm primary" onClick={() => void reviewDream(p.id, "approve")}><Check size={12} /> Approve</button>
+                                <button className="nx-btn sm" onClick={() => void reviewDream(p.id, "dismiss")}><X size={12} /> Dismiss</button>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {latestReport && (
+                      <div className="nx-item-card" style={{ fontSize: 12.4 }}>
+                        <div className="nx-row" style={{ gap: 6 }}>
+                          <span className="nx-badge ok">+{latestReport.addedCount ?? 0} learned</span>
+                          <span className="nx-badge">{latestReport.updatedCount ?? 0} updated</span>
+                          <span className="nx-badge">{latestReport.mergedCount ?? 0} merged</span>
+                        </div>
+                        {Array.isArray(latestReport.patterns) && latestReport.patterns.length > 0 && (
+                          <div className="nx-muted" style={{ marginTop: 4 }}>Patterns: {latestReport.patterns.slice(0, 2).join(" · ")}</div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="nx-panel">
                   <div className="nx-row" style={{ justifyContent: "space-between" }}>
-                    <h3><Brain size={15} color="var(--accent)" /> Memory &amp; Dreaming Controls</h3>
-                    {memBusy && <span className="nx-badge">Saving…</span>}
+                    <h3>Memory &amp; Dreaming Controls</h3>
+                    {memBusy && <span className="nx-badge">Syncing…</span>}
                   </div>
                   <SettingRow title="Persistent Memory" desc="Remember personal facts, names & preferences across chats">
                     <Toggle checked={memCfg.enabled} onChange={(v) => void saveMemCfg({ enabled: v })} label="Enable memory" />
                   </SettingRow>
-                  <SettingRow title="Auto-Save Facts from Chat" desc="Automatically capture explicit facts you tell NEXUS">
+                  <SettingRow title="Auto-Save Facts from Chat" desc="Automatically capture & update facts you share naturally">
                     <Toggle checked={memCfg.autoSave} onChange={(v) => void saveMemCfg({ autoSave: v })} label="Auto-save facts" />
                   </SettingRow>
-                  <SettingRow title="Background Dreaming" desc="Consolidate and deduplicate long-term memory insights">
+                  <SettingRow title="Background Dreaming" desc="Consolidate, merge & resolve contradictions periodically">
                     <Toggle checked={memCfg.dreamingEnabled} onChange={(v) => void saveMemCfg({ dreamingEnabled: v })} label="Dreaming enabled" />
                   </SettingRow>
-                  <SettingRow title="Dreaming Mode" desc="Auto-apply insights or hold them for your review">
+                  <SettingRow title="Dreaming Mode" desc="Auto-apply insights or queue them in the Review Inbox above">
                     <div className="nx-seg">
                       {(["auto", "review"] as const).map((m) => (
                         <button key={m} className={`nx-seg-btn${memCfg.dreamingMode === m ? " active" : ""}`} onClick={() => void saveMemCfg({ dreamingMode: m })}>{m}</button>
@@ -607,6 +874,7 @@ export function SettingsView({
                       toast("Running Dreaming synthesis…");
                       const d = await api({ action: "dream_run", mode: memCfg.dreamingMode });
                       toast(d?.success !== false ? "Dreaming complete" : d?.error || "Failed", d?.success !== false ? "ok" : "err");
+                      void loadMemoryVault();
                     }}><Sparkles size={13} /> Run Dreaming Now</button>
                     <button className="nx-btn sm" onClick={async () => {
                       const d = await api({ action: "memory_export" });
@@ -621,6 +889,7 @@ export function SettingsView({
                           const d = await api({ action: "memory_clear", confirm: true, keepPinned: true });
                           setConfirmClearMem(false);
                           toast(d?.success !== false ? `Cleared ${d.removed ?? 0} memories` : d?.error || "Failed", d?.success !== false ? "ok" : "err");
+                          void loadMemoryVault();
                         }}>Confirm Clear</button>
                         <button className="nx-btn sm" onClick={() => setConfirmClearMem(false)}>Cancel</button>
                       </div>
@@ -628,7 +897,8 @@ export function SettingsView({
                   </div>
                 </div>
               </div>
-            )}
+              );
+            })()}
 
             {tab === "voice" && (
               <div className="nx-panel">

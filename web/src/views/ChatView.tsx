@@ -346,6 +346,8 @@ export function ChatView({
           targetLanguage: prefs.defaultLanguage,
           noCache: !prefs.useResponseCache,
           projectId,
+          searchMode: prefs.searchMode,
+          searchRegion: prefs.searchRegion,
           image: activeAttachment?.kind === "image" ? activeAttachment.dataUrl : null
         },
         {
@@ -447,6 +449,9 @@ export function ChatView({
               invokedTitle: data?.metaDiscovery?.invokedTitle,
               diff: data?.diff,
               diffStats: data?.stats,
+              memoriesUsed: typeof data?.memoriesUsed === "number" ? data.memoriesUsed : undefined,
+              memoryPreview: Array.isArray(data?.memoryPreview) ? data.memoryPreview : undefined,
+              enginesUsed: Array.isArray(data?.enginesUsed) ? data.enginesUsed : undefined,
               userPrompt: text
             };
 
@@ -932,8 +937,21 @@ export function ChatView({
                     <span className="nx-badge accent"><Sparkles size={11} /> Auto-used: {m.invokedTitle}</span>
                   )}
                   {m.searchPerformed && (
-                    <span className="nx-badge"><Globe size={11} /> Web verified</span>
+                    <span
+                      className="nx-badge"
+                      title={m.enginesUsed && m.enginesUsed.length ? `Sources: ${m.enginesUsed.join(" + ")}` : "Verified with live web sources"}
+                    >
+                      <Globe size={11} /> Web verified
+                    </span>
                   )}
+                  {m.memoriesUsed && m.memoriesUsed > 0 ? (
+                    <span
+                      className="nx-mem-badge"
+                      title={m.memoryPreview && m.memoryPreview.length ? `Active memories:\n• ${m.memoryPreview.join("\n• ")}` : `${m.memoriesUsed} active memories used`}
+                    >
+                      <Brain size={11} /> {m.memoriesUsed} {m.memoriesUsed === 1 ? "memory" : "memories"}
+                    </span>
+                  ) : null}
                   {m.intent && m.intent !== "general_chat" && m.intent !== "chat" && (
                     <span className="nx-badge">{m.intent.replace(/_/g, " ")}</span>
                   )}

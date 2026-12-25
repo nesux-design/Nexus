@@ -68,11 +68,304 @@ export function checkSensitiveMemory(text, settings = DEFAULT_MEMORY_SETTINGS) {
 
 export function inferMemoryCategory(text) {
   const s = String(text || "");
-  if (/\b(prefer|always|never|style|tone|hinglish|hindi|english|concise|bullet|format|don't like|hate)\b/i.test(s)) return "preference";
-  if (/\b(project|building|repo|worker|app|backend|frontend|stack|using|deploy)\b/i.test(s)) return "project";
-  if (/\b(goal|target|plan|want to|learning|exam|prep|deadline|launch)\b/i.test(s)) return "goal";
-  if (/\b(my name|i am|i'm|live in|from |work as|developer|student|founder)\b/i.test(s)) return "profile";
+  if (/\b(prefer|always|never|style|tone|hinglish|hindi|english|concise|bullet|format|don't like|hate|dark mode|light mode|reply in)\b/i.test(s)) return "preference";
+  if (/\b(project|building|repo|worker|app|backend|frontend|stack|using|deploy|working on|bna raha|bana raha)\b/i.test(s)) return "project";
+  if (/\b(goal|target|plan|want to|learning|exam|prep|deadline|launch|preparing for|seekh raha)\b/i.test(s)) return "goal";
+  if (/\b(my name|mera naam|i am|i'm|live in|moved to|shifted to|rehta|rehti|from |work as|work at|student|founder|developer|father|mother|papa|mummy|brother|sister|bhai|behen|wife|husband|birthday|class\s*\d+)\b/i.test(s)) return "profile";
   return "fact";
+}
+
+const RELATION_MAP = {
+  father: "father", papa: "father", dad: "father", pitaji: "father",
+  mother: "mother", mummy: "mother", mom: "mother", mataji: "mother",
+  brother: "brother", bhai: "brother",
+  sister: "sister", behen: "sister", didi: "sister",
+  wife: "wife", patni: "wife",
+  husband: "husband", pati: "husband",
+  friend: "friend", dost: "friend"
+};
+
+/** Deterministic slot key for contradiction/fact-update resolution (English & Hinglish). */
+export function extractMemorySlot(text) {
+  const s = String(text || "").trim().toLowerCase().replace(/\s+/g, " ");
+  if (!s || s.length < 4) return null;
+
+  // Family & relationship names
+  const enRel = s.match(/\bmy\s+(father|dad|mother|mom|brother|sister|wife|husband|friend)(?:'s\s+name)?\s+(?:is|name\s+is)\s+/i);
+  if (enRel) return `relation:${RELATION_MAP[enRel[1].toLowerCase()] || enRel[1].toLowerCase()}_name`;
+  const hiRel = s.match(/\b(?:mere|meri)\s+(father|papa|dad|pitaji|mother|mummy|mom|mataji|brother|bhai|sister|behen|didi|wife|patni|husband|pati|friend|dost)\s+ka\s+naam\b/i);
+  if (hiRel) return `relation:${RELATION_MAP[hiRel[1].toLowerCase()] || hiRel[1].toLowerCase()}_name`;
+
+  // User name
+  if (/^(?:my name is|mera naam|i am called|call me)\b/i.test(s)) return "profile:name";
+
+  // Location / city (handles updates like "moved to", "shifted to", "now in")
+  if (/\b(?:i\s+(?:now\s+)?(?:live|reside|stay)\s+in|i\s+(?:just\s+)?(?:moved|shifted|relocated)\s+to|currently\s+(?:based\s+|living\s+)?in|ab\s+(?:main|mai)\s+\S+\s+m(?:e|ein)\s+reht[ai]|(?:main|mai)\s+\S+\s+m(?:e|ein)\s+reht[ai])\b/i.test(s)) {
+    return "profile:city";
+  }
+
+  // Birthday
+  if (/\b(?:my birthday is|mera birthday|mera janamdin|i was born on)\b/i.test(s)) return "profile:birthday";
+
+  // Class / grade
+  if (/\b(?:i study in class|i am in class|i'm in class|my class is|main class \d+ mein|grade \d+ student)\b/i.test(s)) return "profile:class";
+
+  // Workplace / college
+  if (/\b(?:i work at|i joined|my company is|main .* company mein kaam)\b/i.test(s)) return "profile:workplace";
+  if (/\b(?:i study at|my college is|my school is|my university is|mera college|mera school)\b/i.test(s)) return "profile:education";
+  if (/\b(?:i work as|my role is|my job is|i am a[n]?\s+(?:software|web|app|ui\/ux|product|data|ml|ai|frontend|backend|fullstack|full-stack|student|founder|designer|developer|engineer|teacher|doctor|writer))\b/i.test(s)) {
+    return "profile:role";
+  }
+
+  // Reply language preference
+  if (/\b(?:always|prefer|please)?\s*(?:reply|respond|answer|talk|bat|baat)\s+(?:to me\s+)?in\s+(?:hinglish|hindi|english|tamil|telugu|bengali|marathi|gujarati|roman hindi)\b/i.test(s) || /\b(?:hinglish|hindi|english)\s+me(?:in)?\s+(?:reply|jawab|baat)\s+kar/i.test(s)) {
+    return "pref:reply_language";
+  }
+
+  // Favourite <thing>
+  const favMatch = s.match(/\b(?:my fav(?:ou?rite)?|mera fav(?:ou?rite)?|meri fav(?:ou?rite)?|pasandida)\s+([a-z]{3,18})\s+(?:is|hai)\b/i);
+  if (favMatch && !["thing", "part", "way"].includes(favMatch[1])) {
+    return `pref:fav_${favMatch[1].toLowerCase()}`;
+  }
+
+  // Preferred programming language / editor / theme
+  if (/\b(?:i prefer|my preferred)\s+(?:coding|programming)?\s*language\b/i.test(s)) return "pref:coding_lang";
+  if (/\b(?:i prefer|use)\s+(?:dark|light|oled|minimal)\s+(?:mode|theme)\b/i.test(s)) return "pref:ui_theme";
+
+  return null;
+}
+
+/**
+ * Merges a new memory entry into an existing list with:
+ * 1) Exact normalized dedup
+ * 2) Same-slot contradiction/update resolution (keeps short history, doesn't burn an extra slot!)
+ * 3) Near-duplicate same-category Jaccard merge (>= 0.85)
+ */
+export function mergeOrUpdateMemory(existingList, newEntry, maxKeep = 200) {
+  const list = Array.isArray(existingList) ? existingList.filter(Boolean) : [];
+  const cleanFact = sanitizeText(newEntry?.fact || "", 500);
+  const norm = cleanFact.toLowerCase().replace(/\s+/g, " ");
+  const now = newEntry?.updatedAt || nowIso();
+  const slotKey = newEntry?.slotKey || extractMemorySlot(cleanFact);
+  const category = newEntry?.category || inferMemoryCategory(cleanFact);
+
+  // 1) Exact normalized duplicate
+  const exactIdx = list.findIndex((m) => String(m?.fact || "").trim().toLowerCase().replace(/\s+/g, " ") === norm);
+  if (exactIdx >= 0) {
+    const refreshed = {
+      ...list[exactIdx],
+      slotKey: list[exactIdx].slotKey || slotKey || null,
+      updatedAt: now,
+      ...(newEntry?.pinned !== undefined ? { pinned: !!newEntry.pinned } : {})
+    };
+    const nextList = list.slice();
+    nextList[exactIdx] = refreshed;
+    return { list: nextList, memory: refreshed, deduplicated: true, updated: false, replacedFact: null };
+  }
+
+  // 2) Same-slot update / contradiction resolution
+  if (slotKey) {
+    const slotIdx = list.findIndex((m) => (m?.slotKey || extractMemorySlot(m?.fact)) === slotKey);
+    if (slotIdx >= 0) {
+      const prev = list[slotIdx];
+      const prevHistory = Array.isArray(prev.history) ? prev.history : [];
+      const history = [{ fact: prev.fact, updatedAt: prev.updatedAt || prev.savedAt || now }, ...prevHistory].slice(0, 3);
+      const updated = {
+        ...prev,
+        fact: cleanFact,
+        slotKey,
+        category,
+        source: newEntry?.source || prev.source || "explicit",
+        updatedAt: now,
+        previousFact: prev.fact,
+        history,
+        ...(newEntry?.pinned === true ? { pinned: true } : {})
+      };
+      const nextList = list.slice();
+      nextList[slotIdx] = updated;
+      return { list: nextList, memory: updated, deduplicated: false, updated: true, replacedFact: prev.fact };
+    }
+  }
+
+  // 3) High-similarity near-duplicate merge (same category, unpinned or explicit)
+  const nearIdx = list.findIndex((m) => !m.paused && (m.category || "fact") === category && jaccardScore(m.fact, cleanFact) >= 0.85);
+  if (nearIdx >= 0) {
+    const prev = list[nearIdx];
+    const mergedFact = cleanFact.length >= String(prev.fact || "").length ? cleanFact : prev.fact;
+    const updated = {
+      ...prev,
+      fact: mergedFact,
+      slotKey: prev.slotKey || slotKey || null,
+      updatedAt: now,
+      ...(mergedFact !== prev.fact ? { previousFact: prev.fact } : {})
+    };
+    const nextList = list.slice();
+    nextList[nearIdx] = updated;
+    return { list: nextList, memory: updated, deduplicated: true, updated: mergedFact !== prev.fact, replacedFact: mergedFact !== prev.fact ? prev.fact : null };
+  }
+
+  // 4) Append brand new memory
+  const created = {
+    id: newEntry?.id || uid("mem"),
+    fact: cleanFact,
+    category,
+    slotKey: slotKey || null,
+    pinned: !!newEntry?.pinned,
+    paused: !!newEntry?.paused,
+    source: newEntry?.source || "explicit",
+    savedAt: newEntry?.savedAt || now,
+    updatedAt: now
+  };
+  const keep = maxKeep === Infinity ? 5000 : Math.max(1, Number(maxKeep) || 200);
+  return {
+    list: [...list, created].slice(-keep),
+    memory: created,
+    deduplicated: false,
+    updated: false,
+    replacedFact: null
+  };
+}
+
+/** Expanded natural Hinglish + English deterministic fact extractor (zero LLM latency). */
+export function extractNaturalFactCandidates(message) {
+  const raw = String(message || "").trim();
+  if (!raw || raw.length < 6 || raw.length > 360) return [];
+  const looksLikeQuestion = /[?？]\s*$/.test(raw) || /^(?:kya|what|who|kaun|where|kahan|when|kab|why|kyon|how|kaise|do you remember|yaad hai|batao|tell me)\b/i.test(raw);
+  const explicitMatch = raw.match(/\b(?:remember(?:\s+that)?|yaad\s*rakh(?:na|o)?(?:\s+ki)?|note\s+that|save\s+(?:this\s+)?(?:to\s+)?memory)\s*[:,\-]?\s*(.+)$/i);
+  if (explicitMatch && explicitMatch[1] && explicitMatch[1].trim().length >= 4 && !/[?？]\s*$/.test(explicitMatch[1])) {
+    return [{ fact: explicitMatch[1].replace(/[.!]+$/, "").trim(), source: "explicit" }];
+  }
+  if (looksLikeQuestion) return [];
+
+  const clauses = raw.split(/[\n;]|(?<=[.!])\s+/).map((c) => c.trim()).filter((c) => c.length >= 6 && c.length <= 220);
+  const patterns = [
+    /\b(?:mere|meri|mera)\s+(?:father|papa|dad|pitaji|mother|mummy|mom|mataji|brother|bhai|sister|behen|didi|wife|patni|husband|pati|friend|dost|naam|name|college|school|birthday|city|shehar)\b/i,
+    /\bmy\s+(?:father|dad|mother|mom|brother|sister|wife|husband|friend|name|birthday|city|college|school|university|company|job|role|fav(?:ou?rite)?\s+\w+)(?:'s\s+name)?\s+(?:is|are)\b/i,
+    /\b(?:i\s+(?:now\s+)?live\s+in|i\s+(?:just\s+)?(?:moved|shifted|relocated)\s+to|currently\s+(?:based\s+|living\s+)?in|ab\s+(?:main|mai)\s+\S+\s+m(?:e|ein)\s+reht[ai]|(?:main|mai)\s+\S+\s+m(?:e|ein)\s+reht[ai])\b/i,
+    /\b(?:i\s+work\s+(?:at|as)|i\s+joined|i\s+study\s+(?:at|in\s+class)|i\s+am\s+(?:a|an)\s+(?:student|founder|developer|engineer|designer|creator|writer|teacher|doctor)|i'm\s+(?:building|working\s+on|preparing\s+for))\b/i,
+    /\b(?:always\s+reply\s+in|prefer\s+(?:replies\s+in|hinglish|hindi|english|concise|bullet|typescript|python|kotlin|react|dark\s+mode|light\s+mode)|call\s+me\s+[a-z]+)/i,
+    /\b(?:mera\s+goal\s+hai|my\s+goal\s+is|i\s+want\s+to\s+learn|main\s+\S+\s+(?:seekh|bna|bana)\s+raha)\b/i
+  ];
+  const out = [];
+  const seen = new Set();
+  for (const c of clauses) {
+    if (/[?？]\s*$/.test(c)) continue;
+    if (patterns.some((re) => re.test(c))) {
+      const cleaned = c.replace(/^(?:actually|btw|by the way|waise|aur|also|so)[,\s]+/i, "").replace(/[.!]+$/, "").trim();
+      const k = cleaned.toLowerCase();
+      if (cleaned.length >= 6 && !seen.has(k)) {
+        seen.add(k);
+        out.push({ fact: cleaned, source: "auto" });
+      }
+    }
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
+const CORE_SLOTS = new Set(["profile:name", "profile:city", "profile:role", "pref:reply_language", "profile:class"]);
+
+/** Hybrid ranking for active memories: pinned + Vectorize semantic + lexical + core slots + recency. */
+export function rankMemoriesForQuery(rawMemories, settings, query = "", vectorHits = [], cap = 24) {
+  if (settings && settings.enabled === false) return [];
+  const arr = Array.isArray(rawMemories) ? rawMemories : [];
+  const active = arr.filter((m) => m && !m.paused && (m.fact || typeof m === "string"))
+    .map((m) => (typeof m === "string" ? { fact: m, category: "fact", pinned: false } : m));
+  if (!active.length) return [];
+
+  const vecById = new Map();
+  const vecTexts = [];
+  for (const vh of Array.isArray(vectorHits) ? vectorHits : []) {
+    const mid = vh?.metadata?.memoryId;
+    const sc = Number(vh?.score) || 0.7;
+    if (mid) vecById.set(String(mid), Math.max(vecById.get(String(mid)) || 0, sc));
+    if (vh?.metadata?.text) vecTexts.push({ text: String(vh.metadata.text).toLowerCase(), score: sc });
+  }
+
+  const q = String(query || "").trim();
+  const nowMs = Date.now();
+  const scored = active.map((m, idx) => {
+    const factStr = String(m.fact || "");
+    const slot = m.slotKey || extractMemorySlot(factStr);
+    let score = 0;
+    if (m.pinned) score += 3.5;
+    if (slot && CORE_SLOTS.has(slot)) score += 1.25;
+    if (m.id && vecById.has(String(m.id))) score += 2.6 * vecById.get(String(m.id));
+    else if (vecTexts.length) {
+      const fLow = factStr.toLowerCase().slice(0, 60);
+      const hit = vecTexts.find((vt) => vt.text.includes(fLow) || fLow.includes(vt.text.slice(0, 40)));
+      if (hit) score += 2.0 * hit.score;
+    }
+    if (q) {
+      const lex = lexicalScore(q, `${factStr} ${m.category || ""}`);
+      if (lex > 0) score += Math.min(lex * 0.8, 3.0);
+    }
+    const ts = Date.parse(m.updatedAt || m.savedAt || "") || 0;
+    if (ts > 0) {
+      const ageDays = Math.max(0, (nowMs - ts) / 86400000);
+      score += Math.max(0, 0.65 * (1 - ageDays / 45));
+    }
+    if (m.source === "explicit") score += 0.35;
+    return { m, score, idx };
+  });
+
+  scored.sort((a, b) => (b.m.pinned ? 1 : 0) - (a.m.pinned ? 1 : 0) || b.score - a.score || b.idx - a.idx);
+  return scored.slice(0, cap).map((s) => s.m);
+}
+
+/** Non-blocking background LLM micro-extractor (runs inside ctx.waitUntil). */
+export async function extractFactsWithLLMBackground(env, userId, userMessage, assistantReply, deps, opts = {}) {
+  try {
+    if (!env?.KV || !userId || userId === "anonymous" || !deps?.runLLM) return { saved: 0 };
+    const msg = String(userMessage || "").trim();
+    if (msg.length < 18 || msg.length > 1500) return { saved: 0 };
+    // Skip code dumps, pure math, questions without personal info
+    if (/```/.test(msg)) return { saved: 0 };
+    if (/[?？]\s*$/.test(msg) && !/\b(i |my |mera|meri|mere|main |i'm |actually |moved )\b/i.test(msg)) return { saved: 0 };
+    if (!/\b(i |i'm|i've|my |me |mine|main |mai |mera|meri|mere|mujhe|hum|hamara|actually|prefer|always|never|live|moved|shifted|work|study|build|building|project|goal|exam|college|school|company|role|founder|developer|designer|student|name|father|mother|papa|mummy|birthday|favourite|favorite|pasand)\b/i.test(msg)) {
+      return { saved: 0 };
+    }
+    const settings = await getMemorySettings(env, userId);
+    if (!settings.enabled || !settings.autoSave) return { saved: 0, skipped: "disabled" };
+    const existing = (await env.KV.get(memKey(userId), { type: "json" }).catch(() => [])) || [];
+    const prompt = `Extract ONLY durable, non-sensitive personal facts/preferences/projects/goals explicitly stated by the user in this message.
+Skip one-off questions, trivia, greetings, temporary moods, and NEVER extract passwords, API keys, OTPs, card numbers, PAN/IDs, or medical/political/religious claims.
+Existing memories (avoid duplicating unless the user is updating/correcting one):
+${existing.slice(-20).map((m) => "- " + m.fact).join("\n") || "(none)"}
+
+User message: "${msg.slice(0, 800)}"
+Return ONLY valid JSON: {"facts":[{"fact":"short third-person or first-person durable fact","category":"profile|preference|project|goal|fact"}]}
+Return {"facts":[]} if nothing durable was stated. Max 2 facts.`;
+    const out = await deps.runLLM(prompt, [{ role: "user", content: prompt }], { webSearch: false, priority: "speed" });
+    const parsed = safeParseJson(out?.response, { facts: [] }) || {};
+    const cands = Array.isArray(parsed.facts) ? parsed.facts.slice(0, 2) : [];
+    if (!cands.length) return { saved: 0 };
+
+    let list = existing.slice();
+    let saved = 0;
+    const maxMem = Number(opts.maxMem) || 200;
+    for (const c of cands) {
+      const fact = sanitizeText(c?.fact || c, 320);
+      if (!fact || fact.length < 6) continue;
+      const guard = checkSensitiveMemory(fact, settings);
+      if (guard.blocked) continue;
+      const merged = mergeOrUpdateMemory(list, {
+        fact,
+        category: sanitizeText(c?.category || inferMemoryCategory(fact), 32),
+        source: "auto"
+      }, maxMem);
+      if (!merged.deduplicated || merged.updated) {
+        list = merged.list;
+        saved++;
+      }
+    }
+    if (saved > 0) {
+      await env.KV.put(memKey(userId), JSON.stringify(list));
+    }
+    return { saved };
+  } catch {
+    return { saved: 0 };
+  }
 }
 
 export async function handleMemorySettingsGet(env, auth) {
@@ -115,7 +408,10 @@ export async function handleMemoryUpdate(env, auth, body) {
     if (!newFact) return errRes("FACT_REQUIRED", "fact cannot be empty", 400);
     const guard = checkSensitiveMemory(newFact, settings);
     if (guard.blocked) return errRes("SENSITIVE_MEMORY_BLOCKED", guard.reason, 422, { category: guard.category, hardBlock: guard.hardBlock });
+    if (newFact !== updated.fact) updated.previousFact = updated.fact;
     updated.fact = newFact;
+    updated.slotKey = extractMemorySlot(newFact);
+    if (body.category === undefined) updated.category = inferMemoryCategory(newFact);
   }
   if (body.category !== undefined) updated.category = sanitizeText(body.category, 32);
   if (body.pinned !== undefined) updated.pinned = !!body.pinned;
@@ -242,19 +538,29 @@ Max 5 newMemories, 4 patterns, 4 optimizations. Skip duplicates of existing memo
   const patterns = Array.isArray(parsed.patterns) ? parsed.patterns.slice(0, 5).map((p) => sanitizeText(p, 220)) : [];
   const optimizations = Array.isArray(parsed.optimizations) ? parsed.optimizations.slice(0, 5).map((o) => sanitizeText(o, 220)) : [];
 
-  // Deduplicate existing unpinned memories (exact/near-identical Jaccard >= 0.82)
-  const working = [];
+  // Deduplicate existing unpinned memories & resolve same-slot contradictions
+  let working = [];
   let mergedCount = 0;
   for (const m of existing) {
     if (!m || !m.fact) continue;
-    if (m.pinned) { working.push(m); continue; }
-    const dup = working.find((w) => !w.pinned && jaccardScore(w.fact, m.fact) >= 0.82);
-    if (dup) { mergedCount++; continue; }
-    working.push(m);
+    const slotKey = m.slotKey || extractMemorySlot(m.fact);
+    if (m.pinned) { working.push({ ...m, slotKey: slotKey || null }); continue; }
+    const dup = working.find((w) => !w.pinned && ((slotKey && (w.slotKey || extractMemorySlot(w.fact)) === slotKey) || jaccardScore(w.fact, m.fact) >= 0.82));
+    if (dup) {
+      mergedCount++;
+      // Keep the newer fact if same slot
+      if (slotKey && (dup.slotKey || extractMemorySlot(dup.fact)) === slotKey) {
+        const res = mergeOrUpdateMemory(working, { ...m, slotKey }, 200);
+        working = res.list;
+      }
+      continue;
+    }
+    working.push({ ...m, slotKey: slotKey || null });
   }
 
   const mode = opts.mode || settings.dreamingMode || "auto";
   const added = [];
+  const updatedList = [];
   const pending = [];
   const blocked = [];
 
@@ -263,11 +569,14 @@ Max 5 newMemories, 4 patterns, 4 optimizations. Skip duplicates of existing memo
     if (!fact || fact.length < 6) continue;
     const guard = checkSensitiveMemory(fact, settings);
     if (guard.blocked) { blocked.push({ fact: "[redacted]", category: guard.category, reason: guard.reason }); continue; }
-    const dup = [...working, ...added].some((w) => jaccardScore(w.fact, fact) >= 0.72);
+    const slotKey = extractMemorySlot(fact);
+    const hasSameSlot = !!slotKey && working.some((w) => (w.slotKey || extractMemorySlot(w.fact)) === slotKey);
+    const dup = !hasSameSlot && [...working, ...added].some((w) => jaccardScore(w.fact, fact) >= 0.72);
     if (dup) { mergedCount++; continue; }
     const entry = {
       id: uid("drm"),
       fact,
+      slotKey: slotKey || null,
       category: sanitizeText(cand?.category || inferMemoryCategory(fact), 32),
       confidence: Math.min(Math.max(Number(cand?.confidence) || 0.75, 0.1), 1),
       source: "dreaming",
@@ -276,13 +585,19 @@ Max 5 newMemories, 4 patterns, 4 optimizations. Skip duplicates of existing memo
       savedAt: nowIso(),
       updatedAt: nowIso()
     };
-    if (mode === "review") pending.push(entry);
-    else added.push(entry);
+    if (mode === "review") {
+      pending.push(entry);
+    } else {
+      const merged = mergeOrUpdateMemory(working, entry, 200);
+      working = merged.list;
+      if (merged.updated) updatedList.push(merged.memory);
+      else if (!merged.deduplicated) added.push(merged.memory);
+      else mergedCount++;
+    }
   }
 
-  if (mode !== "review" && (added.length || mergedCount > 0)) {
-    const nextList = [...working, ...added].slice(-200);
-    await env.KV.put(memKey(userId), JSON.stringify(nextList));
+  if (mode !== "review" && (added.length || updatedList.length || mergedCount > 0)) {
+    await env.KV.put(memKey(userId), JSON.stringify(working.slice(-200)));
   } else if (mode === "review" && pending.length) {
     const prevPend = await readIndex(env.KV, dreamPendingKey(userId));
     await env.KV.put(dreamPendingKey(userId), JSON.stringify([...pending, ...prevPend].slice(0, 30)));
@@ -293,10 +608,12 @@ Max 5 newMemories, 4 patterns, 4 optimizations. Skip duplicates of existing memo
     userId,
     mode,
     addedCount: added.length,
+    updatedCount: updatedList.length,
     pendingCount: pending.length,
     mergedCount,
     blockedCount: blocked.length,
     addedMemories: added.map((m) => ({ id: m.id, fact: m.fact, category: m.category })),
+    updatedMemories: updatedList.map((m) => ({ id: m.id, fact: m.fact, previousFact: m.previousFact || null, category: m.category })),
     pendingMemories: pending.map((m) => ({ id: m.id, fact: m.fact, category: m.category })),
     patterns,
     optimizations,
@@ -306,8 +623,8 @@ Max 5 newMemories, 4 patterns, 4 optimizations. Skip duplicates of existing memo
 
   await upsertIndex(env.KV, dreamReportsKey(userId), report, "id", 14);
   await env.KV.put(`dream_last:${userId}`, String(Date.now()));
-  if (added.length || pending.length || optimizations.length) {
-    await env.KV.put(`pending_notification:${userId}`, `Dreaming complete: +${added.length} learned, ${pending.length} pending review, ${mergedCount} merged.`);
+  if (added.length || updatedList.length || pending.length || optimizations.length) {
+    await env.KV.put(`pending_notification:${userId}`, `Dreaming complete: +${added.length} learned, ${updatedList.length} updated, ${pending.length} pending review, ${mergedCount} merged.`);
   }
   return { skipped: false, report };
 }
@@ -358,7 +675,8 @@ export async function handleDreamReview(env, auth, body) {
 
   if (decision === "approve") {
     const existing = (await env.KV.get(memKey(auth.userId), { type: "json" }).catch(() => [])) || [];
-    await env.KV.put(memKey(auth.userId), JSON.stringify([...existing, item].slice(-200)));
+    const merged = mergeOrUpdateMemory(existing, { ...item, source: "dreaming" }, 200);
+    await env.KV.put(memKey(auth.userId), JSON.stringify(merged.list));
   }
   return jsonRes({ success: true, action: "dream_review", decision, id, remainingPending: nextPending.length, schemaVersion: 2 });
 }

@@ -193,6 +193,11 @@ import {
   checkSensitiveMemory,
   inferMemoryCategory,
   selectActiveMemories,
+  extractMemorySlot,
+  mergeOrUpdateMemory,
+  extractNaturalFactCandidates,
+  rankMemoriesForQuery,
+  extractFactsWithLLMBackground,
   handleMemorySettingsGet,
   handleMemorySettingsUpdate,
   handleMemoryUpdate,
@@ -219,6 +224,17 @@ import {
   handleAgentPackRun,
   handleAgentPackInstall
 } from "./features/claude-memory-skills.js";
+import {
+  classifySearchQuery,
+  buildSearchObjective,
+  extractUrlsFromMessage,
+  webSearchExaPro,
+  webFetchExa,
+  webSearchHnAlgolia,
+  webSearchStackOverflow,
+  webSearchGoogleNewsRss,
+  fuseAndRerankSearchResults
+} from "./features/search-engine.js";
 import {
   handleOutcomeRun,
   handleOutcomeList,
@@ -2071,36 +2087,40 @@ var MemorySystem = /* @__PURE__ */ __name2(class {
       let userRow = { plan: "free", isPremium: false };
       try { userRow = await getUser(this.env, this.userId); } catch (_) {}
       const maxMem = getExplicitMemoryLimit(this.userId, userRow);
-      const norm = cleanFact.toLowerCase().replace(/\s+/g, " ");
-      const dupIdx = existing.findIndex((m) => m && String(m.fact || "").trim().toLowerCase().replace(/\s+/g, " ") === norm);
       const now = (/* @__PURE__ */ new Date()).toISOString();
-      if (dupIdx >= 0) {
-        const refreshed = { ...existing[dupIdx], updatedAt: now, ...(opts && opts.pinned !== undefined ? { pinned: !!opts.pinned } : {}) };
-        const copy = existing.slice();
-        copy[dupIdx] = refreshed;
-        await this.kv.put(key, JSON.stringify(copy));
-        return { success: true, deduplicated: true, memory: refreshed, total: copy.length, limit: maxMem, plan: userRow.plan || "free" };
-      }
-      if (maxMem !== Infinity && existing.length >= maxMem) {
+      const slotKey = extractMemorySlot(cleanFact);
+      const norm = cleanFact.toLowerCase().replace(/\s+/g, " ");
+      const isExistingExact = existing.some((m) => m && String(m.fact || "").trim().toLowerCase().replace(/\s+/g, " ") === norm);
+      const isExistingSlot = !!slotKey && existing.some((m) => m && (m.slotKey || extractMemorySlot(m.fact)) === slotKey);
+      if (!isExistingExact && !isExistingSlot && maxMem !== Infinity && existing.length >= maxMem) {
         return { success: false, error: "Explicit memory limit reached for your plan", code: "MEMORY_LIMIT", limit: maxMem, used: existing.length, plan: userRow.plan || "free" };
       }
-      const newEntry = {
+      const keep = maxMem === Infinity ? 5000 : maxMem;
+      const merged = mergeOrUpdateMemory(existing, {
         id: crypto.randomUUID(),
         fact: cleanFact,
+        slotKey,
         category: (opts && opts.category) || inferMemoryCategory(cleanFact),
-        pinned: !!(opts && opts.pinned),
+        pinned: opts && opts.pinned !== undefined ? !!opts.pinned : false,
         paused: !!(opts && opts.paused),
         source: (opts && opts.source) || "explicit",
         savedAt: now,
         updatedAt: now
-      };
-      const keep = maxMem === Infinity ? 5000 : maxMem;
-      const updated = [...existing, newEntry].slice(-keep);
-      await this.kv.put(key, JSON.stringify(updated));
-      if (this.vector) {
-        this.saveToVector(cleanFact, { type: "explicit_memory", kind: "memory", memoryId: newEntry.id, category: newEntry.category }).catch(() => {});
+      }, keep);
+      await this.kv.put(key, JSON.stringify(merged.list));
+      if (this.vector && (!merged.deduplicated || merged.updated)) {
+        this.saveToVector(merged.memory.fact, { type: "explicit_memory", kind: "memory", memoryId: merged.memory.id, category: merged.memory.category }).catch(() => {});
       }
-      return { success: true, memory: newEntry, total: updated.length, limit: maxMem, plan: userRow.plan || "free" };
+      return {
+        success: true,
+        deduplicated: !!merged.deduplicated,
+        updated: !!merged.updated,
+        replacedFact: merged.replacedFact || null,
+        memory: merged.memory,
+        total: merged.list.length,
+        limit: maxMem,
+        plan: userRow.plan || "free"
+      };
     } catch (e) {
       console.error("saveExplicitMemory error:", e.message);
       return { success: false, error: e.message };
@@ -2127,11 +2147,13 @@ var MemorySystem = /* @__PURE__ */ __name2(class {
       return { success: false, error: e.message };
     }
   }
-  async getExplicitMemoriesText() {
+  async getExplicitMemoriesText(query = "", vectorHits = []) {
     const memories = await this.listExplicitMemories();
     if (!memories || memories.length === 0) return "";
     const settings = await getMemorySettings(this.env, this.userId);
-    const active = selectActiveMemories(memories, settings, 50);
+    const active = query || (vectorHits && vectorHits.length)
+      ? rankMemoriesForQuery(memories, settings, query, vectorHits, 32)
+      : selectActiveMemories(memories, settings, 50);
     if (!active.length) return "";
     const lines = active.map((m) => "- " + m.fact).join("\n");
     return "## \u{1F9E0} What you know about this user (explicitly saved, always trust this):\n" + lines + "\n";
@@ -3111,7 +3133,15 @@ async function callGroqCompound(messages, enableWebSearch) {
 __name(callGroqCompound, "callGroqCompound");
 __name2(callGroqCompound, "callGroqCompound");
 __name22(callGroqCompound, "callGroqCompound");
-async function webSearchExa(query) {
+async function webSearchExa(query, opts = {}) {
+  try {
+    const cls = classifySearchQuery(query);
+    const objective = opts.objective || buildSearchObjective(query, cls.kind, opts.region || "in");
+    const proRes = await webSearchExaPro(query, { objective, numResults: opts.numResults || 6, timeoutMs: opts.timeoutMs || 6800, retries: opts.retries ?? 1 });
+    if (proRes && proRes.sources && proRes.sources.length) return proRes;
+  } catch (e) {
+    console.error("webSearchExaPro err:", e && e.message);
+  }
   const endpoint = "https://mcp.exa.ai/mcp";
   const headers = {
     "Content-Type": "application/json",
@@ -3547,59 +3577,18 @@ async function webSearchWikipediaLang(query, lang = "en") {
   } catch (_) {}
   return null;
 }
-async function performWebSearchUncached(query) {
+async function performWebSearchUncached(query, opts = {}) {
   const today = (/* @__PURE__ */ new Date()).toISOString().split("T")[0];
   const q = String(query || "").trim();
-  const isSchoolTextbookQuery = /\b(book|textbook|chapter|paath|path|syllabus|ncert|cbse|up\s*board|icse|state\s*board|class\s*\d+|grade\s*\d+|hindi\s*book|english\s*book|math\s*book)\b/i.test(q);
-  const isEvergreenEdu = isSchoolTextbookQuery || /\b(summary|notes|poem|kavita|essay|tutorial|docs|documentation|guide|meaning|definition|formula|theorem|biography|history of)\b/i.test(q);
-  const isWeatherQuery = /\b(weather|temperature|temp|baarish|mausam|aaj ka mausam)\b/i.test(q);
-  const isNewsQuery = !isEvergreenEdu && /\b(news|breaking|headline|headlines|score|match|cricket|ipl|election|price|stock|share|crypto|today|aaj|abhi|current events|recent news|live update)\b/i.test(q);
-  const cleanEduQuery = q
-    .replace(/\b(web\s*search|google\s*search|online\s*search|search\s*karke|search\s*karo|karke\s*do|khojo|latest|new)\b/ig, " ")
-    .replace(/\s+/g, " ")
-    .trim() || q;
-  let searchQuery = isEvergreenEdu ? cleanEduQuery : q;
-  if (isWeatherQuery) searchQuery = q + " current conditions " + today;
-  else if (isNewsQuery) searchQuery = q + " " + today;
-  const wikiQuery = cleanEduQuery.replace(/\b(today|breaking|right now|summary|do|ka|ki|ke|ko|se|mein)\b/ig, " ").replace(/\s+/g, " ").trim() || cleanEduQuery;
-  const UA = { "User-Agent": "NexusAI/8.2 (+https://nexus-a1.apikeyakhilka.workers.dev; research-bot)", "Accept": "application/json, text/xml, */*" };
-
-  if (isNewsQuery) {
-    // Live news fast-lane: clean unwrapped RSS (<0.5s) avoids waiting 20s on Exa timeouts
-    const bingRes = await webSearchBingNews(searchQuery, UA);
-    if (bingRes && bingRes.sources && bingRes.sources.length > 0) {
-      console.log("✅ Web Search: Bing News");
-      return bingRes;
-    }
-    try {
-      const rssResult = await webSearchRSS(searchQuery);
-      if (rssResult && rssResult.sources && rssResult.sources.length > 0) {
-        console.log("✅ Web Search: Google News");
-        return rssResult;
-      }
-    } catch (e) { console.error("RSS failed:", e && e.message); }
-  }
-
-  // Primary free, high-signal full-text web search for non-news / edu queries
-  if (!isNewsQuery) {
-    try {
-      const exaResult = await webSearchExa(searchQuery);
-      if (exaResult && exaResult.content && exaResult.content.length > 60) {
-        console.log("✅ Web Search: Exa");
-        return exaResult;
-      }
-    } catch (e) { console.error("Exa MCP failed:", e && e.message); }
-  }
-
-  try {
-    const geminiResult = await webSearchGeminiFlash(searchQuery);
-    if (geminiResult && geminiResult.content && geminiResult.content.length > 50) return geminiResult;
-  } catch (e) { console.error("Gemini Flash failed:", e && e.message); }
-
-  try {
-    const groqResult = await callGroqCompound([{ role: "user", content: searchQuery }], true);
-    if (groqResult && groqResult.content && groqResult.content.length > 50) return groqResult;
-  } catch (e) { console.error("Groq Compound failed:", e && e.message); }
+  const searchMode = ["fast", "fusion", "deep"].includes(String(opts.searchMode || "fusion").toLowerCase())
+    ? String(opts.searchMode || "fusion").toLowerCase()
+    : "fusion";
+  const region = String(opts.region || "in").toLowerCase() === "global" ? "global" : "in";
+  const cls = classifySearchQuery(q);
+  const objective = buildSearchObjective(cls.cleanQuery, cls.kind, region);
+  const newsQuery = cls.isNews ? (cls.cleanQuery + " " + today) : cls.cleanQuery;
+  const searchQuery = cls.isWeather ? (cls.cleanQuery + " current conditions " + today) : (cls.isNews ? newsQuery : cls.cleanQuery);
+  const UA = { "User-Agent": "NexusAI/9.0 (+https://nexus-a1.apikeyakhilka.workers.dev; research-bot)", "Accept": "application/json, text/xml, */*" };
 
   const isRelevantSearchHit = (rawQ, hit) => {
     if (!hit || !hit.content || hit.content.length < 40) return false;
@@ -3610,42 +3599,117 @@ async function performWebSearchUncached(query) {
     const matched = tokens.filter((t) => hay.includes(t));
     return matched.length >= (tokens.length >= 2 ? 2 : 1) || (tokens.length >= 2 && matched.length >= 1 && (hit.sources || []).some((s) => String(s.title || "").toLowerCase().includes(matched[0])));
   };
-  // Non-news evergreen fallbacks (Wikipedia EN/HI + DuckDuckGo — NEVER News RSS, NEVER irrelevant hits, NEVER for textbook chapters!)
-  if (!isNewsQuery && !isSchoolTextbookQuery) {
-    try {
-      const wikiResult = await webSearchWikipedia(wikiQuery);
-      if (isRelevantSearchHit(q, wikiResult)) {
-        console.log("✅ Web Search: Wikipedia");
-        return wikiResult;
-      }
-    } catch (e) { console.error("Wikipedia failed:", e && e.message); }
 
-    if (/[\u0900-\u097F]/.test(q) || /\b(hindi|ncert|cbse|up board|ganga|bharat|india|itihas|kavit[aā])\b/i.test(q)) {
-      const hiWiki = await webSearchWikipediaLang(wikiQuery, "hi");
-      if (isRelevantSearchHit(q, hiWiki)) return hiWiki;
+  // Parallel multi-source fusion (free keyless Exa MCP + RSS + HN + StackOverflow + Wikipedia)
+  const tasks = [];
+  const exaTimeout = searchMode === "deep" ? 8000 : (searchMode === "fast" ? 4500 : 6500);
+  const exaCount = searchMode === "deep" ? 8 : 6;
+
+  if (cls.isNews) {
+    tasks.push(webSearchBingNews(newsQuery, UA).then((r) => (r ? { ...r, engine: "bing_news" } : null)));
+    tasks.push(webSearchGoogleNewsRss(newsQuery, { region, lang: "en", timeoutMs: 4800 }));
+    if (cls.hasDevanagari || cls.isHinglish) {
+      tasks.push(webSearchGoogleNewsRss(cls.cleanQuery, { region: "in", lang: "hi", timeoutMs: 4800 }));
     }
+    if (searchMode !== "fast") {
+      tasks.push(webSearchExaPro(newsQuery, { objective, numResults: exaCount, timeoutMs: exaTimeout, retries: 1 }));
+    }
+  } else if (cls.isSchoolTextbook) {
+    tasks.push(webSearchExaPro(searchQuery, { objective, numResults: exaCount, timeoutMs: exaTimeout, retries: 1 }));
+    if (searchMode === "deep" && !/ncert|cbse/i.test(searchQuery)) {
+      tasks.push(webSearchExaPro(searchQuery + " NCERT CBSE chapter summary", { objective, numResults: 5, timeoutMs: exaTimeout, retries: 0 }));
+    }
+  } else if (cls.isTech || cls.isComparison) {
+    tasks.push(webSearchExaPro(searchQuery, { objective, numResults: exaCount, timeoutMs: exaTimeout, retries: 1 }));
+    if (searchMode !== "fast") {
+      tasks.push(webSearchHnAlgolia(cls.cleanQuery, { limit: 6, timeoutMs: 4500, recent: /latest|2026|2025|new/i.test(cls.cleanQuery) }));
+      if (cls.isTech && !cls.isComparison) {
+        tasks.push(webSearchStackOverflow(cls.cleanQuery, { limit: 5, timeoutMs: 4500 }));
+      }
+    }
+  } else {
+    tasks.push(webSearchExaPro(searchQuery, { objective, numResults: exaCount, timeoutMs: exaTimeout, retries: 1 }));
+    if (searchMode !== "fast") {
+      tasks.push(webSearchWikipediaLang(cls.wikiQuery, "en").then((r) => (isRelevantSearchHit(q, r) ? { ...r, engine: "wiki_en" } : null)));
+      if (cls.isIndianOrHindi) {
+        tasks.push(webSearchWikipediaLang(cls.wikiQuery, "hi").then((r) => (isRelevantSearchHit(q, r) ? { ...r, engine: "wiki_hi" } : null)));
+      }
+    }
+  }
 
+  const settled = await Promise.allSettled(tasks);
+  const engineResults = settled.filter((s) => s.status === "fulfilled" && s.value).map((s) => s.value);
+
+  // In Deep mode, enrich with full Markdown page read of the top #1 canonical URL via keyless web_fetch_exa
+  let fused = fuseAndRerankSearchResults(cls.cleanQuery, engineResults, {
+    cls,
+    maxSources: searchMode === "deep" ? 10 : 8
+  });
+
+  if (searchMode === "deep" && fused && fused.sources && fused.sources[0] && fused.sources[0].url && !/wikipedia\.org$/i.test(fused.sources[0].domain || "")) {
     try {
-      const ddgResult = await webSearchDuckDuckGo(cleanEduQuery);
+      const topFetch = await webFetchExa([fused.sources[0].url], { maxCharacters: 4500, timeoutMs: 5500, retries: 0 });
+      if (topFetch && topFetch.content && topFetch.content.length > 120) {
+        engineResults.push({
+          source: "Exa Page Reader",
+          engine: "exa_fetch",
+          content: topFetch.content,
+          sources: [{ title: topFetch.title || fused.sources[0].title, url: topFetch.url || fused.sources[0].url, snippet: topFetch.content.slice(0, 320), engine: "exa_fetch" }]
+        });
+        fused = fuseAndRerankSearchResults(cls.cleanQuery, engineResults, { cls, maxSources: 10 });
+      }
+    } catch (_) {}
+  }
+
+  if (fused && fused.sources && fused.sources.length >= 2) {
+    console.log("✅ Web Search Fusion:", fused.source, "(" + fused.sources.length + " sources)");
+    return { ...fused, mode: searchMode, region };
+  }
+
+  // Fallback high-precision engines if parallel free engines returned empty or <2 sources
+  const fallbackPool = [];
+  if (fused) fallbackPool.push(...engineResults);
+  try {
+    const geminiResult = await webSearchGeminiFlash(searchQuery);
+    if (geminiResult && geminiResult.content && geminiResult.content.length > 50) {
+      fallbackPool.push({ ...geminiResult, engine: "gemini_grounding" });
+    }
+  } catch (e) { console.error("Gemini Flash failed:", e && e.message); }
+
+  if (!fallbackPool.some((r) => r && r.sources && r.sources.length)) {
+    try {
+      const groqResult = await callGroqCompound([{ role: "user", content: searchQuery }], true);
+      if (groqResult && groqResult.content && groqResult.content.length > 50) {
+        fallbackPool.push({ ...groqResult, engine: "groq_compound" });
+      }
+    } catch (e) { console.error("Groq Compound failed:", e && e.message); }
+  }
+
+  if (!cls.isNews && !cls.isSchoolTextbook && !fallbackPool.length) {
+    try {
+      const ddgResult = await webSearchDuckDuckGo(cls.cleanQuery);
       if (ddgResult && ddgResult.content && ddgResult.content.length > 40) {
-        console.log("✅ Web Search: DuckDuckGo");
-        return ddgResult;
+        fallbackPool.push({ ...ddgResult, engine: "ddg" });
       }
     } catch (e) { console.error("DuckDuckGo failed:", e && e.message); }
   }
 
+  const finalFused = fuseAndRerankSearchResults(cls.cleanQuery, fallbackPool, { cls, maxSources: searchMode === "deep" ? 10 : 8 });
+  if (finalFused) return { ...finalFused, mode: searchMode, region };
   console.log("⚠️ All search sources failed");
   return null;
 }
 __name(performWebSearchUncached, "performWebSearchUncached");
-function normalizeSearchCacheKey(query) {
+function normalizeSearchCacheKey(query, opts = {}) {
   const today = (/* @__PURE__ */ new Date()).toISOString().split("T")[0];
-  const normalized = String(query).toLowerCase().trim().replace(/\s+/g, " ").substring(0, 200);
-  return "search_cache:" + today + ":" + normalized;
+  const mode = String(opts.searchMode || "fusion").toLowerCase();
+  const region = String(opts.region || "in").toLowerCase();
+  const normalized = String(query).toLowerCase().trim().replace(/\s+/g, " ").substring(0, 180);
+  return "search_cache_v2:" + today + ":" + mode + ":" + region + ":" + normalized;
 }
 __name(normalizeSearchCacheKey, "normalizeSearchCacheKey");
-async function performWebSearch(query) {
-  const cacheKey = normalizeSearchCacheKey(query);
+async function performWebSearch(query, opts = {}) {
+  const cacheKey = normalizeSearchCacheKey(query, opts);
   try {
     if (env.KV) {
       const cached = await env.KV.get(cacheKey, { type: "json" });
@@ -3659,7 +3723,7 @@ async function performWebSearch(query) {
   } catch (e) {
     console.error("Search cache read error:", e.message);
   }
-  const result = await performWebSearchUncached(query);
+  const result = await performWebSearchUncached(query, opts);
   if (result && result.content && env.KV) {
     try {
       await env.KV.put(cacheKey, JSON.stringify(result), { expirationTtl: 600 });
@@ -7247,6 +7311,14 @@ function extractImageGenPrompt(message) {
 async function ultimateChatHandler(env2, message, context, userId, sessionId, ip, mode, options = {}) {
   const ultra = new UltraStream({ requestId: typeof newRequestId === "function" ? newRequestId() : null });
   const stream = ultra.create();
+  const deferPersist = (fn) => {
+    const p = Promise.resolve().then(fn).catch((err) => console.error("deferPersist err:", err && err.message));
+    if (options.ctx && typeof options.ctx.waitUntil === "function") {
+      options.ctx.waitUntil(p);
+      return Promise.resolve();
+    }
+    return p;
+  };
   const processPromise = async function() {
     let fullResponse = "";
     try {
@@ -7382,10 +7454,10 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
         else if (/\b(utc)\b/i.test(_preMsgLower)) clockLine = "Current time in **UTC:** " + nowInfo.utcString + " · **India (IST):** " + nowInfo.istString + " (" + nowInfo.full + ").";
         else if (!/\b(india|ist|abhi|baj|samay|tarikh)\b/i.test(_preMsgLower)) clockLine = "**India (IST):** " + nowInfo.istString + "\n**UTC:** " + nowInfo.utcString + "\n**Date:** " + nowInfo.full;
         ultra.chunk(clockLine);
+        ultra.done(clockLine, { intent: "live_clock", model: "NEXUS Core", conversationId: options.conversationId || null, memoriesUsed: 0, thinking_steps: [{ title: "Live clock", detail: "Instant world clock lookup", status: "done" }] });
         if (userId !== "anonymous" && !options.temporary) {
-          await addMessage(env2, ip, userId, sessionId, message, clockLine, false).catch(() => {});
+          await deferPersist(() => addMessage(env2, ip, userId, sessionId, message, clockLine, false));
         }
-        ultra.done(clockLine, { intent: "live_clock", model: "NEXUS Core", conversationId: options.conversationId || null, thinking_steps: [{ title: "Live clock", detail: "Instant world clock lookup", status: "done" }] });
         return clockLine;
       }
       const _sseRouteInfo = pickAutoModelRoute(message, options.effort || "medium", "general", options.deepResearch === true);
@@ -7787,7 +7859,11 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
       }
       let enrichedContext = context || "";
       let streamSources = [];
+      let streamEnginesUsed = [];
       let streamThinkingSteps = [{ title: "Plan", detail: String((decision && decision.intent) || "chat"), status: "done" }];
+      if (options.memoriesUsed && options.memoriesUsed > 0) {
+        streamThinkingSteps.push({ title: "Memory", detail: options.memoriesUsed + " personal memories active", status: "done" });
+      }
       // PHASE9_STREAM_PARITY — memory inject (match non-stream)
       try {
         if (!options.memoryAlreadyInjected && userId && userId !== "anonymous" && typeof MemorySystem === "function") {
@@ -7837,16 +7913,36 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
           }
         }
       }
+      // Auto Webpage Reader via keyless Exa web_fetch_exa when user pastes a URL
+      const _urlInfo = !_preSkipRouters ? extractUrlsFromMessage(message) : { urls: [], shouldAutoFetch: false };
+      if (_urlInfo.shouldAutoFetch && _urlInfo.urls.length && streamSources.length === 0) {
+        try {
+          const _domLabel = _urlInfo.urls.map((u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return u; } }).join(", ");
+          ultra.thinking("Reading webpage: " + _domLabel);
+          const _fetched = await webFetchExa(_urlInfo.urls, { maxCharacters: 6500, timeoutMs: 7000, retries: 1 });
+          if (_fetched && _fetched.content && _fetched.content.length > 60) {
+            streamEnginesUsed = ["Exa Page Reader"];
+            streamSources = normalizeWebSources([{ title: _fetched.title || _domLabel, url: _fetched.url || _urlInfo.urls[0], snippet: _fetched.content.slice(0, 260) }]);
+            enrichedContext = "\n\n**LIVE WEBPAGE CONTENT (" + _domLabel + "):**\n" + _fetched.content + "\n\n" + enrichedContext + "\n\n**CITE SOURCE:** Answer directly from the fetched webpage content above and cite [1] (" + (_fetched.url || _urlInfo.urls[0]) + ").";
+            streamThinkingSteps.push({ title: "Page read", detail: _domLabel + " (" + Math.round(_fetched.content.length / 100) / 10 + "k chars)", status: "done" });
+            streamNeedSearch = false;
+          }
+        } catch (urlErr) { console.error("auto web_fetch_exa err:", urlErr && urlErr.message); }
+      }
       if (streamNeedSearch && streamSources.length === 0) {
-        const searchResult = await performWebSearch(effectiveSearchQuery);
+        const _sMode = options.searchMode || "fusion";
+        const _sRegion = options.searchRegion || "in";
+        ultra.thinking(_sMode === "deep" ? "Running deep multi-source search + page read..." : (_sMode === "fast" ? "Searching fast web sources..." : "Fusing live web sources..."));
+        const searchResult = await performWebSearch(effectiveSearchQuery, { searchMode: _sMode, region: _sRegion });
         if (searchResult) {
           ultra.searchResult(searchResult.source, searchResult.content);
           streamSources = normalizeWebSources(searchResult.sources || []);
+          streamEnginesUsed = Array.isArray(searchResult.enginesUsed) ? searchResult.enginesUsed : [searchResult.source];
           const searchNote = "\n\n**WEB SEARCH (" + searchResult.source + ") for \"" + effectiveSearchQuery.slice(0, 140) + "\":**\n" + searchResult.content + "\n\n";
           enrichedContext = searchNote + enrichedContext;
           const _doms = [...new Set(streamSources.map((s) => { try { return new URL(s.url).hostname.replace(/^www\./, ""); } catch { return ""; } }).filter(Boolean))].slice(0, 4);
           if (_doms.length) ultra.thinking("Reading " + _doms.join(", ") + (streamSources.length > _doms.length ? " +" + (streamSources.length - _doms.length) + " more" : ""));
-          streamThinkingSteps.push({ title: "Web search", detail: (_doms.length ? _doms.join(", ") : searchResult.source) + " (" + streamSources.length + " sources)", status: "done" });
+          streamThinkingSteps.push({ title: "Web fusion", detail: (_doms.length ? _doms.join(", ") : searchResult.source) + " (" + streamSources.length + " sources)", status: "done" });
           if (streamSources.length) {
             const citationList = streamSources.map((source, index) => "[" + (index + 1) + "] " + source.title + " — " + source.url).join("\n");
             enrichedContext += "\n\n**CITE SOURCES:** Ground your answer directly in the search results above. Add numbered citations like [1] immediately after claims supported by the matching source. If the search results identify a specific chapter title, book, or fact, use that exact verified detail instead of guessing. Use only these sources:\n" + citationList;
@@ -7879,7 +7975,18 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
       const finalPrompt = streamSystem + "\n\n" + streamUser;
       const messages = [{ role: "system", content: streamSystem }, { role: "user", content: streamUser }];
       const gen = quantumStreamGenerator(messages, finalPrompt, { enableWebSearch: streamNeedSearch && streamSources.length === 0 });
-      fullResponse = await quantumStreaming(gen, ultra, mode, { intent: decision.intent, isAdmin: !!options.isAdmin, conversationId: options.conversationId || null, model: maskPublicModel("gemini", !!options.isAdmin), sources: streamSources, searchPerformed: streamSources.length > 0, thinking_steps: typeof streamThinkingSteps !== "undefined" ? streamThinkingSteps : [] }, async (answerText) => {
+      fullResponse = await quantumStreaming(gen, ultra, mode, {
+        intent: decision.intent,
+        isAdmin: !!options.isAdmin,
+        conversationId: options.conversationId || null,
+        model: maskPublicModel("gemini", !!options.isAdmin),
+        sources: streamSources,
+        enginesUsed: streamEnginesUsed,
+        memoriesUsed: options.memoriesUsed || 0,
+        memoryPreview: Array.isArray(options.memoryPreview) ? options.memoryPreview.slice(0, 6) : [],
+        searchPerformed: streamSources.length > 0,
+        thinking_steps: typeof streamThinkingSteps !== "undefined" ? streamThinkingSteps : []
+      }, async (answerText) => {
         const trimmedMessage = String(message || "").trim();
         const isSmallTalk = /^(?:hi|hello|hey|thanks|thank you|ok|okay|bye)[.!?\s]*$/i.test(trimmedMessage);
         const relatedQuestions = trimmedMessage.length > 30 && !isSmallTalk
@@ -7888,24 +7995,30 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
         return { relatedQuestions };
       });
       if (fullResponse && userId !== "anonymous" && !options.temporary) {
-        await addMessage(env2, ip, userId, sessionId, message, fullResponse, false);
-        if (options.conversationId) {
-          try {
-            const _sm = new MemorySystem(env2, userId, options.supabase || null);
-            const _nextM = [...(options.existingMessages || []), { role: "user", content: String(message) }, { role: "assistant", content: String(fullResponse) }];
-            await _sm.saveChatToSupabase(options.conversationId, _nextM, options.conversationTitle || String(message).slice(0, 80));
-          } catch (_) {}
-        }
-        try {
-          await appendHistoryRecallIndex(env2, userId, { conversationId: options.conversationId || null, title: options.conversationTitle || String(message).slice(0, 60), user: String(message).slice(0, 500), assistant: String(fullResponse).slice(0, 700) });
-        } catch (_) {}
-        await saveToVectorDB(env2, userId, message, {
-          response: fullResponse.substring(0, 500),
-          type: "chat",
-          kind: "chat_turn",
-          conversationId: options.conversationId || null,
-          title: options.conversationTitle || String(message).slice(0, 60),
-          intent: decision.intent
+        const _persistUserMsg = String(message);
+        const _persistAiMsg = String(fullResponse);
+        const _persistIntent = decision.intent;
+        await deferPersist(async () => {
+          await Promise.allSettled([
+            addMessage(env2, ip, userId, sessionId, _persistUserMsg, _persistAiMsg, false),
+            options.conversationId ? (async () => {
+              const _sm = new MemorySystem(env2, userId, options.supabase || null);
+              const _nextM = [...(options.existingMessages || []), { role: "user", content: _persistUserMsg }, { role: "assistant", content: _persistAiMsg }];
+              await _sm.saveChatToSupabase(options.conversationId, _nextM, options.conversationTitle || _persistUserMsg.slice(0, 80));
+            })() : Promise.resolve(),
+            appendHistoryRecallIndex(env2, userId, { conversationId: options.conversationId || null, title: options.conversationTitle || _persistUserMsg.slice(0, 60), user: _persistUserMsg.slice(0, 500), assistant: _persistAiMsg.slice(0, 700) }),
+            saveToVectorDB(env2, userId, _persistUserMsg, {
+              response: _persistAiMsg.substring(0, 500),
+              type: "chat",
+              kind: "chat_turn",
+              conversationId: options.conversationId || null,
+              title: options.conversationTitle || _persistUserMsg.slice(0, 60),
+              intent: _persistIntent
+            }),
+            !_preSkipRouters ? extractFactsWithLLMBackground(env2, userId, _persistUserMsg, _persistAiMsg, {
+              runLLM: (p, msgs, o) => quantumAIOrchestrator(p, msgs, { ...o, webSearch: false, priority: "speed" })
+            }) : Promise.resolve()
+          ]);
         });
       }
     } catch (e) {
@@ -10756,9 +10869,15 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   if (!message || !String(message).trim()) {
     return apiError("EMPTY_MESSAGE", "message is required", 400);
   }
+  const _msgTrimPre = String(message || "").trim();
+  const _isInstantPre = !body.skillId && !body.skill && !body.botId && !/[@/]/.test(_msgTrimPre) && (
+    /^(?:what(?:'s| is)?(?: the)?(?: current)? time(?: is it)?(?: right now| now| today)?|current (?:time|date)|what(?:'s| is) today(?:'s)? date)(?: in (?:india|ist|utc|london|gmt|dubai|singapore|tokyo|sydney|new york|nyc|est|pst|california|delhi|mumbai))?[?!.\s]*$/i.test(_msgTrimPre) ||
+    /^(?:abhi )?(?:kitn[ae]|kya) (?:baj(?:a|e)|time|samay|tarikh|date)(?: hai| hua hai| ho raha hai)?[?!.\s]*$/i.test(_msgTrimPre) ||
+    /^(?:(?:hi+|hello+|hey+|hlo+|yo+|sup+|namaste|hola)(?:\s+(?:bhai|yaar|bro|buddy|nexus|there|friend))?[!,.\s]*)*(?:good\s+(?:morning|afternoon|evening|night)|kaise\s+(?:ho|hain)(?:\s+(?:bhai|yaar|bro))?|kya\s+haal(?:\s+hai)?|how\s+are\s+you|what'?s\s+up|thanks?|thank\s+you|thx|ok(?:ay)?|bye|cool|nice|hi+|hello+|hey+|namaste)[.!?\s]*$/i.test(_msgTrimPre)
+  );
   let _activeBotMeta = null;
   let _botPrefix = "";
-  if (auth.userId && auth.userId !== "anonymous") {
+  if (!_isInstantPre && auth.userId && auth.userId !== "anonymous") {
     try {
       const skilled = await applyUserSkills(env2, auth.userId, message, body.skillId || body.skill || null);
       if (skilled) message = skilled;
@@ -10842,25 +10961,18 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     _projectContext = _botPrefix + (_projectContext ? "\n\n" + _projectContext : "");
   }
   const effectiveStyle = responseStyle !== "normal" ? responseStyle : (_projectStyle || "normal");
-  // PHASE4_MEMORY_SHIP — extract & await explicit + personal facts (English & Hinglish; skip temporary/questions)
-  if (!isTemporaryChat && message && auth.userId && auth.userId !== "anonymous") {
-    const _rawMemMsg = String(message).trim();
-    const _looksLikeQ = /[?？]\s*$/.test(_rawMemMsg) || /\b(kya|what|who|kaun|where|kahan|when|kab|batao|tell me|do you remember|yaad hai)\b/i.test(_rawMemMsg);
-    const _isExplicitMem = /\b(remember|yaad\s*rakh|yaad rakhna|yaad rakho)\b/i.test(_rawMemMsg);
-    const _isPersonalFact = !_looksLikeQ && _rawMemMsg.length <= 240 && (
-      /\b(mere|meri|mera)\s+(?:father|papa|dad|mother|mummy|mom|brother|bhai|sister|behen|wife|husband|friend|dost|naam|name)\b/i.test(_rawMemMsg) ||
-      /\bmy\s+(?:father|dad|mother|mom|brother|sister|wife|husband|friend|name)(?:\x27s\s+name)?\s+is\b/i.test(_rawMemMsg) ||
-      /\b(?:i live in|main\s+\w+\s+m(?:e|ein)\s+reht[ai])\b/i.test(_rawMemMsg)
-    );
-    if (_isExplicitMem && !_looksLikeQ || _isPersonalFact) {
+  // PHASE4_MEMORY_SHIP v2 — expanded Hinglish/English fact extraction + slot contradiction resolution (honors autoSave!)
+  if (!isTemporaryChat && !_isInstantPre && message && auth.userId && auth.userId !== "anonymous") {
+    const _memCands = extractNaturalFactCandidates(String(message).trim());
+    if (_memCands.length > 0) {
       try {
-        let fact = _rawMemMsg;
-        const mFact = fact.match(/\b(?:remember(?:\s+that)?|yaad\s*rakh(?:na|o)?)\s*[:,\-]?\s*(.+)$/i);
-        if (mFact && mFact[1] && mFact[1].trim().length >= 3) fact = mFact[1].trim();
-        fact = fact.replace(/[.!?]+$/, "").trim();
-        if (fact.length >= 3) {
+        const _autoMemSettings = await getMemorySettings(env2, auth.userId);
+        if (_autoMemSettings.enabled !== false) {
           const memSystemAuto = new MemorySystem(env2, auth.userId, auth.supabase);
-          await memSystemAuto.saveExplicitMemory(fact).catch((e) => console.error("auto memory save failed:", e.message));
+          for (const _mc of _memCands) {
+            if (_mc.source === "auto" && _autoMemSettings.autoSave === false) continue;
+            await memSystemAuto.saveExplicitMemory(_mc.fact, { source: _mc.source }).catch((e) => console.error("auto memory save failed:", e.message));
+          }
         }
       } catch (eMemSave) {
         console.error("PHASE4 memory save", eMemSave && eMemSave.message);
@@ -10908,34 +11020,44 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     let _sConvMeta = (!isTemporaryChat && auth.userId && auth.userId !== "anonymous")
       ? { id: body.conversationId || crypto.randomUUID(), msgs: [], title: body.title || String(message || "").substring(0, 80) || "New Chat" }
       : null;
+    let _sMemUsed = 0;
+    let _sMemPreview = [];
+    const _searchMode = ["fast", "fusion", "deep"].includes(String(body.searchMode || request.headers.get("X-Search-Mode") || "fusion").toLowerCase())
+      ? String(body.searchMode || request.headers.get("X-Search-Mode") || "fusion").toLowerCase()
+      : "fusion";
+    const _searchRegion = String(body.searchRegion || request.headers.get("X-Search-Region") || "in").toLowerCase() === "global" ? "global" : "in";
     try {
       if (!_skipHeavyContext && auth.userId && auth.userId !== "anonymous") {
         const streamMem = new MemorySystem(env2, auth.userId, auth.supabase);
-        if (body.conversationId) {
-          const existingConv = await streamMem.getChatFromSupabase(body.conversationId);
-          if (existingConv && Array.isArray(existingConv.messages)) {
-            _sConvMeta.msgs = existingConv.messages;
-            if (existingConv.title) _sConvMeta.title = existingConv.title;
-            const hist = existingConv.messages.slice(-20).map((m) => (m.role || "user") + ": " + String(m.content || "").substring(0, 500)).join("\n");
-            if (hist && !context.includes("## Previous Conversation")) context = context + "\n\n**Conversation history:**\n" + hist;
-          }
+        const [existingConv, factsRaw, memSettingsStream, vecMemHits] = await Promise.all([
+          body.conversationId ? streamMem.getChatFromSupabase(body.conversationId).catch(() => null) : Promise.resolve(null),
+          streamMem.listExplicitMemories(),
+          getMemorySettings(env2, auth.userId),
+          streamMem.vector ? Promise.race([streamMem.searchVector(message, 6), new Promise((r) => setTimeout(() => r([]), 1600))]).catch(() => []) : Promise.resolve([])
+        ]);
+        if (existingConv && Array.isArray(existingConv.messages)) {
+          _sConvMeta.msgs = existingConv.messages;
+          if (existingConv.title) _sConvMeta.title = existingConv.title;
+          const hist = existingConv.messages.slice(-20).map((m) => (m.role || "user") + ": " + String(m.content || "").substring(0, 500)).join("\n");
+          if (hist && !context.includes("## Previous Conversation")) context = context + "\n\n**Conversation history:**\n" + hist;
         }
-        const factsRaw = await streamMem.listExplicitMemories();
-        const memSettingsStream = await getMemorySettings(env2, auth.userId);
-        const facts = selectActiveMemories(factsRaw, memSettingsStream, 50);
+        const facts = rankMemoriesForQuery(factsRaw, memSettingsStream, message, vecMemHits, 50);
         if (Array.isArray(facts) && facts.length) {
           let userRowMem = { plan: "free", isPremium: false };
           try { userRowMem = await getUser(env2, auth.userId); } catch (_) {}
           const memCap = getExplicitMemoryLimit(auth.userId, userRowMem);
-          const cap = memCap === Infinity ? 50 : Math.min(memCap, 50);
-          const lines = facts.slice(0, cap).map((m) => "- " + String(m && m.fact != null ? m.fact : m).substring(0, 300));
-          context = context + "\n\n**User memory (explicit facts — always trust these):**\n" + lines.join("\n");
+          const cap = memCap === Infinity ? 40 : Math.min(memCap, 32);
+          const picked = facts.slice(0, cap);
+          _sMemUsed = picked.length;
+          _sMemPreview = picked.slice(0, 6).map((m) => String(m && m.fact != null ? m.fact : m).substring(0, 120));
+          const lines = picked.map((m) => "- " + String(m && m.fact != null ? m.fact : m).substring(0, 300));
+          context = context + "\n\n**User memory (explicit facts — always trust these; prefer newest updated values):**\n" + lines.join("\n");
         }
       }
     } catch (streamCtxErr) {
       console.error("stream context enrich", streamCtxErr && streamCtxErr.message);
     }
-    const { stream, processPromise } = await ultimateChatHandler(env2, message, context, auth.userId, sessionId, ip, streamMode, { image: image || null, memoryAlreadyInjected: true, deepResearch: body.deepResearch === true || body.mode === "deep_research", style: effectiveStyle, effort: responseEffort, temporary: isTemporaryChat, autoRoute: body.autoRoute !== false, autoClarify: body.autoClarify !== false, asCanvas: body.asCanvas !== false, hasProject: !!body.projectId, hasClarifyAnswers: !!body.clarifyAnswers, isAdmin: isVerifiedAdminAuth(auth), conversationId: _sConvMeta ? _sConvMeta.id : null, conversationTitle: _sConvMeta ? _sConvMeta.title : null, existingMessages: _sConvMeta ? _sConvMeta.msgs : [], supabase: auth.supabase || null });
+    const { stream, processPromise } = await ultimateChatHandler(env2, message, context, auth.userId, sessionId, ip, streamMode, { ctx, searchMode: _searchMode, searchRegion: _searchRegion, memoriesUsed: _sMemUsed, memoryPreview: _sMemPreview, image: image || null, memoryAlreadyInjected: true, deepResearch: body.deepResearch === true || body.mode === "deep_research", style: effectiveStyle, effort: responseEffort, temporary: isTemporaryChat, autoRoute: body.autoRoute !== false, autoClarify: body.autoClarify !== false, asCanvas: body.asCanvas !== false, hasProject: !!body.projectId, hasClarifyAnswers: !!body.clarifyAnswers, isAdmin: isVerifiedAdminAuth(auth), conversationId: _sConvMeta ? _sConvMeta.id : null, conversationTitle: _sConvMeta ? _sConvMeta.title : null, existingMessages: _sConvMeta ? _sConvMeta.msgs : [], supabase: auth.supabase || null });
     ctx.waitUntil(processPromise);
     return new Response(stream, { headers: { ...CORS_HEADERS, "Content-Type": "text/event-stream", "Cache-Control": "no-cache", "Connection": "keep-alive", "X-Stream-Mode": streamMode, "X-Schema-Version": "2", ...rateLimitHeaders(typeof globalThis !== "undefined" ? globalThis.__nexusLastRateLimit : null) } });
   }
@@ -10997,9 +11119,12 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   try {
     if (!isTemporaryChat && auth.userId && auth.userId !== "anonymous") {
       const memInject = new MemorySystem(env2, auth.userId, auth.supabase);
-      const factsRaw = await memInject.listExplicitMemories();
-      const memSettingsChat = await getMemorySettings(env2, auth.userId);
-      const facts = selectActiveMemories(factsRaw, memSettingsChat, 50);
+      const [factsRaw, memSettingsChat, vecHitsChat] = await Promise.all([
+        memInject.listExplicitMemories(),
+        getMemorySettings(env2, auth.userId),
+        memInject.vector ? Promise.race([memInject.searchVector(message, 6), new Promise((r) => setTimeout(() => r([]), 1500))]).catch(() => []) : Promise.resolve([])
+      ]);
+      const facts = rankMemoriesForQuery(factsRaw, memSettingsChat, message, vecHitsChat, 50);
       if (Array.isArray(facts) && facts.length) {
         let userRowMem = { plan: "free", isPremium: false };
         try { userRowMem = await getUser(env2, auth.userId); } catch (_) {}

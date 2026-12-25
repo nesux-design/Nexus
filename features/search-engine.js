@@ -1,0 +1,690 @@
+/**
+ * NEXUS Pro Search Engine — Keyless Exa MCP (web_search_exa + web_fetch_exa)
+ * + Parallel Multi-Source Fusion, Canonical Dedup & Authority/Freshness Reranking.
+ *
+ * Zero-dependency, Cloudflare Workers & Node 22 compatible.
+ * Never calls KV.list() and never stores secrets in source.
+ */
+
+const EXA_MCP_ENDPOINT = "https://mcp.exa.ai/mcp";
+const DEFAULT_UA = "NexusAI/9.0 (+https://nexus-a1.apikeyakhilka.workers.dev)";
+
+const TRACKING_PARAMS = new Set([
+  "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "utm_id",
+  "fbclid", "gclid", "dclid", "msclkid", "mc_cid", "mc_eid", "igshid", "ref_src", "spm"
+]);
+
+const HIGH_AUTHORITY_DOMAINS = [
+  // Official tech & standards
+  "developers.cloudflare.com", "developer.mozilla.org", "react.dev", "nextjs.org",
+  "nodejs.org", "docs.python.org", "doc.rust-lang.org", "go.dev", "kotlinlang.org",
+  "developer.android.com", "typescriptlang.org", "github.com", "arxiv.org",
+  "stackoverflow.com", "news.ycombinator.com", "w3.org", "ietf.org", "wikipedia.org",
+  // Indian education & official portals
+  "ncert.nic.in", "cbseacademic.nic.in", "cbse.gov.in", "learncbse.in", "vedantu.com",
+  "byjus.com", "toppr.com", "tiwariacademy.com", "mycbseguide.com", "pw.live",
+  "gov.in", "nic.in", "education.gov.in", "isro.gov.in", "rbi.org.in",
+  // Trusted global & Indian journalism
+  "reuters.com", "apnews.com", "bbc.com", "bbc.co.uk", "theguardian.com",
+  "thehindu.com", "indianexpress.com", "livemint.com", "economictimes.indiatimes.com",
+  "ndtv.com", "hindustantimes.com", "timesofindia.indiatimes.com", "techcrunch.com",
+  "theverge.com", "arstechnica.com", "wired.com", "bloomberg.com", "nature.com",
+  "openai.com", "anthropic.com", "deepmind.google", "blog.google", "cloudflare.com"
+];
+
+const LOW_SIGNAL_DOMAINS = [
+  "pinterest.com", "pinterest.in", "quora.com", "facebook.com", "instagram.com",
+  "tiktok.com", "scribd.com"
+];
+
+const STOP_WORDS = new Set([
+  "the", "and", "for", "with", "from", "about", "what", "when", "where", "which",
+  "how", "who", "whom", "whose", "why", "this", "that", "these", "those", "into",
+  "over", "under", "after", "before", "between", "is", "are", "was", "were", "can",
+  "could", "should", "would", "will", "just", "very", "also", "more", "most", "some",
+  "any", "all", "our", "your", "their", "its", "web", "search", "google", "online",
+  "internet", "latest", "new", "kya", "hai", "hain", "ka", "ki", "ke", "ko", "se",
+  "mein", "me", "par", "pe", "aur", "do", "de", "karo", "karke", "batao", "bata",
+  "khojo", "khoj", "please", "pls", "give", "find", "show", "tell", "hindi", "english",
+  "summary", "notes", "class", "grade", "chapter", "paath", "path", "book", "textbook",
+  "board", "cbse", "ncert", "icse", "pdf"
+]);
+
+export function decodeEntities(str) {
+  return String(str || "")
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => {
+      try { return String.fromCodePoint(parseInt(h, 16)); } catch { return ""; }
+    })
+    .replace(/&#(\d+);/g, (_, d) => {
+      try { return String.fromCodePoint(parseInt(d, 10)); } catch { return ""; }
+    })
+    .trim();
+}
+
+export function canonicalizeSearchUrl(rawUrl) {
+  let u = decodeEntities(String(rawUrl || ""))
+    .replace(/\\+n$/gi, "")
+    .replace(/\\+["'\\]*$/g, "")
+    .replace(/["'\\),.;:]+$/g, "")
+    .trim();
+  if (!u || !/^https?:\/\//i.test(u)) return null;
+  try {
+    const parsed = new URL(u);
+    if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.username || parsed.password) return null;
+    // Block SSRF/local hosts
+    const hostLower = parsed.hostname.toLowerCase();
+    if (
+      hostLower === "localhost" ||
+      hostLower.endsWith(".local") ||
+      /^127\./.test(hostLower) ||
+      /^10\./.test(hostLower) ||
+      /^192\.168\./.test(hostLower) ||
+      /^169\.254\./.test(hostLower) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(hostLower)
+    ) {
+      return null;
+    }
+    // Unwrap Bing News redirect
+    if (/bing\.com$/i.test(hostLower) && /apiclick\.aspx/i.test(parsed.pathname)) {
+      const realTarget = parsed.searchParams.get("url");
+      if (realTarget && /^https?:\/\//i.test(realTarget)) {
+        return canonicalizeSearchUrl(realTarget);
+      }
+    }
+    // Reject RSS/search feed pages as citations
+    if (
+      /format=rss/i.test(parsed.search) ||
+      /\/rss\/search/i.test(parsed.pathname) ||
+      (/bing\.com$/i.test(hostLower) && /\/news\/search/i.test(parsed.pathname))
+    ) {
+      return null;
+    }
+    // Strip tracking params
+    for (const key of [...parsed.searchParams.keys()]) {
+      if (TRACKING_PARAMS.has(key.toLowerCase()) || /^utm_/i.test(key)) {
+        parsed.searchParams.delete(key);
+      }
+    }
+    parsed.hash = "";
+    let out = parsed.toString();
+    if (out.endsWith("/") && parsed.pathname.length > 1 && !parsed.search) {
+      out = out.slice(0, -1);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+export function extractDomain(url) {
+  try {
+    return new URL(url).hostname.replace(/^www\./i, "").toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+export function classifySearchQuery(query) {
+  const q = String(query || "").trim();
+  const lower = q.toLowerCase();
+  const isSchoolTextbook = /\b(book|textbook|chapter|paath|path|syllabus|ncert|cbse|up\s*board|icse|state\s*board|class\s*\d+|grade\s*\d+|hindi\s*book|english\s*book|math\s*book|science\s*book)\b/i.test(q);
+  const isEvergreenEdu = isSchoolTextbook || /\b(summary|notes|poem|kavita|essay|tutorial|docs|documentation|guide|meaning|definition|formula|theorem|biography|history of|saransh|prashna)\b/i.test(q);
+  const isWeather = /\b(weather|temperature|temp|baarish|mausam|aaj ka mausam|forecast|humidity)\b/i.test(q);
+  const isNews = !isEvergreenEdu && /\b(news|breaking|headline|headlines|score|match|cricket|ipl|election|price|stock|share|crypto|bitcoin|today|aaj|abhi|current events|recent news|live update|launched|released|announcement|this week|yesterday)\b/i.test(q);
+  const isComparison = /\b(vs\.?|versus|compare|comparison|difference between|better than|pros and cons|alternatives?)\b/i.test(q);
+  const isTech = /\b(cloudflare|workers?|d1|kv|vectorize|postgres|supabase|firebase|react|next\.?js|vite|typescript|javascript|python|rust|go|kotlin|compose|android|docker|kubernetes|linux|api|sdk|npm|pnpm|sql|graphql|rest|oauth|mcp|jwt|error|exception|bug|fix|benchmark|latency|performance|github|git|css|html|tailwind)\b/i.test(lower);
+  const hasDevanagari = /[\u0900-\u097F]/.test(q);
+  const isHinglish = /\b(aaj|abhi|kya|kaise|kahan|kaun|kab|kyon|kyo|bhai|yaar|batao|bata|karo|karke|mujhe|mera|meri|mere|mein|hai|hain|aur|nahi|nhi|samjhao|saransh|paath|khabar|samachar)\b/i.test(lower);
+  const isIndianOrHindi = hasDevanagari || isHinglish || /\b(india|indian|bharat|hindi|ncert|cbse|icse|up\s*board|jee|neet|upsc|ipl|rupee|inr|delhi|mumbai|lucknow|bangalore|bengaluru|jaipur|hyderabad|chennai|kolkata|pune)\b/i.test(lower);
+
+  const cleanQuery = q
+    .replace(/\b(web\s*search|google\s*search|online\s*search|internet\s*(?:par|pe|search)|search\s*karke|search\s*karo|karke\s*do|khojo|khoj\s*na|google\s*it)\b/ig, " ")
+    .replace(/\s+/g, " ")
+    .trim() || q;
+
+  const wikiQuery = cleanQuery
+    .replace(/\b(today|breaking|right now|latest|new|summary|do|ka|ki|ke|ko|se|mein|batao|bata)\b/ig, " ")
+    .replace(/\s+/g, " ")
+    .trim() || cleanQuery;
+
+  let kind = "general";
+  if (isSchoolTextbook) kind = "textbook";
+  else if (isNews) kind = "news";
+  else if (isComparison) kind = "comparison";
+  else if (isTech) kind = "coding";
+  else if (isEvergreenEdu) kind = "edu";
+
+  return {
+    kind,
+    isSchoolTextbook,
+    isEvergreenEdu,
+    isNews,
+    isTech,
+    isWeather,
+    isComparison,
+    hasDevanagari,
+    isHinglish,
+    isIndianOrHindi,
+    cleanQuery,
+    wikiQuery
+  };
+}
+
+export function buildSearchObjective(query, kind = "general", region = "in") {
+  const regionNote = region === "in" ? " Prioritize authoritative Indian context when relevant." : "";
+  if (kind === "textbook") {
+    return "Find the exact official textbook chapter title, author name, board/class syllabus match, concise chapter summary, and key takeaways from verified education portals (NCERT, LearnCBSE, Vedantu, Byju's, TiwariAcademy).";
+  }
+  if (kind === "news") {
+    return "Find the most recent verified news reports with exact publication dates, numbers, official statements, and primary sources." + regionNote;
+  }
+  if (kind === "coding") {
+    return "Find official developer documentation, working code examples, GitHub issues/PRs, release notes, and real production benchmarks.";
+  }
+  if (kind === "comparison") {
+    return "Find factual side-by-side comparisons with real metrics, pricing, limits, strengths, trade-offs, and developer experiences." + regionNote;
+  }
+  if (kind === "edu") {
+    return "Find accurate, well-structured explanations, definitions, dates, and reliable educational references." + regionNote;
+  }
+  return "Find accurate, current, authoritative answers from primary and high-trust sources." + regionNote;
+}
+
+export function extractUrlsFromMessage(text) {
+  const raw = String(text || "").trim();
+  if (!raw) return { urls: [], shouldAutoFetch: false };
+  const matches = [...raw.matchAll(/https?:\/\/[^\s<>"')\]}]+/gi)].map((m) => m[0]);
+  const urls = [];
+  const seen = new Set();
+  for (const m of matches) {
+    const clean = canonicalizeSearchUrl(m);
+    if (!clean || seen.has(clean)) continue;
+    const dom = extractDomain(clean);
+    // Skip YouTube (handled separately) and direct media files
+    if (/youtube\.com|youtu\.be|vimeo\.com/i.test(dom)) continue;
+    if (/\.(png|jpg|jpeg|webp|gif|svg|mp4|mp3|wav|zip|tar|gz)$/i.test(clean.split("?")[0])) continue;
+    seen.add(clean);
+    urls.push(clean);
+    if (urls.length >= 3) break;
+  }
+  if (!urls.length) return { urls: [], shouldAutoFetch: false };
+  // Auto-fetch when user pastes a link asking to read/summarize/explain/compare/translate OR sends mostly the URL
+  const nonUrlText = raw.replace(/https?:\/\/[^\s<>"')\]}]+/gi, " ").trim();
+  const hasReadIntent = /\b(read|fetch|open|visit|analy[sz]e|summari[sz]e|summary|explain|review|audit|extract|key points|tldr|tl;dr|what(?:'s| is) (?:on|in|this)|padh(?:o|na)?|samjha(?:o|na)?|bata(?:o|na)?|saransh|dekho|check|compare|translate|is link|is page|this link|this url|this article|this site|ye link|ye site|ye article)\b/i.test(nonUrlText);
+  const isMostlyUrl = nonUrlText.length <= 28;
+  const isQrOrImage = /\b(qr|qr\s*code|barcode|draw|generate\s+(?:an?\s+)?image)\b/i.test(nonUrlText);
+  return { urls, shouldAutoFetch: !isQrOrImage && (hasReadIntent || isMostlyUrl) };
+}
+
+export function parseMcpJsonRpc(raw, expectedId = null) {
+  const str = String(raw || "");
+  const dataLines = str.split(/\r?\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim());
+  const candidates = dataLines.length ? dataLines : [str.trim()];
+  const parsedList = [];
+  for (const candidate of candidates) {
+    if (!candidate || candidate === "[DONE]") continue;
+    try {
+      const parsed = JSON.parse(candidate);
+      if (parsed && (parsed.result !== undefined || parsed.error !== undefined)) parsedList.push(parsed);
+    } catch {}
+  }
+  if (expectedId != null) {
+    const exact = parsedList.find((p) => String(p.id) === String(expectedId));
+    if (exact) return exact;
+  }
+  return parsedList[parsedList.length - 1] || null;
+}
+
+export function parseExaSearchPayload(payload) {
+  if (!payload || payload.error || !payload.result || payload.result.isError) return null;
+  const blocks = payload.result.content || [];
+  const resultText = blocks.filter((b) => b && b.type === "text" && b.text).map((b) => b.text).join("\n");
+  if (!resultText || resultText.length < 40) return null;
+  const sources = [];
+  const seen = new Set();
+  const sections = resultText.split(/\n---+\n|\n(?=Title:\s*)/);
+  for (const sec of sections) {
+    const tm = sec.match(/Title:\s*([^\n]+)/i);
+    const um = sec.match(/URL:\s*(https?:\/\/[^\s)\]>]+)/i);
+    if (!um) continue;
+    const url = canonicalizeSearchUrl(um[1]);
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    const title = decodeEntities(tm ? tm[1] : url).replace(/\s+/g, " ").trim().slice(0, 200);
+    const pm = sec.match(/(?:Published(?:\s+Date)?|Date):\s*([^\n]+)/i);
+    const pubDate = pm ? String(pm[1]).trim().slice(0, 40) : undefined;
+    const hm = sec.match(/(?:Highlights|Text|Summary):\s*([\s\S]*)/i);
+    const snippet = String(hm ? hm[1] : sec)
+      .replace(/^Title:.*\n?/i, "")
+      .replace(/^URL:.*\n?/i, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 420);
+    sources.push({
+      title: title || url,
+      url,
+      snippet,
+      ...(pubDate ? { pubDate } : {}),
+      engine: "exa"
+    });
+  }
+  if (!sources.length) {
+    for (const match of resultText.matchAll(/https?:\/\/[^\s)\]>]+/g)) {
+      const url = canonicalizeSearchUrl(match[0]);
+      if (url && !seen.has(url)) {
+        seen.add(url);
+        sources.push({ title: extractDomain(url) || url, url, snippet: "", engine: "exa" });
+      }
+    }
+  }
+  if (!sources.length) return null;
+  return {
+    source: "Exa Web Search",
+    engine: "exa",
+    content: resultText.slice(0, 12000),
+    sources: sources.slice(0, 10)
+  };
+}
+
+export function parseExaFetchPayload(payload, requestedUrls = []) {
+  if (!payload || payload.error || !payload.result || payload.result.isError) return null;
+  const blocks = payload.result.content || [];
+  const raw = blocks.filter((b) => b && b.type === "text" && b.text).map((b) => b.text).join("\n\n").trim();
+  if (!raw || raw.length < 40) return null;
+  // Extract title/url if present in Exa fetch markdown output
+  const urlMatch = raw.match(/(?:URL|Source):\s*(https?:\/\/[^\s)\]>]+)/i);
+  const titleMatch = raw.match(/(?:Title:\s*([^\n]+)|^#\s+([^\n]+))/im);
+  const url = canonicalizeSearchUrl(urlMatch?.[1] || requestedUrls[0] || "") || requestedUrls[0] || "";
+  const title = decodeEntities(titleMatch?.[1] || titleMatch?.[2] || extractDomain(url) || url).slice(0, 180);
+  return {
+    url,
+    title,
+    content: raw.slice(0, 7500),
+    charCount: raw.length,
+    engine: "exa_fetch"
+  };
+}
+
+async function callExaMcpTool(toolName, args, timeoutMs = 6500, retries = 1) {
+  const headers = {
+    "Content-Type": "application/json",
+    "Accept": "application/json, text/event-stream",
+    "User-Agent": DEFAULT_UA
+  };
+  const body = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/call",
+    params: { name: toolName, arguments: args }
+  });
+  let lastStatus = 0;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch(EXA_MCP_ENDPOINT, {
+        method: "POST",
+        headers,
+        body,
+        signal: AbortSignal.timeout(attempt === 0 ? timeoutMs : Math.min(timeoutMs, 5000))
+      });
+      lastStatus = res.status;
+      if (res.ok) {
+        const parsed = parseMcpJsonRpc(await res.text(), 2);
+        if (parsed && parsed.result && !parsed.result.isError) return parsed;
+      } else if (res.status !== 429 && res.status < 500) {
+        break;
+      }
+    } catch {
+      // retry once on transient network/timeout
+    }
+    if (attempt < retries) {
+      await new Promise((r) => setTimeout(r, 180));
+    }
+  }
+  // Session handshake fallback only if stateless returned 400/406
+  if (lastStatus === 400 || lastStatus === 406) {
+    try {
+      const initRes = await fetch(EXA_MCP_ENDPOINT, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          jsonrpc: "2.0", id: 1, method: "initialize",
+          params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "nexus-a1", version: "3.0.0" } }
+        }),
+        signal: AbortSignal.timeout(4500)
+      });
+      if (initRes.ok) {
+        const sid = initRes.headers.get("mcp-session-id");
+        await initRes.text().catch(() => "");
+        const callHeaders = { ...headers, "MCP-Protocol-Version": "2025-03-26" };
+        if (sid) callHeaders["mcp-session-id"] = sid;
+        const callRes = await fetch(EXA_MCP_ENDPOINT, {
+          method: "POST", headers: callHeaders, body, signal: AbortSignal.timeout(timeoutMs)
+        });
+        if (callRes.ok) return parseMcpJsonRpc(await callRes.text(), 2);
+      }
+    } catch {}
+  }
+  return null;
+}
+
+export async function webSearchExaPro(query, opts = {}) {
+  const q = String(query || "").trim();
+  if (!q) return null;
+  const numResults = Math.min(Math.max(Number(opts.numResults) || 6, 3), 10);
+  const args = { query: q, numResults };
+  if (opts.objective) args.objective = String(opts.objective).slice(0, 420);
+  const payload = await callExaMcpTool("web_search_exa", args, opts.timeoutMs || 6800, opts.retries ?? 1);
+  return payload ? parseExaSearchPayload(payload) : null;
+}
+
+export async function webFetchExa(urls, opts = {}) {
+  const list = (Array.isArray(urls) ? urls : [urls])
+    .map((u) => canonicalizeSearchUrl(u))
+    .filter(Boolean)
+    .slice(0, 3);
+  if (!list.length) return null;
+  const maxCharacters = Math.min(Math.max(Number(opts.maxCharacters) || 6000, 1000), 12000);
+  const payload = await callExaMcpTool(
+    "web_fetch_exa",
+    { urls: list, maxCharacters },
+    opts.timeoutMs || 7000,
+    opts.retries ?? 1
+  );
+  return payload ? parseExaFetchPayload(payload, list) : null;
+}
+
+export async function webSearchHnAlgolia(query, opts = {}) {
+  try {
+    const q = String(query || "").trim();
+    if (!q) return null;
+    const endpoint = opts.recent
+      ? "https://hn.algolia.com/api/v1/search_by_date"
+      : "https://hn.algolia.com/api/v1/search";
+    const url = `${endpoint}?query=${encodeURIComponent(q)}&tags=story&hitsPerPage=${Math.min(Number(opts.limit) || 6, 8)}`;
+    const res = await fetch(url, {
+      headers: { "User-Agent": DEFAULT_UA, "Accept": "application/json" },
+      signal: AbortSignal.timeout(opts.timeoutMs || 4500)
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const hits = Array.isArray(data?.hits) ? data.hits : [];
+    const sources = [];
+    for (const h of hits) {
+      const target = canonicalizeSearchUrl(h.url || `https://news.ycombinator.com/item?id=${h.objectID}`);
+      if (!target) continue;
+      const title = String(h.title || "").trim().slice(0, 180);
+      if (!title) continue;
+      const snippet = `${h.points ?? 0} pts · ${h.num_comments ?? 0} comments on HN` + (h.story_text ? ` — ${String(h.story_text).replace(/<[^>]+>/g, " ").slice(0, 200)}` : "");
+      sources.push({
+        title,
+        url: target,
+        snippet,
+        pubDate: h.created_at ? String(h.created_at).slice(0, 10) : undefined,
+        engine: "hn"
+      });
+    }
+    if (!sources.length) return null;
+    return {
+      source: "Hacker News",
+      engine: "hn",
+      content: sources.map((s) => `- ${s.title} (${s.pubDate || ""}): ${s.snippet}`).join("\n"),
+      sources
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function webSearchStackOverflow(query, opts = {}) {
+  try {
+    const q = String(query || "").trim();
+    if (!q) return null;
+    const url = `https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&site=stackoverflow&pagesize=${Math.min(Number(opts.limit) || 5, 6)}&q=${encodeURIComponent(q)}`;
+    const res = await fetch(url, {
+      headers: { "User-Agent": DEFAULT_UA, "Accept": "application/json" },
+      signal: AbortSignal.timeout(opts.timeoutMs || 4500)
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const items = Array.isArray(data?.items) ? data.items : [];
+    const sources = [];
+    for (const it of items) {
+      const link = canonicalizeSearchUrl(it.link);
+      if (!link || !it.title) continue;
+      const tags = Array.isArray(it.tags) ? it.tags.slice(0, 4).join(", ") : "";
+      const snippet = `${it.is_answered ? "Answered" : "Open"} · score ${it.score ?? 0} · ${it.answer_count ?? 0} answers` + (tags ? ` · [${tags}]` : "");
+      sources.push({
+        title: decodeEntities(it.title).slice(0, 180),
+        url: link,
+        snippet,
+        pubDate: it.last_activity_date ? new Date(it.last_activity_date * 1000).toISOString().slice(0, 10) : undefined,
+        engine: "stackoverflow"
+      });
+    }
+    if (!sources.length) return null;
+    return {
+      source: "Stack Overflow",
+      engine: "stackoverflow",
+      content: sources.map((s) => `- ${s.title}: ${s.snippet}`).join("\n"),
+      sources
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function parseRssItemsClean(xmlText, limit = 8, engine = "rss") {
+  const blocks = String(xmlText || "").match(/<item\b[^>]*>[\s\S]*?<\/item>/gi) || [];
+  const items = [];
+  for (const block of blocks) {
+    if (items.length >= limit) break;
+    const tMatch = block.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const lMatch = block.match(/<link[^>]*>([\s\S]*?)<\/link>/i);
+    const dMatch = block.match(/<description[^>]*>([\s\S]*?)<\/description>/i);
+    const pMatch = block.match(/<pubDate[^>]*>([\s\S]*?)<\/pubDate>/i);
+    const title = decodeEntities(tMatch ? tMatch[1] : "").replace(/\s+/g, " ").trim();
+    const url = canonicalizeSearchUrl(lMatch ? lMatch[1] : "");
+    const snippet = decodeEntities(dMatch ? dMatch[1] : "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 280);
+    const pubDate = decodeEntities(pMatch ? pMatch[1] : "").trim();
+    if (!title || title.length < 6 || /^(bing news|google news)$/i.test(title) || !url) continue;
+    items.push({ title: title.slice(0, 200), url, snippet: snippet || title, ...(pubDate ? { pubDate } : {}), engine });
+  }
+  return items;
+}
+
+export async function webSearchGoogleNewsRss(query, opts = {}) {
+  try {
+    const region = opts.region === "global" ? "global" : "in";
+    const lang = opts.lang === "hi" ? "hi" : "en";
+    const locale = region === "in"
+      ? (lang === "hi" ? "hl=hi&gl=IN&ceid=IN:hi" : "hl=en-IN&gl=IN&ceid=IN:en")
+      : "hl=en-US&gl=US&ceid=US:en";
+    const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(String(query || "").trim())}&${locale}`;
+    const res = await fetch(rssUrl, {
+      headers: { "User-Agent": DEFAULT_UA, "Accept": "application/rss+xml, application/xml, text/xml, */*" },
+      signal: AbortSignal.timeout(opts.timeoutMs || 5000)
+    });
+    if (!res.ok) return null;
+    const sources = parseRssItemsClean(await res.text(), opts.limit || 8, lang === "hi" ? "gnews_hi" : "gnews");
+    if (!sources.length) return null;
+    return {
+      source: lang === "hi" ? "Google News (HI)" : "Google News",
+      engine: lang === "hi" ? "gnews_hi" : "gnews",
+      content: sources.map((s) => `- ${s.title}${s.pubDate ? ` (${s.pubDate.slice(0, 16)})` : ""}${s.snippet && s.snippet !== s.title ? ` — ${s.snippet}` : ""}`).join("\n"),
+      sources
+    };
+  } catch {
+    return null;
+  }
+}
+
+function queryTokens(query) {
+  return String(query || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\u0900-\u097F]+/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
+}
+
+function authorityBonus(domain) {
+  if (!domain) return 0;
+  for (const d of LOW_SIGNAL_DOMAINS) {
+    if (domain === d || domain.endsWith("." + d)) return -1.8;
+  }
+  for (const d of HIGH_AUTHORITY_DOMAINS) {
+    if (domain === d || domain.endsWith("." + d)) return 1.6;
+  }
+  if (/\.gov$|\.edu$|\.ac\.in$|\.nic\.in$/i.test(domain)) return 1.8;
+  return 0;
+}
+
+function freshnessBonus(pubDateStr, isNews) {
+  if (!pubDateStr || !isNews) return 0;
+  const t = Date.parse(pubDateStr);
+  if (Number.isNaN(t)) return 0;
+  const ageDays = (Date.now() - t) / 86400000;
+  if (ageDays <= 1.5) return 2.2;
+  if (ageDays <= 4) return 1.4;
+  if (ageDays <= 14) return 0.7;
+  if (ageDays > 180) return -0.8;
+  return 0;
+}
+
+export function fuseAndRerankSearchResults(query, engineResults = [], opts = {}) {
+  const cls = opts.cls || classifySearchQuery(query);
+  const tokens = queryTokens(query);
+  const maxSources = Math.min(Math.max(Number(opts.maxSources) || 8, 3), 12);
+  const maxPerDomain = cls.isSchoolTextbook ? 3 : 2;
+  const byUrl = new Map();
+  const enginesUsedSet = new Set();
+  const rawContents = [];
+
+  for (const res of engineResults) {
+    if (!res || typeof res !== "object") continue;
+    const eng = res.engine || String(res.source || "web").toLowerCase().replace(/[^a-z0-9]+/g, "_");
+    const srcs = Array.isArray(res.sources) ? res.sources : [];
+    if (srcs.length) enginesUsedSet.add(res.source || eng);
+    if (res.content && String(res.content).length > 50) {
+      rawContents.push({ source: res.source || eng, engine: eng, content: String(res.content).slice(0, 5000) });
+    }
+    for (const s of srcs) {
+      const url = canonicalizeSearchUrl(s?.url);
+      if (!url) continue;
+      const domain = extractDomain(url);
+      const title = decodeEntities(String(s?.title || domain || url)).replace(/\s+/g, " ").trim().slice(0, 200);
+      const snippet = String(s?.snippet || "").replace(/\s+/g, " ").trim().slice(0, 420);
+      const prev = byUrl.get(url);
+      if (prev) {
+        if (!prev.engines.includes(eng)) prev.engines.push(eng);
+        if (snippet.length > prev.snippet.length) prev.snippet = snippet;
+        if (!prev.pubDate && s?.pubDate) prev.pubDate = s.pubDate;
+        if ((prev.title === prev.url || prev.title === prev.domain) && title && title !== url) prev.title = title;
+      } else {
+        byUrl.set(url, {
+          title: title || domain || url,
+          url,
+          domain,
+          snippet,
+          pubDate: s?.pubDate || undefined,
+          engines: [eng]
+        });
+      }
+    }
+  }
+
+  const scored = [];
+  for (const item of byUrl.values()) {
+    const titleLow = item.title.toLowerCase();
+    const snipLow = item.snippet.toLowerCase();
+    let score = 0;
+
+    // Exa semantic richness boost
+    if (item.engines.includes("exa")) score += 1.4;
+    if (item.engines.includes("exa_fetch")) score += 2.6;
+    // Multi-engine consensus boost
+    if (item.engines.length >= 2) score += 1.6 * (item.engines.length - 1);
+
+    // Relevance match
+    if (tokens.length) {
+      let titleHits = 0;
+      let snipHits = 0;
+      for (const tok of tokens) {
+        if (titleLow.includes(tok)) titleHits++;
+        if (snipLow.includes(tok)) snipHits++;
+      }
+      score += (titleHits / tokens.length) * 3.0;
+      score += (snipHits / tokens.length) * 1.6;
+    }
+
+    // Authority & freshness
+    score += authorityBonus(item.domain);
+    score += freshnessBonus(item.pubDate, cls.isNews);
+
+    // Prefer richer excerpts
+    if (item.snippet.length >= 120) score += 0.5;
+    if (cls.isSchoolTextbook && /wikipedia\.org$/i.test(item.domain)) score -= 4.0;
+
+    scored.push({ ...item, score: Number(score.toFixed(2)) });
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+
+  // Domain diversity cap
+  const domainCount = new Map();
+  const selected = [];
+  for (const item of scored) {
+    const cnt = domainCount.get(item.domain) || 0;
+    if (cnt >= maxPerDomain) continue;
+    domainCount.set(item.domain, cnt + 1);
+    selected.push({
+      title: item.title,
+      url: item.url,
+      snippet: item.snippet || undefined,
+      pubDate: item.pubDate || undefined,
+      engine: item.engines.join("+"),
+      domain: item.domain
+    });
+    if (selected.length >= maxSources) break;
+  }
+
+  if (!selected.length && !rawContents.length) return null;
+
+  const enginesUsed = [...enginesUsedSet];
+  const lines = [];
+  if (selected.length) {
+    lines.push(`Fused ${selected.length} verified sources (${enginesUsed.join(" + ") || "Web"}):`);
+    selected.forEach((s, i) => {
+      const meta = [s.domain, s.pubDate ? String(s.pubDate).slice(0, 16) : ""].filter(Boolean).join(" · ");
+      lines.push(`\n[${i + 1}] ${s.title}${meta ? ` (${meta})` : ""}`);
+      if (s.snippet) lines.push(s.snippet);
+    });
+  }
+  // Include rich Exa / fetched markdown context so the synthesis model gets deep detail
+  const exaRich = rawContents.find((c) => c.engine === "exa_fetch");
+  const exaSearchRich = rawContents.find((c) => c.engine === "exa");
+  const extraParts = [];
+  if (exaRich) extraParts.push(`\n\n--- FULL PAGE EXCERPT (${exaRich.source}) ---\n${exaRich.content.slice(0, 4800)}`);
+  if (exaSearchRich && (!selected.length || exaSearchRich.content.length > 600)) {
+    extraParts.push(`\n\n--- DETAILED WEB CONTEXT (${exaSearchRich.source}) ---\n${exaSearchRich.content.slice(0, 4200)}`);
+  } else if (!selected.length && rawContents[0]) {
+    extraParts.push(`\n\n${rawContents[0].content.slice(0, 4200)}`);
+  }
+
+  const primaryLabel = enginesUsed.length > 1
+    ? `NEXUS Fusion (${enginesUsed.slice(0, 3).join(" + ")})`
+    : (enginesUsed[0] || "NEXUS Web Search");
+
+  return {
+    source: primaryLabel,
+    content: (lines.join("\n") + extraParts.join("")).slice(0, 14000),
+    sources: selected,
+    enginesUsed,
+    fusedCount: selected.length
+  };
+}
