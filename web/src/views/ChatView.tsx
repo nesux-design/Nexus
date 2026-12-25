@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  ArrowUp, BookOpen, Check, Copy, Database, Download, ExternalLink,
+  ArrowUp, BookOpen, Check, Copy, Database, Download, ExternalLink, Pencil,
   EyeOff, FileSpreadsheet, FileText, Globe, Headphones, Image as ImageIcon,
   Layers, Mic, Paperclip, PanelRightOpen, RefreshCw, Scale, Search,
   ShieldCheck, SlidersHorizontal, Sparkles, Square, ThumbsDown, ThumbsUp,
@@ -8,8 +8,9 @@ import {
 } from "lucide-react";
 import {
   api, copyText, downloadMediaUrl, extractImageFromPayload,
-  fileToBase64, formatNexusModel, speakBrowserFallback, streamChatSSE, uid
+  fileToBase64, formatNexusModel, streamChatSSE, uid
 } from "../lib/api";
+import { type NexusPrefs, playCompletionChime, speakWithPrefs } from "../lib/prefs";
 import type {
   ArtifactPayload, ChatMessage, ChatMode, EffortLevel,
   ResponseStyle, ToastFn
@@ -31,7 +32,7 @@ interface Props {
   projectId: string | null;
   onClearProject?: () => void;
   onSendToStudio?: (imgSrc: string) => void;
-  serifProse: boolean;
+  prefs: NexusPrefs;
   onOpenArtifact: (a: ArtifactPayload) => void;
   onChatSaved: (title: string, convId: string | null, msgs: ChatMessage[]) => void;
   onRefreshQuota: () => void;
@@ -83,14 +84,14 @@ function extractAuthUrl(d: any): string | undefined {
 export function ChatView({
   messages, setMessages, sessionId, conversationId, setConversationId,
   temporary, setTemporary, projectId, onClearProject, onSendToStudio,
-  serifProse, onOpenArtifact, onChatSaved, onRefreshQuota,
+  prefs, onOpenArtifact, onChatSaved, onRefreshQuota,
   pendingPrompt, clearPendingPrompt, toast
 }: Props) {
   const [input, setInput] = useState("");
-  const [mode, setMode] = useState<ChatMode>("chat");
-  const [style, setStyle] = useState<ResponseStyle>("normal");
-  const [effort, setEffort] = useState<EffortLevel>("medium");
-  const [rag, setRag] = useState(false);
+  const [mode, setMode] = useState<ChatMode>(prefs.defaultMode || "chat");
+  const [style, setStyle] = useState<ResponseStyle>(prefs.defaultStyle || "normal");
+  const [effort, setEffort] = useState<EffortLevel>(prefs.defaultEffort || "medium");
+  const [rag, setRag] = useState<boolean>(!!prefs.defaultRag);
   const [optsOpen, setOptsOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [recording, setRecording] = useState(false);
@@ -104,10 +105,10 @@ export function ChatView({
   const taRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
-    if (scrollRef.current) {
+    if (prefs.autoScrollStream && scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [messages.length, messages[messages.length - 1]?.content, messages[messages.length - 1]?.imageUrl]);
+  }, [prefs.autoScrollStream, messages.length, messages[messages.length - 1]?.content, messages[messages.length - 1]?.imageUrl]);
 
   useEffect(() => {
     if (taRef.current) {
@@ -281,6 +282,8 @@ export function ChatView({
           effort,
           temporary,
           rag,
+          targetLanguage: prefs.defaultLanguage,
+          noCache: !prefs.useResponseCache,
           projectId,
           image: activeAttachment?.kind === "image" ? activeAttachment.dataUrl : null
         },
@@ -406,7 +409,9 @@ export function ChatView({
               return merged;
             });
 
-            if (art && art.kind === "html") onOpenArtifact(art);
+            if (art && (art.kind === "html" || art.kind === "svg") && prefs.autoOpenArtifacts) onOpenArtifact(art);
+            if (prefs.completionChime && (updatedMsg.content?.length || 0) > 40) playCompletionChime();
+            if (prefs.voiceAutoRead && updatedMsg.content) speakWithPrefs(updatedMsg.content, prefs);
             onRefreshQuota();
           }
         },
@@ -453,12 +458,17 @@ export function ChatView({
       return;
     }
     if (action === "tts_speak") {
+      if (prefs.voiceMode === "device") {
+        if (speakWithPrefs(msg.content, prefs)) toast("Speaking with device voice", "ok");
+        else toast("Device voice unavailable", "err");
+        return;
+      }
       toast("Preparing NEXUS Voice…");
       const d = await api({ action: "tts_speak", text: msg.content.slice(0, 1800) });
       if (d.url || d.audioUrl) {
         setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, mediaUrl: d.url || d.audioUrl } : m)));
         toast("Voice ready — click Open Audio", "ok");
-      } else if (d.fallback && speakBrowserFallback(msg.content)) {
+      } else if (d.fallback && speakWithPrefs(msg.content, prefs)) {
         toast("Speaking with device voice", "ok");
       } else toast(d.error || "TTS failed", "err");
       return;
@@ -691,7 +701,7 @@ export function ChatView({
           }
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
+            if (prefs.enterToSend ? (e.key === "Enter" && !e.shiftKey) : (e.key === "Enter" && (e.metaKey || e.ctrlKey))) {
               e.preventDefault();
               void sendMessage();
             }
@@ -769,6 +779,7 @@ export function ChatView({
                   )}
                   <span>{m.content}</span>
                 </div>
+                <button className="nx-icon-btn nx-msg-edit-btn" title="Edit & reuse prompt" onClick={() => { setInput(m.content); taRef.current?.focus(); }}><Pencil size={12} /></button>
               </div>
             ) : (
               <div className="nx-msg-ai" key={m.id}>
@@ -782,11 +793,12 @@ export function ChatView({
                   {m.intent && m.intent !== "general_chat" && m.intent !== "chat" && (
                     <span className="nx-badge">{m.intent.replace(/_/g, " ")}</span>
                   )}
-                  {m.model && <span className="nx-muted" style={{ fontSize: 11.5 }}>{formatNexusModel(m.model)}</span>}
-                  {m.latencyMs ? <span className="nx-muted" style={{ fontSize: 11 }}>{(m.latencyMs / 1000).toFixed(1)}s</span> : null}
+                  {prefs.showModelTier && m.model && <span className="nx-muted" style={{ fontSize: 11.5 }}>{formatNexusModel(m.model)}</span>}
+                  {prefs.showModelTier && m.latencyMs ? <span className="nx-muted" style={{ fontSize: 11 }}>{(m.latencyMs / 1000).toFixed(1)}s</span> : null}
+                  {prefs.showTimestamps && m.createdAt ? <span className="nx-muted" style={{ fontSize: 11 }}>{new Date(m.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span> : null}
                 </div>
 
-                {m.thinkingSteps && m.thinkingSteps.length > 0 && <ThinkingTimeline steps={m.thinkingSteps} />}
+                {m.thinkingSteps && m.thinkingSteps.length > 0 && <ThinkingTimeline steps={m.thinkingSteps} defaultOpen={prefs.expandThinking} />}
 
                 {m.variants && m.variants.length > 0 && (
                   <div className="nx-row" style={{ gap: 6 }}>
@@ -809,7 +821,7 @@ export function ChatView({
                 {m.streaming && !m.content && !m.imageUrl ? (
                   <div className="nx-row-nowrap nx-muted"><span className="nx-stream-dot" /> Thinking…</div>
                 ) : m.content ? (
-                  <Markdown text={m.content} serif={serifProse} onOpenArtifact={onOpenArtifact} toast={toast} />
+                  <Markdown text={m.content} serif={prefs.proseFont === "serif"} onOpenArtifact={onOpenArtifact} toast={toast} />
                 ) : null}
                 {m.streaming && m.content && <span className="nx-stream-dot" />}
 
@@ -927,7 +939,7 @@ export function ChatView({
                       )}
                     </div>
 
-                    {m.relatedQuestions && m.relatedQuestions.length > 0 && (
+                    {prefs.showFollowUps && m.relatedQuestions && m.relatedQuestions.length > 0 && (
                       <div className="nx-next-chips">
                         {m.relatedQuestions.slice(0, 4).map((rq, ri) => (
                           <button key={ri} className="nx-chip" onClick={() => void sendMessage(rq)}>

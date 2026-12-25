@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  Bot, Compass, EyeOff, FolderOpen, Headphones, MessageSquare,
+  Bot, Compass, Download, EyeOff, FolderOpen, Headphones, MessageSquare,
   Moon, PanelLeft, Plug, Plus, Search, Settings, Sun, Trash2, Wrench
 } from "lucide-react";
+import { api, downloadTextFile, loadCredentials, loadLocalChats, saveLocalChats, uid } from "./lib/api";
 import {
-  api, loadCredentials, loadLocalChats, loadSerifPref, loadTheme,
-  saveLocalChats, saveSerifPref, saveTheme, uid
-} from "./lib/api";
+  type NexusPrefs, applyPrefsToDom, buildChatsMarkdown, loadPrefs,
+  resolveEffectiveTheme, savePrefs
+} from "./lib/prefs";
 import type {
   ArtifactPayload, ChatMessage, NavSection, QuotaSummary, ToastFn
 } from "./lib/types";
@@ -48,27 +49,39 @@ const TITLES: Record<NavSection, string> = {
   studio: "Voice & Studio",
   lab: "Apex Lab",
   connect: "Connect",
-  settings: "Plans & Settings"
+  settings: "Settings"
 };
 
 export function App() {
+  const [prefs, setPrefs] = useState<NexusPrefs>(() => {
+    const p = loadPrefs();
+    applyPrefsToDom(p);
+    return p;
+  });
   const [section, setSection] = useState<NavSection>("chat");
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 900);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [theme, setTheme] = useState<"dark" | "light">(loadTheme);
-  const [serifProse, setSerifProseState] = useState<boolean>(loadSerifPref);
+  const [chatSearch, setChatSearch] = useState("");
 
   const [chats, setChats] = useState<LocalChatRecord[]>(() => loadLocalChats<LocalChatRecord>());
   const [activeLocalId, setActiveLocalId] = useState<string>(() => uid("c"));
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [conversationId, setConversationId] = useState<string | null>(null);
-  const [temporary, setTemporary] = useState(false);
+  const [temporary, setTemporary] = useState<boolean>(() => loadPrefs().defaultTempChat);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [studioEditImage, setStudioEditImage] = useState<string | null>(null);
   const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
   const [artifact, setArtifact] = useState<ArtifactPayload | null>(null);
   const [quota, setQuota] = useState<QuotaSummary | null>(null);
   const [toasts, setToasts] = useState<Array<{ id: string; msg: string; kind: "info" | "ok" | "err" }>>([]);
+
+  const updatePrefs = useCallback((patch: Partial<NexusPrefs>) => {
+    setPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      savePrefs(next);
+      return next;
+    });
+  }, []);
 
   const toast: ToastFn = useCallback((msg, kind = "info") => {
     const id = uid("t");
@@ -84,8 +97,17 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
-  }, [theme]);
+    applyPrefsToDom(prefs);
+  }, [prefs]);
+
+  useEffect(() => {
+    if (prefs.theme !== "system") return;
+    const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
+    if (!mq) return;
+    const onSys = () => applyPrefsToDom(prefs);
+    mq.addEventListener("change", onSys);
+    return () => mq.removeEventListener("change", onSys);
+  }, [prefs]);
 
   useEffect(() => {
     void refreshQuota();
@@ -98,36 +120,48 @@ export function App() {
     return () => mq.removeEventListener("change", onResize);
   }, []);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setPaletteOpen((o) => !o);
-      }
-      if (e.key === "Escape") setPaletteOpen(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
-
-  const toggleTheme = () => {
-    const next = theme === "dark" ? "light" : "dark";
-    setTheme(next);
-    saveTheme(next);
-  };
-
-  const setSerifProse = (v: boolean) => {
-    setSerifProseState(v);
-    saveSerifPref(v);
-  };
-
-  const startNewChat = () => {
+  const startNewChat = useCallback(() => {
     setActiveLocalId(uid("c"));
     setMessages([]);
     setConversationId(null);
+    setTemporary(prefs.defaultTempChat);
     setArtifact(null);
     setSection("chat");
     if (window.innerWidth <= 900) setSidebarOpen(false);
+  }, [prefs.defaultTempChat]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((o) => !o);
+      } else if (mod && e.key === ",") {
+        e.preventDefault();
+        setSection("settings");
+      } else if (mod && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        setSidebarOpen((o) => !o);
+      } else if (mod && e.key === "/") {
+        e.preventDefault();
+        const ta = document.querySelector<HTMLTextAreaElement>(".nx-composer textarea");
+        ta?.focus();
+      } else if (e.altKey && e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        startNewChat();
+      } else if (e.key === "Escape") {
+        setPaletteOpen(false);
+        setArtifact(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [startNewChat]);
+
+  const effTheme = resolveEffectiveTheme(prefs.theme);
+  const isLight = effTheme === "parchment" || effTheme === "paper";
+  const toggleTheme = () => {
+    updatePrefs({ theme: isLight ? "obsidian" : "parchment" });
   };
 
   const handleChatSaved = useCallback((title: string, convId: string | null, msgs: ChatMessage[]) => {
@@ -136,7 +170,7 @@ export function App() {
       const next: LocalChatRecord[] = [
         { id: activeLocalId, convId, title: title || "New chat", updatedAt: new Date().toISOString(), messages: msgs.slice(-40) },
         ...clean
-      ].slice(0, 30);
+      ].slice(0, 40);
       saveLocalChats(next);
       return next;
     });
@@ -160,6 +194,12 @@ export function App() {
     if (activeLocalId === id) startNewChat();
   };
 
+  const clearLocalChats = () => {
+    setChats([]);
+    saveLocalChats([]);
+    startNewChat();
+  };
+
   const navigate = (sec: NavSection) => {
     setSection(sec);
     if (window.innerWidth <= 900) setSidebarOpen(false);
@@ -171,7 +211,19 @@ export function App() {
     if (window.innerWidth <= 900) setSidebarOpen(false);
   };
 
+  const exportCurrentChat = () => {
+    if (!messages.length) return;
+    const title = chats.find((c) => c.id === activeLocalId)?.title || messages[0]?.content.slice(0, 40) || "NEXUS Chat";
+    downloadTextFile(`${title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 32) || "chat"}.md`, buildChatsMarkdown([{ title, updatedAt: new Date().toISOString(), messages }]), "text/markdown");
+    toast("Exported chat as Markdown", "ok");
+  };
+
+  const filteredChats = chatSearch.trim()
+    ? chats.filter((c) => c.title.toLowerCase().includes(chatSearch.trim().toLowerCase()))
+    : chats;
+
   const creds = loadCredentials();
+  const displayName = prefs.displayName.trim() || creds.userId;
   const crUsed = quota?.credits?.used ?? 0;
   const crTotal = quota?.credits?.totalAvailable || quota?.credits?.monthlyAllowance || 60;
   const crPct = crTotal > 0 ? Math.min(100, Math.round((crUsed / crTotal) * 100)) : 0;
@@ -187,7 +239,7 @@ export function App() {
             <span>NEXUS</span>
             <span className="nx-brand-dot">Apex</span>
           </button>
-          <button className="nx-icon-btn" title="Collapse sidebar" onClick={() => setSidebarOpen(false)}>
+          <button className="nx-icon-btn" title="Collapse sidebar (⌘B)" onClick={() => setSidebarOpen(false)}>
             <PanelLeft size={16} />
           </button>
         </div>
@@ -222,8 +274,21 @@ export function App() {
 
           {chats.length > 0 && (
             <div className="nx-nav-group">
-              <div className="nx-nav-label">Recent</div>
-              {chats.slice(0, 15).map((c) => (
+              <div className="nx-nav-label" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span>Recent ({filteredChats.length})</span>
+              </div>
+              {chats.length >= 4 && (
+                <div style={{ padding: "0 4px 6px" }}>
+                  <input
+                    className="nx-input"
+                    style={{ padding: "5px 9px", fontSize: 12, borderRadius: 8 }}
+                    placeholder="Filter chats…"
+                    value={chatSearch}
+                    onChange={(e) => setChatSearch(e.target.value)}
+                  />
+                </div>
+              )}
+              {filteredChats.slice(0, 18).map((c) => (
                 <div className={`nx-chat-row${section === "chat" && activeLocalId === c.id ? " active" : ""}`} key={c.id}>
                   <button className="nx-chat-row-btn" onClick={() => openChat(c)}>
                     {c.title}
@@ -238,7 +303,7 @@ export function App() {
         </div>
 
         <div className="nx-sidebar-foot">
-          <div className="nx-quota-mini" onClick={() => navigate("settings")} title="View rolling 5h quota & plans">
+          <div className="nx-quota-mini" onClick={() => navigate("settings")} title="View usage & settings (⌘,)">
             <div className="nx-quota-mini-top">
               <span>{quota?.credits?.remaining ?? crTotal} credits left</span>
               <span>{quota?.rolling5h ? `${quota.rolling5h.remaining} / 5h` : "20 / 5h"}</span>
@@ -250,16 +315,16 @@ export function App() {
 
           <div className="nx-profile-row">
             <button className="nx-user-btn" onClick={() => navigate("settings")}>
-              <div className="nx-avatar">{(creds.userId || "U").slice(0, 1).toUpperCase()}</div>
+              <div className="nx-avatar">{(displayName || "U").slice(0, 1).toUpperCase()}</div>
               <div className="nx-user-meta">
-                <div className="nx-user-name">{creds.userId}</div>
-                <div className="nx-user-plan">{quota?.plan || "free"} plan</div>
+                <div className="nx-user-name">{displayName}</div>
+                <div className="nx-user-plan">{prefs.userRole || `${quota?.plan || "free"} plan`}</div>
               </div>
             </button>
-            <button className="nx-icon-btn" title="Toggle Dark / Light theme" onClick={toggleTheme}>
-              {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
+            <button className="nx-icon-btn" title="Quick toggle Dark / Light theme" onClick={toggleTheme}>
+              {isLight ? <Moon size={15} /> : <Sun size={15} />}
             </button>
-            <button className={`nx-icon-btn${section === "settings" ? " active" : ""}`} title="Settings & Diagnostics" onClick={() => navigate("settings")}>
+            <button className={`nx-icon-btn${section === "settings" ? " active" : ""}`} title="Settings (⌘,)" onClick={() => navigate("settings")}>
               <Settings size={15} />
             </button>
           </div>
@@ -270,7 +335,7 @@ export function App() {
         <header className="nx-topbar">
           <div className="nx-topbar-left">
             {!sidebarOpen && (
-              <button className="nx-icon-btn" title="Open sidebar" onClick={() => setSidebarOpen(true)}>
+              <button className="nx-icon-btn" title="Open sidebar (⌘B)" onClick={() => setSidebarOpen(true)}>
                 <PanelLeft size={17} />
               </button>
             )}
@@ -280,6 +345,11 @@ export function App() {
             )}
           </div>
           <div className="nx-topbar-right">
+            {section === "chat" && messages.length > 0 && (
+              <button className="nx-icon-btn" title="Export chat as Markdown" onClick={exportCurrentChat}>
+                <Download size={15} />
+              </button>
+            )}
             {section === "chat" && (
               <button
                 className={`nx-chip${temporary ? " warn" : ""}`}
@@ -293,8 +363,8 @@ export function App() {
               <Search size={15} />
             </button>
             {!sidebarOpen && (
-              <button className="nx-icon-btn" title="Toggle theme" onClick={toggleTheme}>
-                {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
+              <button className="nx-icon-btn" title="Settings (⌘,)" onClick={() => navigate("settings")}>
+                <Settings size={15} />
               </button>
             )}
           </div>
@@ -315,7 +385,7 @@ export function App() {
                   projectId={projectId}
                   onClearProject={() => setProjectId(null)}
                   onSendToStudio={(imgUrl) => { setStudioEditImage(imgUrl); navigate("studio"); }}
-                  serifProse={serifProse}
+                  prefs={prefs}
                   onOpenArtifact={setArtifact}
                   onChatSaved={handleChatSaved}
                   onRefreshQuota={refreshQuota}
@@ -332,12 +402,13 @@ export function App() {
               {section === "connect" && <ConnectView toast={toast} />}
               {section === "settings" && (
                 <SettingsView
+                  prefs={prefs}
+                  updatePrefs={updatePrefs}
                   quota={quota}
                   onRefreshQuota={refreshQuota}
-                  serifProse={serifProse}
-                  setSerifProse={setSerifProse}
-                  theme={theme}
-                  toggleTheme={toggleTheme}
+                  chats={chats}
+                  onClearLocalChats={clearLocalChats}
+                  sessionId={activeLocalId}
                   toast={toast}
                 />
               )}

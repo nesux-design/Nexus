@@ -9,8 +9,8 @@ import type {
 } from "../lib/types";
 import { formatBytes } from "../lib/api";
 
-export function ThinkingTimeline({ steps }: { steps: ThinkingStep[] }) {
-  const [open, setOpen] = useState(false);
+export function ThinkingTimeline({ steps, defaultOpen = false }: { steps: ThinkingStep[]; defaultOpen?: boolean }) {
+  const [open, setOpen] = useState(defaultOpen);
   if (!steps.length) return null;
   return (
     <div className="nx-thinking-box">

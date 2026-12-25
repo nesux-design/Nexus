@@ -215,6 +215,8 @@ export async function streamChatSSE(
     effort: EffortLevel;
     temporary: boolean;
     rag: boolean;
+    targetLanguage?: string;
+    noCache?: boolean;
     projectId?: string | null;
     image?: string | null;
   },
@@ -250,15 +252,20 @@ export async function streamChatSSE(
   if (!opts.temporary && opts.conversationId) body.conversationId = opts.conversationId;
   if (opts.temporary) body.temporary = true;
   if (opts.rag) body.rag = true;
+  if (opts.noCache) body.noCache = true;
+  if (opts.targetLanguage && opts.targetLanguage !== "auto") body.targetLanguage = opts.targetLanguage;
   if (opts.projectId) body.projectId = opts.projectId;
+
+  const extraHdr: Record<string, string> = {
+    Accept: "text/event-stream, application/json",
+    "X-Stream-Mode": "sse",
+    "X-Session-ID": sid
+  };
+  if (opts.targetLanguage && opts.targetLanguage !== "auto") extraHdr["X-Target-Language"] = opts.targetLanguage;
 
   const res = await fetch("/api", {
     method: "POST",
-    headers: buildHeaders({
-      Accept: "text/event-stream, application/json",
-      "X-Stream-Mode": "sse",
-      "X-Session-ID": sid
-    }),
+    headers: buildHeaders(extraHdr),
     body: JSON.stringify(body),
     signal
   });
