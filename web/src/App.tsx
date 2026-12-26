@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Bot, Compass, Download, EyeOff, FolderOpen, Headphones, LogIn, LogOut, MessageSquare,
-  Moon, PanelLeft, Plug, Plus, Search, Settings, ShieldCheck, Sun, Trash2, UserCheck, Wrench
+  Moon, PanelLeft, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Sun, Trash2, UserCheck, Wrench
 } from "lucide-react";
 import { api, downloadTextFile, loadCredentials, loadLocalChats, saveLocalChats, uid } from "./lib/api";
 import {
@@ -11,6 +11,7 @@ import {
 import type {
   ArtifactPayload, AuthConfig, AuthUser, ChatMessage, NavSection, QuotaSummary, ToastFn
 } from "./lib/types";
+import { deleteServerChat, mergeChatLists, pullServerChats, pushServerChat } from "./lib/sync";
 import { NexusMark } from "./components/Icons";
 import { AuthScreen } from "./components/AuthScreen";
 import { ArtifactPane } from "./components/ArtifactPane";
@@ -95,6 +96,10 @@ export function App() {
   const [oauthError, setOauthError] = useState<string | null>(urlInit.authStatus === "error" ? (urlInit.reason || "oauth_error") : null);
   const [acctMenuOpen, setAcctMenuOpen] = useState(false);
   const profileWrapRef = useRef<HTMLDivElement | null>(null);
+  const authUserRef = useRef<AuthUser | null>(null);
+  authUserRef.current = authUser;
+  const prefsSyncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [syncingChats, setSyncingChats] = useState(false);
 
   const chatScope = authUser?.id || "guest";
   const [chats, setChats] = useState<LocalChatRecord[]>(() => loadLocalChats<LocalChatRecord>("guest"));
@@ -113,8 +118,53 @@ export function App() {
     setPrefs((prev) => {
       const next = { ...prev, ...patch };
       savePrefs(next);
+      if (authUserRef.current) {
+        if (prefsSyncTimer.current) clearTimeout(prefsSyncTimer.current);
+        prefsSyncTimer.current = setTimeout(() => {
+          void api({ action: "auth_prefs_save", prefs: next });
+        }, 700);
+      }
       return next;
     });
+  }, []);
+
+  const syncServerChats = useCallback(async (userId: string, localSeed?: LocalChatRecord[], migrateGuest = false) => {
+    setSyncingChats(true);
+    try {
+      const localBase = localSeed ?? loadLocalChats<LocalChatRecord>(userId);
+      const { ok, chats: serverChats } = await pullServerChats();
+      if (ok) {
+        const merged = mergeChatLists(localBase, serverChats);
+        saveLocalChats(merged, userId);
+        if (authUserRef.current?.id === userId) {
+          setChats(merged);
+        }
+        // One-time upload of guest chats when newly signed-in account has no cloud chats yet
+        if (migrateGuest && serverChats.length === 0 && localBase.length > 0) {
+          for (const gChat of localBase.slice(0, 10)) {
+            if (gChat.messages?.length) {
+              const cid = gChat.convId || gChat.id;
+              void pushServerChat(cid, gChat.title, gChat.messages);
+            }
+          }
+        }
+      }
+    } catch {}
+    setSyncingChats(false);
+  }, []);
+
+  const syncServerPrefs = useCallback(async () => {
+    try {
+      const d = await api({ action: "auth_prefs_get" });
+      if (d?.success && d.prefs && typeof d.prefs === "object" && Object.keys(d.prefs).length > 0) {
+        setPrefs((prev) => {
+          const next = { ...prev, ...d.prefs };
+          savePrefs(next);
+          applyPrefsToDom(next);
+          return next;
+        });
+      }
+    } catch {}
   }, []);
 
   const toast: ToastFn = useCallback((msg, kind = "info") => {
@@ -141,7 +191,10 @@ export function App() {
           setAuthUser(d.user);
           setGuestMode(false);
           try { localStorage.removeItem(LS_GUEST); } catch {}
-          setChats(loadLocalChats<LocalChatRecord>(d.user.id));
+          const cachedUserChats = loadLocalChats<LocalChatRecord>(d.user.id);
+          setChats(cachedUserChats);
+          void syncServerChats(d.user.id, cachedUserChats, urlInit.authStatus === "success");
+          void syncServerPrefs();
           if (urlInit.authStatus === "success") {
             const prov = urlInit.provider ? urlInit.provider[0].toUpperCase() + urlInit.provider.slice(1) : "account";
             toast(`Signed in with ${prov}`, "ok");
@@ -190,6 +243,16 @@ export function App() {
   useEffect(() => {
     void refreshQuota();
   }, [refreshQuota]);
+
+  useEffect(() => {
+    const onVis = () => {
+      if (document.visibilityState === "visible" && authUserRef.current) {
+        void syncServerChats(authUserRef.current.id);
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [syncServerChats]);
 
   useEffect(() => {
     const mq = window.matchMedia("(max-width: 900px)");
@@ -243,6 +306,7 @@ export function App() {
     // Merge guest local chats once if user account has no local chats yet
     const merged = userChats.length ? userChats : guestChats;
     if (!userChats.length && guestChats.length) saveLocalChats(merged, user.id);
+    authUserRef.current = user;
     setAuthUser(user);
     setChats(merged);
     setGuestMode(false);
@@ -251,6 +315,8 @@ export function App() {
     setVerifyToken(null);
     try { localStorage.removeItem(LS_GUEST); } catch {}
     toast(provider === "email" ? `Welcome, ${user.displayName}` : `Signed in with ${provider}`, "ok");
+    void syncServerChats(user.id, merged, !userChats.length && guestChats.length > 0);
+    void syncServerPrefs();
     void refreshQuota();
   };
 
@@ -263,6 +329,11 @@ export function App() {
 
   const handleSignOut = async () => {
     setAcctMenuOpen(false);
+    if (prefsSyncTimer.current) {
+      clearTimeout(prefsSyncTimer.current);
+      prefsSyncTimer.current = null;
+    }
+    authUserRef.current = null;
     await api({ action: "auth_logout" }).catch(() => {});
     setAuthUser(null);
     setGuestMode(false);
@@ -280,15 +351,22 @@ export function App() {
   };
 
   const handleChatSaved = useCallback((title: string, convId: string | null, msgs: ChatMessage[]) => {
+    const finalConvId = convId || activeLocalId;
+    if (!convId) setConversationId(finalConvId);
+    const updatedAt = new Date().toISOString();
+    const safeTitle = title || "New chat";
     setChats((prev) => {
-      const clean = prev.filter((c) => c.id !== activeLocalId);
+      const clean = prev.filter((c) => c.id !== activeLocalId && c.convId !== finalConvId);
       const next: LocalChatRecord[] = [
-        { id: activeLocalId, convId, title: title || "New chat", updatedAt: new Date().toISOString(), messages: msgs.slice(-40) },
+        { id: activeLocalId, convId: finalConvId, title: safeTitle, updatedAt, messages: msgs.slice(-60) },
         ...clean
-      ].slice(0, 40);
+      ].slice(0, 60);
       saveLocalChats(next, chatScope);
       return next;
     });
+    if (authUserRef.current && msgs.length && !msgs.some((m) => m.streaming)) {
+      void pushServerChat(finalConvId, safeTitle, msgs);
+    }
   }, [activeLocalId, chatScope]);
 
   const openChat = (c: LocalChatRecord) => {
@@ -301,11 +379,15 @@ export function App() {
   };
 
   const deleteChat = (id: string) => {
+    const target = chats.find((c) => c.id === id);
     setChats((prev) => {
       const next = prev.filter((c) => c.id !== id);
       saveLocalChats(next, chatScope);
       return next;
     });
+    if (authUserRef.current && target) {
+      void deleteServerChat(target.convId || target.id);
+    }
     if (activeLocalId === id) startNewChat();
   };
 
@@ -398,11 +480,26 @@ export function App() {
             ))}
           </div>
 
-          {chats.length > 0 && (
+          {(chats.length > 0 || authUser) && (
             <div className="nx-nav-group">
               <div className="nx-nav-label" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <span>Recent ({filteredChats.length})</span>
+                {authUser && (
+                  <button
+                    className="nx-icon-btn"
+                    style={{ width: 22, height: 22, padding: 0 }}
+                    title="Sync chats across devices"
+                    onClick={() => void syncServerChats(authUser.id)}
+                  >
+                    <RefreshCw size={12} className={syncingChats ? "nx-spin" : ""} />
+                  </button>
+                )}
               </div>
+              {chats.length === 0 && authUser && (
+                <div className="nx-muted" style={{ padding: "4px 8px", fontSize: 11.8 }}>
+                  {syncingChats ? "Syncing cloud chats…" : "No synced chats yet"}
+                </div>
+              )}
               {chats.length >= 4 && (
                 <div style={{ padding: "0 4px 6px" }}>
                   <input

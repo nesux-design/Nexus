@@ -5,6 +5,7 @@
  */
 
 import { constantTimeEqual, errRes, escapeHtml, jsonRes, sanitizeText, uid } from "./utils.js";
+import { getEmailProviderSummary, sendEmailWithFailover } from "./email-router.js";
 
 export const SESSION_COOKIE_NAME = "nx_sess";
 export const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
@@ -321,59 +322,12 @@ function generate6DigitOtp() {
   }
 }
 
-function parseFromHeader(raw) {
-  const s = String(raw || "").trim();
-  const m = s.match(/^([^<]+)<([^>]+)>$/);
-  if (m) return { name: m[1].trim().replace(/^"|"$/g, "") || "NEXUS AI", email: m[2].trim() };
-  return { name: "NEXUS AI", email: s };
-}
-
 export function getEmailProviderConfig(env) {
-  const from = String(env?.EMAIL_FROM || "").trim();
-  if (!from) return { configured: false, provider: null, from: "" };
-  if (env?.RESEND_API_KEY) return { configured: true, provider: "resend", from };
-  if (env?.BREVO_API_KEY) return { configured: true, provider: "brevo", from };
-  return { configured: false, provider: null, from: "" };
+  return getEmailProviderSummary(env);
 }
 
-export async function sendAuthEmail(env, { to, subject, html, text }) {
-  const cfg = getEmailProviderConfig(env);
-  if (!cfg.configured) {
-    return { ok: false, status: 503, error: "Email provider not configured (set RESEND_API_KEY or BREVO_API_KEY + EMAIL_FROM)." };
-  }
-  try {
-    if (cfg.provider === "resend") {
-      const res = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ from: cfg.from, to: [to], subject, html, text })
-      });
-      if (!res.ok) {
-        const errBody = await res.text().catch(() => "");
-        return { ok: false, status: res.status, error: `Resend rejected email (${res.status}): ${errBody.slice(0, 180)}` };
-      }
-      return { ok: true, provider: "resend" };
-    }
-    const sender = parseFromHeader(cfg.from);
-    const res = await fetch("https://api.brevo.com/v3/smtp/email", {
-      method: "POST",
-      headers: { "api-key": env.BREVO_API_KEY, "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({
-        sender: { name: sender.name, email: sender.email },
-        to: [{ email: to }],
-        subject,
-        htmlContent: html,
-        textContent: text
-      })
-    });
-    if (!res.ok) {
-      const errBody = await res.text().catch(() => "");
-      return { ok: false, status: res.status, error: `Brevo rejected email (${res.status}): ${errBody.slice(0, 180)}` };
-    }
-    return { ok: true, provider: "brevo" };
-  } catch (e) {
-    return { ok: false, status: 502, error: e?.message || "Email transport failed" };
-  }
+export async function sendAuthEmail(env, payload) {
+  return await sendEmailWithFailover(env, payload);
 }
 
 async function issueEmailVerification(request, env, acct, workerUrl) {
@@ -428,6 +382,8 @@ export function getAuthPublicConfig(env) {
     emailVerify: emailCfg.configured,
     emailReset: emailCfg.configured,
     emailProvider: emailCfg.provider,
+    emailProviders: emailCfg.providers || [],
+    emailProviderCount: emailCfg.count || 0,
     google: !!(gCreds.clientId && gCreds.clientSecret),
     github: !!(ghCreds.clientId && ghCreds.clientSecret),
     supabase: !!(env?.SUPABASE_URL && (env?.SUPABASE_ANON_KEY || env?.SUPABASE_SERVICE_ROLE_KEY)),
@@ -613,7 +569,7 @@ export async function handleAuthRegister(request, env, body, workerUrl) {
   if (!getEmailProviderConfig(env).configured) {
     return errRes(
       "EMAIL_VERIFICATION_UNAVAILABLE",
-      "Email sign-up requires email verification to be enabled (add RESEND_API_KEY or BREVO_API_KEY + EMAIL_FROM in Cloudflare secrets). Please use Google or GitHub sign-in right now.",
+      "Email sign-up requires email verification to be enabled (add EMAIL_FROM + any provider key (RESEND_API_KEY, ZEPTOMAIL_API_KEY, BREVO_API_KEY, MAILTRAP_API_KEY, MAILJET_API_KEY+SECRET, or MAILGUN_API_KEY+DOMAIN)). Please use Google or GitHub sign-in right now.",
       503
     );
   }
@@ -1131,6 +1087,60 @@ export async function handleAuthResetPassword(request, env, body) {
     200,
     { "Set-Cookie": buildSessionCookie(request, token) }
   );
+}
+
+const SYNCABLE_PREF_KEYS = new Set([
+  "theme", "accent", "surfaceStyle", "proseFont", "density", "chatWidth", "motion",
+  "codeWrap", "codeLigatures", "showTimestamps", "showModelTier",
+  "defaultLanguage", "defaultStyle", "defaultEffort", "defaultMode",
+  "searchMode", "searchRegion", "enterToSend", "autoOpenArtifacts", "expandThinking",
+  "autoScrollStream", "showFollowUps", "defaultRag", "defaultTempChat",
+  "useResponseCache", "completionChime", "voiceMode", "voiceRate", "voicePitch",
+  "voiceAutoRead", "dictationLang", "displayName", "userRole", "customAbout",
+  "customStyleNote", "trainingOptOut", "copyCodeFenced", "artifactAutoRun"
+]);
+
+export async function handleAuthPrefsGet(env, auth) {
+  if (!auth?.authenticated || (auth.method !== "nexus_session" && auth.method !== "supabase_jwt")) {
+    return errRes("AUTH_REQUIRED", "Sign in required to load synced preferences.", 401);
+  }
+  if (!env?.DB) return errRes("DB_UNAVAILABLE", "Database unavailable.", 503);
+  const userRow = await ensureUserRow(env.DB, auth.userId);
+  return jsonRes({
+    success: true,
+    action: "auth_prefs_get",
+    prefs: userRow?.webPrefs && typeof userRow.webPrefs === "object" ? userRow.webPrefs : {},
+    updatedAt: userRow?.webPrefsUpdatedAt || null,
+    schemaVersion: 2
+  });
+}
+
+export async function handleAuthPrefsSave(env, auth, body) {
+  if (!auth?.authenticated || (auth.method !== "nexus_session" && auth.method !== "supabase_jwt")) {
+    return errRes("AUTH_REQUIRED", "Sign in required to save synced preferences.", 401);
+  }
+  if (!env?.DB) return errRes("DB_UNAVAILABLE", "Database unavailable.", 503);
+  const incoming = body?.prefs && typeof body.prefs === "object" ? body.prefs : {};
+  const clean = {};
+  for (const [k, v] of Object.entries(incoming)) {
+    if (!SYNCABLE_PREF_KEYS.has(k)) continue;
+    if (typeof v === "string") clean[k] = v.slice(0, 600);
+    else if (typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v))) clean[k] = v;
+  }
+  const userRow = await ensureUserRow(env.DB, auth.userId);
+  const mergedPrefs = { ...(userRow?.webPrefs || {}), ...clean };
+  const now = Date.now();
+  const nextUser = { ...userRow, webPrefs: mergedPrefs, webPrefsUpdatedAt: now, updatedAt: now };
+  await env.DB.prepare("UPDATE users SET data = ?, updated_at = ? WHERE id = ?")
+    .bind(JSON.stringify(nextUser), now, auth.userId)
+    .run();
+  return jsonRes({
+    success: true,
+    action: "auth_prefs_save",
+    prefs: mergedPrefs,
+    updatedAt: now,
+    schemaVersion: 2
+  });
 }
 
 export async function handleAuthAccountDelete(request, env, auth, body) {

@@ -221,10 +221,11 @@ export function SettingsView({
   };
 
   useEffect(() => {
+    setCustomInstr("");
     api({ action: "get_custom_instructions" })
       .then((d) => {
         const val = typeof d.customInstructions === "string" ? d.customInstructions : (typeof d.instructions === "string" ? d.instructions : "");
-        if (val) setCustomInstr(val);
+        setCustomInstr(val || "");
       })
       .catch(() => {});
     api({ action: "memory_settings_get" })
@@ -235,7 +236,9 @@ export function SettingsView({
     api({ action: "telegram_bot_status" })
       .then((d) => setTgStatus(d))
       .catch(() => {});
-  }, []);
+    if (tab === "memory") void loadMemoryVault();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authUser?.id]);
 
   useEffect(() => {
     if (tab === "memory") void loadMemoryVault();

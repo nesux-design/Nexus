@@ -66,7 +66,16 @@ interface Env {
   GITHUB_LOGIN_CLIENT_SECRET?: string;
   RESEND_API_KEY?: string;
   BREVO_API_KEY?: string;
+  ZEPTOMAIL_API_KEY?: string;
+  ZEPTOMAIL_URL?: string;
+  MAILTRAP_API_KEY?: string;
+  MAILJET_API_KEY?: string;
+  MAILJET_API_SECRET?: string;
+  MAILGUN_API_KEY?: string;
+  MAILGUN_DOMAIN?: string;
+  MAILGUN_REGION?: string;
   EMAIL_FROM?: string;
+  EMAIL_PROVIDER_ORDER?: string;
   MICROSOFT_CLIENT_ID?: string;
   MICROSOFT_CLIENT_SECRET?: string;
   DISCORD_CLIENT_ID?: string;
@@ -357,6 +366,8 @@ import {
   handleAuthLogin,
   handleAuthVerifyEmail,
   handleAuthResendVerification,
+  handleAuthPrefsGet,
+  handleAuthPrefsSave,
   handleAuthMe,
   handleAuthLogout,
   handleAuthLogoutAll,
@@ -1992,93 +2003,176 @@ var MemorySystem = /* @__PURE__ */ __name2(class {
     }
   }
 
+  _d1ConvKey(id) {
+    return "conv:" + this.userId + ":" + id;
+  }
+  async _d1UpsertConversation(id, record) {
+    if (!this.env || !this.env.DB || !this.userId || !id) return false;
+    try {
+      const pk = this._d1ConvKey(id);
+      const ts = Date.now();
+      await this.env.DB.prepare(
+        "INSERT OR REPLACE INTO conversations_backup (id, user_id, data, created_at) VALUES (?, ?, ?, ?)"
+      ).bind(pk, this.userId, JSON.stringify(record), ts).run();
+      return true;
+    } catch (e) {
+      console.error("[conv-d1] upsert error:", e && e.message);
+      return false;
+    }
+  }
+  async _d1GetConversation(id) {
+    if (!this.env || !this.env.DB || !this.userId || !id) return null;
+    try {
+      const row = await this.env.DB.prepare(
+        "SELECT data FROM conversations_backup WHERE id = ? AND user_id = ?"
+      ).bind(this._d1ConvKey(id), this.userId).first();
+      if (row && row.data) return JSON.parse(row.data);
+    } catch (_) {}
+    return null;
+  }
+  async _d1ListConversations(limit = 100) {
+    if (!this.env || !this.env.DB || !this.userId) return [];
+    try {
+      const res = await this.env.DB.prepare(
+        "SELECT data FROM conversations_backup WHERE user_id = ? AND id LIKE 'conv:%' ORDER BY created_at DESC LIMIT ?"
+      ).bind(this.userId, Math.min(Math.max(Number(limit) || 100, 1), 200)).all();
+      const out = [];
+      for (const row of (res && res.results) || []) {
+        try {
+          const parsed = JSON.parse(row.data);
+          if (parsed && parsed.id) out.push(parsed);
+        } catch (_) {}
+      }
+      return out;
+    } catch (_) {
+      return [];
+    }
+  }
+  async _d1DeleteConversation(id) {
+    if (!this.env || !this.env.DB || !this.userId || !id) return false;
+    try {
+      await this.env.DB.prepare(
+        "DELETE FROM conversations_backup WHERE id = ? AND user_id = ?"
+      ).bind(this._d1ConvKey(id), this.userId).run();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   async saveChatToSupabase(conversationId, messages, title) {
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const id = conversationId || crypto.randomUUID();
+    const existingD1 = await this._d1GetConversation(id);
     const record = {
       id,
       user_id: this.userId,
-      title: title || "New Chat",
+      title: title || (existingD1 && existingD1.title) || "New Chat",
       messages: Array.isArray(messages) ? messages : [],
-      created_at: now,
+      created_at: (existingD1 && existingD1.created_at) || now,
       updated_at: now
     };
-    try {
-      if (conversationId) {
-        const existingResponse = await this.supabase.rest("GET", "conversations?id=eq." + encodeURIComponent(conversationId) + "&user_id=eq." + encodeURIComponent(this.userId) + "&select=id", null, null);
-        if (existingResponse.ok) {
-          const existingConvs = await existingResponse.json();
-          if (existingConvs.length > 0) {
-            const updates = { messages: JSON.stringify(messages), updated_at: now };
-            if (title) updates.title = title;
-            await this.supabase.rest("PATCH", "conversations?id=eq." + encodeURIComponent(conversationId) + "&user_id=eq." + encodeURIComponent(this.userId), updates, null);
-            record.created_at = existingConvs[0].created_at || now;
-            await this._kvUpsertConversation(conversationId, record);
-            return conversationId;
+    const d1Ok = await this._d1UpsertConversation(id, record);
+    if (this.supabase && this.supabase.url) {
+      try {
+        if (conversationId) {
+          const existingResponse = await this.supabase.rest("GET", "conversations?id=eq." + encodeURIComponent(conversationId) + "&user_id=eq." + encodeURIComponent(this.userId) + "&select=id", null, null);
+          if (existingResponse.ok) {
+            const existingConvs = await existingResponse.json();
+            if (existingConvs.length > 0) {
+              const updates = { messages: JSON.stringify(messages), updated_at: now };
+              if (title) updates.title = title;
+              await this.supabase.rest("PATCH", "conversations?id=eq." + encodeURIComponent(conversationId) + "&user_id=eq." + encodeURIComponent(this.userId), updates, null);
+              record.created_at = existingConvs[0].created_at || record.created_at;
+              await this._d1UpsertConversation(conversationId, record);
+              return conversationId;
+            }
           }
         }
+        const newConv = { id, user_id: this.userId, title: record.title, messages: JSON.stringify(messages), created_at: record.created_at, updated_at: now };
+        const created = await this.supabase.createConversation(newConv);
+        if (created && created.id) {
+          record.id = created.id;
+          await this._d1UpsertConversation(created.id, record);
+          return created.id;
+        }
+      } catch (e) {
+        console.error("saveChatToSupabase supabase error:", e && e.message);
       }
-      const newConv = { id, user_id: this.userId, title: record.title, messages: JSON.stringify(messages), created_at: now, updated_at: now };
-      const created = await this.supabase.createConversation(newConv);
-      if (created && created.id) {
-        record.id = created.id;
-        await this._kvUpsertConversation(created.id, record);
-        return created.id;
-      }
-      console.error("saveChatToSupabase: Supabase create returned empty, using KV fallback");
-    } catch (e) {
-      console.error("saveChatToSupabase supabase error:", e && e.message);
     }
-    await this._kvUpsertConversation(id, record);
+    if (!d1Ok) await this._kvUpsertConversation(id, record);
     return id;
   }
   async getChatFromSupabase(conversationId) {
     try {
       if (conversationId) {
-        try {
-          const res = await this.supabase.rest("GET", "conversations?id=eq." + encodeURIComponent(conversationId) + "&user_id=eq." + encodeURIComponent(this.userId) + "&select=*", null, null);
-          if (res.ok) {
-            const convs = await res.json();
-            if (convs.length > 0) {
-              const conv = convs[0];
-              if (typeof conv.messages === "string") {
-                try { conv.messages = JSON.parse(conv.messages); } catch (e) { conv.messages = []; }
+        const d1Hit = await this._d1GetConversation(conversationId);
+        if (d1Hit) return d1Hit;
+        if (this.supabase && this.supabase.url) {
+          try {
+            const res = await this.supabase.rest("GET", "conversations?id=eq." + encodeURIComponent(conversationId) + "&user_id=eq." + encodeURIComponent(this.userId) + "&select=*", null, null);
+            if (res.ok) {
+              const convs = await res.json();
+              if (convs.length > 0) {
+                const conv = convs[0];
+                if (typeof conv.messages === "string") {
+                  try { conv.messages = JSON.parse(conv.messages); } catch (e) { conv.messages = []; }
+                }
+                return conv;
               }
-              return conv;
             }
-          }
-        } catch (_) {}
+          } catch (_) {}
+        }
         return await this._kvGetConversation(conversationId);
       }
+      const [d1List, kvList] = await Promise.all([
+        this._d1ListConversations(100),
+        this._kvListConversations()
+      ]);
       let remote = [];
-      try { remote = await this.supabase.getConversations(this.userId); } catch (_) { remote = []; }
-      if (!Array.isArray(remote)) remote = [];
-      for (const conv of remote) {
-        if (typeof conv.messages === "string") {
-          try { conv.messages = JSON.parse(conv.messages); } catch (e) { conv.messages = []; }
+      if (this.supabase && this.supabase.url) {
+        try { remote = await this.supabase.getConversations(this.userId); } catch (_) { remote = []; }
+        if (!Array.isArray(remote)) remote = [];
+        for (const conv of remote) {
+          if (typeof conv.messages === "string") {
+            try { conv.messages = JSON.parse(conv.messages); } catch (e) { conv.messages = []; }
+          }
         }
       }
-      const local = await this._kvListConversations();
-      if (!remote.length) return local;
-      if (!local.length) return remote;
       const byId = new Map();
-      for (const c of remote) if (c && c.id) byId.set(c.id, c);
-      for (const c of local) if (c && c.id) byId.set(c.id, c);
+      const pick = (c) => {
+        if (!c || !c.id) return;
+        const prev = byId.get(c.id);
+        if (!prev) { byId.set(c.id, c); return; }
+        const pTs = String(prev.updated_at || "");
+        const nTs = String(c.updated_at || "");
+        if (nTs > pTs || (nTs === pTs && ((c.messages && c.messages.length) || 0) >= ((prev.messages && prev.messages.length) || 0))) {
+          byId.set(c.id, c);
+        }
+      };
+      for (const c of remote) pick(c);
+      for (const c of kvList) pick(c);
+      for (const c of d1List) pick(c);
       return Array.from(byId.values()).sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
     } catch (e) {
+      const d1Only = await this._d1ListConversations(100);
+      if (d1Only.length) return d1Only;
       return await this._kvListConversations();
     }
   }
   async deleteChatFromSupabase(conversationId) {
     let ok = false;
-    try {
-      const res = await this.supabase.rest("DELETE", "conversations?id=eq." + encodeURIComponent(conversationId) + "&user_id=eq." + encodeURIComponent(this.userId), null, null);
-      ok = res.ok;
-    } catch (e) {
-      ok = false;
+    if (this.supabase && this.supabase.url) {
+      try {
+        const res = await this.supabase.rest("DELETE", "conversations?id=eq." + encodeURIComponent(conversationId) + "&user_id=eq." + encodeURIComponent(this.userId), null, null);
+        ok = res.ok;
+      } catch (e) {
+        ok = false;
+      }
     }
+    const d1Ok = await this._d1DeleteConversation(conversationId);
     const kvOk = await this._kvDeleteConversation(conversationId);
-    return ok || kvOk;
+    return ok || d1Ok || kvOk;
   }
   async searchChats(query) {
     try {
@@ -10046,7 +10140,7 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
     case "conversations_save":
       return await handleConversationsSaveAction(env2, auth, body);
     case "conversations_delete":
-      return await handleConversationsDeleteAction(env2, auth, params);
+      return await handleConversationsDeleteAction(env2, auth, { ...params, conversationId: body.conversationId || params.conversationId });
     case "conversations_search":
       return await handleConversationsSearchAction(env2, auth, body, params);
     case "message_edit":
@@ -10872,6 +10966,10 @@ case "integration_status": {
       return await handleAuthVerifyEmail(request, env2, body);
     case "auth_resend_verification":
       return await handleAuthResendVerification(request, env2, body, CONFIG.WORKER_URL);
+    case "auth_prefs_get":
+      return await handleAuthPrefsGet(env2, auth);
+    case "auth_prefs_save":
+      return await handleAuthPrefsSave(env2, auth, body);
     case "auth_login":
       return await handleAuthLogin(request, env2, body);
     case "auth_me":
@@ -12768,6 +12866,7 @@ async function handleConversationsSaveAction(env2, auth, body) {
     success: true,
     conversationId: savedId,
     title: title || void 0,
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
     messageCount: trimmedMessages.length,
     messageLimit: msgLimit,
     conversationLimit: convLimit,

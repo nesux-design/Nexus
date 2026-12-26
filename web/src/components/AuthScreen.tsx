@@ -500,7 +500,7 @@ export function AuthScreen({
           {view === "signup" && !emailVerifyReady && !err && (
             <div className="nx-auth-alert info" role="status">
               <MailCheck size={15} style={{ flexShrink: 0, marginTop: 1, color: "var(--accent)" }} />
-              <span>Email sign-up requires email verification (`RESEND_API_KEY` or `BREVO_API_KEY` + `EMAIL_FROM`). Use Google or GitHub for instant verified sign-in.</span>
+              <span>Email sign-up needs email verification configured (Resend, ZeptoMail, Brevo, Mailtrap, Mailjet, or Mailgun). Use Google or GitHub for instant verified sign-in.</span>
             </div>
           )}
 
