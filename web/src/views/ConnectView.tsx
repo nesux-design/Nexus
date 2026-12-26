@@ -520,14 +520,14 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
               <div className="nx-row" style={{ gap: 8, flexWrap: "wrap" }}>
                 <select
                   className="nx-input"
-                  style={{ maxWidth: 210 }}
+                  style={{ minWidth: 200, maxWidth: 260 }}
                   value={cAuthType}
                   onChange={(e) => setCAuthType(e.target.value as any)}
                 >
-                  <option value="auto">Auto-detect (OAuth / Open)</option>
+                  <option value="auto">Auto-detect OAuth</option>
                   <option value="none">No Auth (Public MCP)</option>
                   <option value="bearer">Bearer Token</option>
-                  <option value="api_key">API Key (Custom Header)</option>
+                  <option value="api_key">API Key (Header)</option>
                   <option value="header">Custom Header</option>
                 </select>
                 {(cAuthType === "api_key" || cAuthType === "header") && (

@@ -463,7 +463,7 @@ export function App() {
             <span>NEXUS</span>
             <span className="nx-brand-dot">Apex</span>
           </button>
-          <button className="nx-icon-btn" title="Collapse sidebar (⌘B)" onClick={() => setSidebarOpen(false)}>
+          <button className="nx-icon-btn" title="Collapse sidebar" onClick={() => setSidebarOpen(false)}>
             <PanelLeft size={16} />
           </button>
         </div>
@@ -600,7 +600,7 @@ export function App() {
               <button className="nx-icon-btn" title="Quick toggle Dark / Light theme" onClick={toggleTheme}>
                 {isLight ? <Moon size={15} /> : <Sun size={15} />}
               </button>
-              <button className={`nx-icon-btn${section === "settings" ? " active" : ""}`} title="Settings (⌘,)" onClick={() => navigate("settings")}>
+              <button className={`nx-icon-btn${section === "settings" ? " active" : ""}`} title="Settings" onClick={() => navigate("settings")}>
                 <Settings size={15} />
               </button>
             </div>
@@ -612,7 +612,7 @@ export function App() {
         <header className="nx-topbar">
           <div className="nx-topbar-left">
             {!sidebarOpen && (
-              <button className="nx-icon-btn" title="Open sidebar (⌘B)" onClick={() => setSidebarOpen(true)}>
+              <button className="nx-icon-btn" title="Open sidebar" onClick={() => setSidebarOpen(true)}>
                 <PanelLeft size={17} />
               </button>
             )}
@@ -641,11 +641,11 @@ export function App() {
                 <EyeOff size={12} /> {temporary ? "Temp ON" : "Temp"}
               </button>
             )}
-            <button className="nx-icon-btn" title="Search & 72 Superpowers (⌘K)" onClick={() => setPaletteOpen(true)}>
+            <button className="nx-icon-btn" title="Search & Tools" onClick={() => setPaletteOpen(true)}>
               <Search size={15} />
             </button>
             {!sidebarOpen && (
-              <button className="nx-icon-btn" title="Settings (⌘,)" onClick={() => navigate("settings")}>
+              <button className="nx-icon-btn" title="Settings" onClick={() => navigate("settings")}>
                 <Settings size={15} />
               </button>
             )}

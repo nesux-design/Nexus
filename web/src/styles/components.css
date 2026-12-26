@@ -2586,7 +2586,7 @@ html[data-surface="glass"] .nx-settings-rail {
   bottom: calc(100% + 8px);
   left: 0;
   width: min(390px, calc(100vw - 24px));
-  max-height: min(72vh, 490px);
+  max-height: min(58vh, 440px);
   overflow-y: auto;
   z-index: 50;
   border-radius: 16px;
@@ -2596,7 +2596,19 @@ html[data-surface="glass"] .nx-settings-rail {
   padding: 10px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
+}
+.nx-hero .nx-tools-pop {
+  bottom: auto;
+  top: calc(100% + 8px);
+  max-height: min(46vh, 360px);
+}
+.nx-subtabs {
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.nx-subtabs::-webkit-scrollbar {
+  display: none;
 }
 .nx-tools-sec-label {
   font-size: 10.5px;
