@@ -152,6 +152,9 @@ import {
   callMcpTool,
   extractMcpToolArgs,
   extractMcpSourcesFromResult,
+  buildCloudflareExecuteSnippet,
+  hasMissingRequiredMcpArgs,
+  buildMcpArgsViaLLM,
   getMcpOAuthStart,
   listMcpTools,
   mcpToolsToGeminiDeclarations,
@@ -7744,7 +7747,7 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
       // PHASE_B_DAY35 - stream path MCP force-route parity with non-stream
       try {
         const _isAuthVerifyMsg = !_preIsWebSearchReq && /\b(maine|i(?:'ve| have)?|just|abhi)\s+(?:authorize|authorise|connect)\w*|\b(?:authorize|authorise)\s+(?:kar\s*diya|ho\s*gaya|done|complete\w*)\b|\bcheck\s+(?:connection|mcp\s+status)\b/i.test(_preMsgLower);
-        const _hasRealAccountIntent = /\b(mcp|connector|whoami|identity|my\s+account|mera\s+account|mere\s+(?:account|repos?|workers?|sites?|zones?|issues?|tasks?|projects?|pages?|designs?|invoices?|deploys?|deployments?|kv|d1|r2|databases?|tables?|channels?|emails?|inbox|drive|calendar|bugs?|errors?)|meri\s+(?:repos?|sites?|zones?|issues?|tasks?|projects?|pages?|designs?|invoices?|tables?|channels?|emails?|drive|calendar)|my\s+(?:repos?|workers?|sites?|zones?|issues?|tasks?|projects?|pages?|designs?|invoices?|deploys?|deployments?|kv|d1|r2|databases?|tables?|channels?|emails?|inbox|drive|calendar|bugs?|errors?)|connected|am\s+i\s+connected|is\s+\w+\s+connected|authorize|authorise|access\s+kar|check\s+connection|developer\s+docs|api\s+reference)\b/i.test(_preMsgLower);
+        const _hasRealAccountIntent = /\b(mcp|connector|whoami|identity|my\s+account|mera\s+account|mere\s+(?:account|repos?|workers?|scripts?|sites?|zones?|domains?|dns|records?|buckets?|namespaces?|vectorize|issues?|tasks?|projects?|pages?|designs?|invoices?|deploys?|deployments?|kv|d1|r2|databases?|tables?|channels?|emails?|inbox|drive|calendar|bugs?|errors?)|meri\s+(?:repos?|sites?|zones?|domains?|issues?|tasks?|projects?|pages?|designs?|invoices?|tables?|channels?|emails?|drive|calendar)|my\s+(?:repos?|workers?|scripts?|sites?|zones?|domains?|dns|records?|buckets?|namespaces?|vectorize|issues?|tasks?|projects?|pages?|designs?|invoices?|deploys?|deployments?|kv|d1|r2|databases?|tables?|channels?|emails?|inbox|drive|calendar|bugs?|errors?)|connected|am\s+i\s+connected|is\s+\w+\s+connected|authorize|authorise|access\s+kar|check\s+connection|developer\s+docs|api\s+reference)\b/i.test(_preMsgLower);
         const _needsMcpLookup = !_preSkipRouters && !_preIsPureCode && !_preIsWebSearchReq && (_isAuthVerifyMsg || _hasRealAccountIntent);
         if (_needsMcpLookup && userId && userId !== "anonymous" && typeof loadMcpToolsForUser === "function" && typeof matchMcpFromMessage === "function" && typeof callMcpTool === "function") {
           const _mcpPatterns = [
@@ -7896,15 +7899,49 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
           const forcedMcp = _streamAllowMcpProbe ? matchMcpFromMessage(message, mcpTools) : null;
           if (forcedMcp && forcedMcp.connector && forcedMcp.name) {
             const cname = _niceName(forcedMcp.connector);
-            ultra.thinking("Calling " + cname + " · " + forcedMcp.name);
+            let targetTool = forcedMcp.name;
+            let toolArgs = typeof extractMcpToolArgs === "function"
+              ? extractMcpToolArgs(message, forcedMcp.connector, targetTool, forcedMcp.inputSchema)
+              : {};
+            const runMcpPlanner = (p) => callGeminiOrGroq(p, [{ role: "user", content: p }], { temperature: 0.1, maxTokens: 1200, fast: true, useWebSearch: false });
+            if (typeof hasMissingRequiredMcpArgs === "function" && hasMissingRequiredMcpArgs(toolArgs, forcedMcp.inputSchema) && typeof buildMcpArgsViaLLM === "function") {
+              ultra.thinking("Preparing arguments for " + cname + " · " + targetTool);
+              const planned = await buildMcpArgsViaLLM(message, forcedMcp.connector, mcpTools, runMcpPlanner, forcedMcp);
+              if (planned && planned.tool && planned.arguments) {
+                targetTool = planned.tool;
+                toolArgs = planned.arguments;
+              }
+            }
+            ultra.thinking("Running " + cname + " · " + targetTool);
             let mcpResult = { success: false, error: "call failed" };
             try {
-              mcpResult = await callMcpTool(env2, userId, forcedMcp.connector, forcedMcp.name, (typeof extractMcpToolArgs === "function" ? extractMcpToolArgs(message, forcedMcp.connector, forcedMcp.name, forcedMcp.inputSchema) : {}));
+              mcpResult = await callMcpTool(env2, userId, forcedMcp.connector, targetTool, toolArgs);
             } catch (e) {
               mcpResult = { success: false, error: e && e.message ? e.message : String(e) };
             }
+            // Self-healing retry once when a non-OAuth MCP tool call fails (e.g. schema/arg error)
+            if (mcpResult && !mcpResult.oauth_required && mcpResult.success === false && typeof buildMcpArgsViaLLM === "function") {
+              const repaired = await buildMcpArgsViaLLM(
+                message,
+                forcedMcp.connector,
+                mcpTools,
+                runMcpPlanner,
+                { ...forcedMcp, name: targetTool },
+                mcpResult.error
+              );
+              if (repaired && repaired.tool && repaired.arguments && (repaired.tool !== targetTool || JSON.stringify(repaired.arguments) !== JSON.stringify(toolArgs))) {
+                targetTool = repaired.tool;
+                toolArgs = repaired.arguments;
+                ultra.thinking("Retrying " + cname + " · " + targetTool);
+                try {
+                  mcpResult = await callMcpTool(env2, userId, forcedMcp.connector, targetTool, toolArgs);
+                } catch (e) {
+                  mcpResult = { success: false, error: e && e.message ? e.message : String(e) };
+                }
+              }
+            }
             const steps = typeof buildMcpThinkingSteps === "function"
-              ? buildMcpThinkingSteps({ message, connector: forcedMcp.connector, tool: forcedMcp.name, result: mcpResult })
+              ? buildMcpThinkingSteps({ message, connector: forcedMcp.connector, tool: targetTool, result: mcpResult })
               : [];
             if (mcpResult && mcpResult.oauth_required) {
               const authUrl = await resolveMcpAuthorizeUrl(env2, userId, forcedMcp.connector, mcpResult);
@@ -7916,14 +7953,14 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
               ultra.done(msg, {
                 intent: "execute_mcp",
                 thinking_steps: steps,
-                mcp: { connector: forcedMcp.connector, connector_name: cname, tool: forcedMcp.name, oauth_required: true, authorize_url: authUrl },
+                mcp: { connector: forcedMcp.connector, connector_name: cname, tool: targetTool, oauth_required: true, authorize_url: authUrl },
                 model: "mcp"
               });
               return;
             }
             const answerPrompt = typeof buildMcpAnswerPrompt === "function"
-              ? buildMcpAnswerPrompt(message, forcedMcp.connector, forcedMcp.name, mcpResult)
-              : ("User: " + message + "\nMCP " + forcedMcp.connector + "." + forcedMcp.name + " data:\n" + JSON.stringify(mcpResult).substring(0, 8000));
+              ? buildMcpAnswerPrompt(message, forcedMcp.connector, targetTool, mcpResult)
+              : ("User: " + message + "\nMCP " + forcedMcp.connector + "." + targetTool + " data:\n" + JSON.stringify(mcpResult).substring(0, 8000));
             let natural = null;
             try {
               const aiOut = await callGeminiOrGroq(answerPrompt, [{ role: "user", content: answerPrompt }], { temperature: 0.4, maxTokens: 4096, fast: true, useWebSearch: false });
@@ -7948,7 +7985,7 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
             ultra.done(natural, {
               intent: "execute_mcp",
               thinking_steps: steps,
-              mcp: { connector: forcedMcp.connector, tool: forcedMcp.name, result: mcpResult },
+              mcp: { connector: forcedMcp.connector, tool: targetTool, result: mcpResult },
               model: "mcp+llm",
               sources: streamMcpSources,
               presentation: buildPresentationHint(natural, streamMcpSources, null, [])
@@ -11655,15 +11692,38 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     let toolName = thinking.args?.tool || thinking.args?.action || thinking.args?.name;
     let toolArgs = { ...(thinking.args || {}) };
     delete toolArgs.connector; delete toolArgs.app; delete toolArgs.tool; delete toolArgs.action; delete toolArgs.name;
+    const mcpToolsList = Array.isArray(thinking.mcp_tools) ? thinking.mcp_tools : [];
+    // Cloudflare API MCP uses Code Mode `execute` instead of a dedicated `whoami` tool.
+    if (
+      connector === "cloudflare" &&
+      /^(whoami|get_me|me)$/i.test(String(toolName || "")) &&
+      !mcpToolsList.some((t) => t && t.connector === "cloudflare" && /^(whoami|get_me|me)$/i.test(t.name)) &&
+      mcpToolsList.some((t) => t && t.connector === "cloudflare" && t.name === "execute")
+    ) {
+      toolName = "execute";
+      if (typeof buildCloudflareExecuteSnippet === "function" && Object.keys(toolArgs).length === 0) {
+        const snippet = buildCloudflareExecuteSnippet("whoami");
+        if (snippet) toolArgs = { code: snippet, truncate: true };
+      }
+    }
+    const matchedTool = mcpToolsList.find((t) => t && t.connector === connector && t.name === toolName) || null;
+    const matchedSchema = matchedTool?.inputSchema || matchedTool?.input_schema || null;
     if (typeof extractMcpToolArgs === "function" && Object.keys(toolArgs || {}).length === 0) {
-      const inferred = extractMcpToolArgs(message, connector, toolName, null);
+      const inferred = extractMcpToolArgs(message, connector, toolName, matchedSchema);
       if (inferred && typeof inferred === "object") Object.assign(toolArgs, inferred);
+    }
+    const runMcpPlanner = (p) => callGeminiOrGroq(p, [{ role: "user", content: p }], { temperature: 0.1, maxTokens: 1200, fast: true, useWebSearch: false });
+    if (typeof hasMissingRequiredMcpArgs === "function" && hasMissingRequiredMcpArgs(toolArgs, matchedSchema) && typeof buildMcpArgsViaLLM === "function") {
+      const planned = await buildMcpArgsViaLLM(message, connector, mcpToolsList, runMcpPlanner, matchedTool || { connector, name: toolName, inputSchema: matchedSchema });
+      if (planned && planned.tool && planned.arguments) {
+        toolName = planned.tool;
+        toolArgs = planned.arguments;
+      }
     }
     const mcpTrace = [];
     const seenCalls = new Set();
     let mcpResult = { success: false, error: "callMcpTool unavailable" };
     let steps = [];
-    const mcpToolsList = Array.isArray(thinking.mcp_tools) ? thinking.mcp_tools : [];
     const { decls: loopDecls, nameMap: loopNameMap } = typeof mcpToolsToGeminiDeclarations === "function" ? mcpToolsToGeminiDeclarations(mcpToolsList) : { decls: [], nameMap: {} };
     const loopOpenAI = typeof mcpToolsToOpenAITools === "function" ? mcpToolsToOpenAITools(mcpToolsList) : [];
     for (let stepIdx = 0; stepIdx < 3; stepIdx++) {
@@ -11675,7 +11735,17 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
       mcpTrace.push({ connector, tool: toolName, args: toolArgs, success: !!(mcpResult && mcpResult.success !== false), result: mcpResult });
       const stepItems = typeof buildMcpThinkingSteps === "function" ? buildMcpThinkingSteps({ message, connector, tool: toolName, result: mcpResult }) : (thinking.thinking_steps || []);
       steps = steps.concat(stepItems);
-      if ((mcpResult && mcpResult.oauth_required) || !mcpResult || mcpResult.success === false || stepIdx >= 2 || !loopDecls.length) break;
+      if (mcpResult && mcpResult.oauth_required) break;
+      if (stepIdx === 0 && (!mcpResult || mcpResult.success === false) && typeof buildMcpArgsViaLLM === "function") {
+        const curTool = mcpToolsList.find((t) => t && t.connector === connector && t.name === toolName) || { connector, name: toolName, inputSchema: matchedSchema };
+        const repaired = await buildMcpArgsViaLLM(message, connector, mcpToolsList, runMcpPlanner, curTool, mcpResult?.error);
+        if (repaired && repaired.tool && repaired.arguments && !seenCalls.has(`${connector}:${repaired.tool}:${JSON.stringify(repaired.arguments)}`)) {
+          toolName = repaired.tool;
+          toolArgs = repaired.arguments;
+          continue;
+        }
+      }
+      if (!mcpResult || mcpResult.success === false || stepIdx >= 2 || !loopDecls.length) break;
       try {
         const obsSummary = mcpTrace.map((t, i) => `Step ${i + 1} (${t.connector}.${t.tool}): ${JSON.stringify(t.result?.data ?? t.result).substring(0, 2500)}`).join("\n\n");
         const nextDecision = await resolveToolIntent(

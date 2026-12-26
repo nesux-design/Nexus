@@ -433,7 +433,8 @@ Formatting & quality rules:
 - Turn URLs into concise clickable Markdown links \`[Title](url)\`.
 - Preserve exact IDs, emails, timestamps, counts, and error details accurately.
 - Never dump raw JSON.
-- If OAuth authorization is required or the tool returned an error, explain clearly what failed and the exact next step for the user.`;
+- CRITICAL: The user's account is ALREADY connected via OAuth MCP. NEVER ask the user for an API token, Bearer token, or \`{ACCOUNT_ID}\`, and NEVER output a generic \`fetch()\` / \`curl\` snippet with placeholders telling them to run it themselves.
+- If OAuth authorization is required or the tool returned an error, state clearly in 1–2 sentences what went wrong and the exact real next step (e.g., reconnect in **Connect** or retry with the missing resource name).`;
 }
 
 export async function getMcpOAuthStart(env, userId, connectorId, returnTo = "https://nexus-a1.apikeyakhilka.workers.dev/app") {
@@ -530,13 +531,226 @@ export async function ensureMcpToolsForMessage(env, userId, message, existing = 
   return tools;
 }
 
+/** Build safe read-only Cloudflare Code Mode JS snippet using authenticated cloudflare.request() global (zero API tokens). */
+export function buildCloudflareExecuteSnippet(message) {
+  const m = String(message || "").toLowerCase();
+  // Never substitute a read-only GET list snippet for create/update/delete/deploy requests.
+  if (/\b(create|delete|remove|update|edit|deploy|put|patch|add|set|purge|rename|modify|upload|banao|bana\s+do|hata\s+do|delete\s+karo|update\s+karo)\b/.test(m)) {
+    return null;
+  }
+  if (/\b(d1|database|databases|sql)\b/.test(m)) {
+    return `async () => {
+  const accts = await cloudflare.request({ method: "GET", path: "/accounts" });
+  const out = [];
+  for (const a of (accts.result || []).slice(0, 5)) {
+    try {
+      const r = await cloudflare.request({ method: "GET", path: \`/accounts/\${a.id}/d1/database\` });
+      out.push({ account: a.name, account_id: a.id, d1_databases: r.result || [] });
+    } catch (e) {
+      out.push({ account: a.name, account_id: a.id, error: e?.message || String(e) });
+    }
+  }
+  return out;
+}`;
+  }
+  if (/\b(kv|namespace|namespaces)\b/.test(m)) {
+    return `async () => {
+  const accts = await cloudflare.request({ method: "GET", path: "/accounts" });
+  const out = [];
+  for (const a of (accts.result || []).slice(0, 5)) {
+    try {
+      const r = await cloudflare.request({ method: "GET", path: \`/accounts/\${a.id}/storage/kv/namespaces\` });
+      out.push({ account: a.name, account_id: a.id, kv_namespaces: r.result || [] });
+    } catch (e) {
+      out.push({ account: a.name, account_id: a.id, error: e?.message || String(e) });
+    }
+  }
+  return out;
+}`;
+  }
+  if (/\b(r2|bucket|buckets)\b/.test(m)) {
+    return `async () => {
+  const accts = await cloudflare.request({ method: "GET", path: "/accounts" });
+  const out = [];
+  for (const a of (accts.result || []).slice(0, 5)) {
+    try {
+      const r = await cloudflare.request({ method: "GET", path: \`/accounts/\${a.id}/r2/buckets\` });
+      out.push({ account: a.name, account_id: a.id, r2_buckets: r.result?.buckets || r.result || [] });
+    } catch (e) {
+      out.push({ account: a.name, account_id: a.id, error: e?.message || String(e) });
+    }
+  }
+  return out;
+}`;
+  }
+  if (/\b(pages)\b/.test(m)) {
+    return `async () => {
+  const accts = await cloudflare.request({ method: "GET", path: "/accounts" });
+  const out = [];
+  for (const a of (accts.result || []).slice(0, 5)) {
+    try {
+      const r = await cloudflare.request({ method: "GET", path: \`/accounts/\${a.id}/pages/projects\` });
+      out.push({ account: a.name, account_id: a.id, pages_projects: (r.result || []).map(p => ({ name: p.name, subdomain: p.subdomain, domains: p.domains, latest_deployment: p.latest_deployment?.created_on })) });
+    } catch (e) {
+      out.push({ account: a.name, account_id: a.id, error: e?.message || String(e) });
+    }
+  }
+  return out;
+}`;
+  }
+  if (/\b(vectorize|index|indexes)\b/.test(m)) {
+    return `async () => {
+  const accts = await cloudflare.request({ method: "GET", path: "/accounts" });
+  const out = [];
+  for (const a of (accts.result || []).slice(0, 5)) {
+    try {
+      const r = await cloudflare.request({ method: "GET", path: \`/accounts/\${a.id}/vectorize/v2/indexes\` });
+      out.push({ account: a.name, account_id: a.id, vectorize_indexes: r.result || [] });
+    } catch (e) {
+      out.push({ account: a.name, account_id: a.id, error: e?.message || String(e) });
+    }
+  }
+  return out;
+}`;
+  }
+  if (/\b(dns|zone|zones|domain|domains)\b/.test(m)) {
+    const wantDns = /\bdns\b/.test(m);
+    return `async () => {
+  const z = await cloudflare.request({ method: "GET", path: "/zones", query: { per_page: 25 } });
+  const zones = z.result || [];
+  if (!${wantDns ? "true" : "false"}) {
+    return zones.map(x => ({ id: x.id, name: x.name, status: x.status, plan: x.plan?.name, account: x.account?.name }));
+  }
+  const out = [];
+  for (const x of zones.slice(0, 5)) {
+    try {
+      const rec = await cloudflare.request({ method: "GET", path: \`/zones/\${x.id}/dns_records\`, query: { per_page: 50 } });
+      out.push({ zone: x.name, zone_id: x.id, records: (rec.result || []).map(r => ({ type: r.type, name: r.name, content: r.content, proxied: r.proxied })) });
+    } catch (e) {
+      out.push({ zone: x.name, zone_id: x.id, error: e?.message || String(e) });
+    }
+  }
+  return out;
+}`;
+  }
+  if (/\b(workers?|scripts?|deployments?|services?)\b/.test(m)) {
+    return `async () => {
+  const accts = await cloudflare.request({ method: "GET", path: "/accounts" });
+  const out = [];
+  for (const a of (accts.result || []).slice(0, 5)) {
+    try {
+      const r = await cloudflare.request({ method: "GET", path: \`/accounts/\${a.id}/workers/scripts\` });
+      out.push({
+        account: a.name,
+        account_id: a.id,
+        workers: (r.result || []).map(w => ({ id: w.id, modified_on: w.modified_on, created_on: w.created_on, compatibility_date: w.compatibility_date, usage_model: w.usage_model }))
+      });
+    } catch (e) {
+      out.push({ account: a.name, account_id: a.id, error: e?.message || String(e) });
+    }
+  }
+  return out;
+}`;
+  }
+  if (/\b(whoami|account|accounts|profile|identity|me)\b/.test(m)) {
+    return `async () => {
+  const accts = await cloudflare.request({ method: "GET", path: "/accounts" });
+  let user = null;
+  try { user = (await cloudflare.request({ method: "GET", path: "/user" })).result; } catch {}
+  return { user: user ? { id: user.id, email: user.email, username: user.username } : null, accounts: (accts.result || []).map(a => ({ id: a.id, name: a.name, type: a.type })) };
+}`;
+  }
+  return null;
+}
+
+export function hasMissingRequiredMcpArgs(args = {}, inputSchema = null) {
+  const req = Array.isArray(inputSchema?.required) ? inputSchema.required : [];
+  if (!req.length) return false;
+  return req.some((k) => args == null || args[k] === undefined || args[k] === null || args[k] === "");
+}
+
+function parsePlannedMcpJson(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return null;
+  const fenced = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = (fenced ? fenced[1] : s).trim();
+  try {
+    const obj = JSON.parse(candidate);
+    return obj && typeof obj === "object" ? obj : null;
+  } catch {}
+  const first = candidate.indexOf("{");
+  const last = candidate.lastIndexOf("}");
+  if (first >= 0 && last > first) {
+    try {
+      const obj = JSON.parse(candidate.slice(first, last + 1));
+      return obj && typeof obj === "object" ? obj : null;
+    } catch {}
+  }
+  return null;
+}
+
+function isUnsafeCloudflarePlannedCode(code) {
+  const s = String(code || "");
+  if (!s.trim()) return true;
+  if (/\{(?:api_token|account_id|token|cf_api_token)\}|<(?:api_token|account_id|token)>/i.test(s)) return true;
+  if (/Bearer\s*[<{$]|Authorization['"]?\s*:\s*['"]Bearer/i.test(s)) return true;
+  return false;
+}
+
+/** Schema-aware LLM planner for any MCP tool requiring structured args (e.g. Cloudflare Code Mode execute, GitHub, Netlify, Notion, Linear). */
+export async function buildMcpArgsViaLLM(message, connector, mcpTools, runLLM, currentMatch = null, errorFeedback = null) {
+  if (typeof runLLM !== "function") return null;
+  const relevant = (Array.isArray(mcpTools) ? mcpTools : [])
+    .filter((t) => t && t.connector === connector)
+    .slice(0, 12);
+  if (!relevant.length && currentMatch) relevant.push({ connector, name: currentMatch.name, description: currentMatch.description || "", inputSchema: currentMatch.inputSchema });
+  if (!relevant.length) return null;
+  const allowedNames = new Set(relevant.map((t) => t.name));
+  const toolCatalog = relevant.map((t) => ({
+    name: t.name,
+    description: String(t.description || "").slice(0, 1400),
+    inputSchema: t.inputSchema || t.input_schema || { type: "object", properties: {} }
+  }));
+  const cfNote = connector === "cloudflare"
+    ? `\nCloudflare MCP rules:\n- The session is ALREADY authenticated via OAuth! NEVER use fetch() with Authorization/Bearer headers or {ACCOUNT_ID}/{API_TOKEN} placeholders.\n- For tool "execute", pass arguments: { "code": "async () => { const accts = await cloudflare.request({ method: 'GET', path: '/accounts' }); const id = accts.result[0].id; const res = await cloudflare.request({ method: 'GET', path: \`/accounts/\${id}/workers/scripts\` }); return res.result; }" }.\n- Prefer read-only GET requests unless the user explicitly asked to create/update/delete a resource.\n`
+    : "";
+  const errNote = errorFeedback ? `\nPrevious attempt failed with error: ${String(errorFeedback).slice(0, 600)}\nFix the tool name or arguments carefully.\n` : "";
+  const prompt = `You are generating the exact JSON-RPC arguments for an authenticated remote MCP connector ("${connector}").
+
+User request: "${String(message || "").slice(0, 800)}"${currentMatch?.name ? `\nPreferred tool: "${currentMatch.name}"` : ""}${cfNote}${errNote}
+Available tools & schemas:
+${JSON.stringify(toolCatalog, null, 2).slice(0, 12000)}
+
+Return ONLY a valid JSON object (no prose) in this exact shape:
+{"tool":"<exact_tool_name>","arguments":{...}}`;
+  try {
+    const out = await runLLM(prompt);
+    const parsed = parsePlannedMcpJson(typeof out === "string" ? out : (out?.result || out?.text || ""));
+    if (parsed && typeof parsed.tool === "string" && allowedNames.has(parsed.tool) && parsed.arguments && typeof parsed.arguments === "object") {
+      if (connector === "cloudflare" && parsed.tool === "execute" && isUnsafeCloudflarePlannedCode(parsed.arguments.code)) {
+        return null;
+      }
+      return { connector, tool: parsed.tool, arguments: parsed.arguments };
+    }
+  } catch {}
+  return null;
+}
+
 /** PHASE_B_DAY42 - build minimal tool args from user message + optional inputSchema */
 export function extractMcpToolArgs(message, connector, toolName, inputSchema = null) {
   const args = {};
   const raw = String(message || "").trim();
   if (!raw) return args;
+  const connL = String(connector || "").toLowerCase();
   const nameL = String(toolName || "").toLowerCase();
   if (/^(whoami|get_me|me|getme)$/i.test(nameL)) return args;
+
+  // Cloudflare Code Mode `execute` requires a JS async arrow function using `cloudflare.request()`.
+  if (connL === "cloudflare" && nameL === "execute") {
+    const snippet = buildCloudflareExecuteSnippet(raw);
+    if (snippet) return { code: snippet, truncate: true };
+    return args;
+  }
 
   const schema = inputSchema && typeof inputSchema === "object" ? inputSchema : null;
   const props = (schema && schema.properties) || {};
@@ -544,7 +758,7 @@ export function extractMcpToolArgs(message, connector, toolName, inputSchema = n
 
   let q = raw
     .replace(/\b(cloudflare|github|vercel|netlify|supabase|linear|notion|stripe|sentry|atlassian|asana|canva|discord|spotify|slack)\b/gi, " ")
-    .replace(/\b(whoami|identity|profile|connected|mera|meri|mujhe|batao|dikhao|show|list|get|fetch|please|kya|hai|my|the|a|an)\b/gi, " ")
+    .replace(/\b(whoami|identity|profile|connected|mera|meri|mere|mujhe|batao|dikhao|show|list|get|fetch|please|kya|hai|my|the|a|an)\b/gi, " ")
     .replace(/[\u2014\u2013\-:|]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -632,6 +846,26 @@ export function matchMcpFromMessage(message, mcpTools = []) {
   const isSchoolOrGeneralQuery = /\b(cbse|ncert|icse|up\s+board|state\s+board|class\s+\d+|chapter\s+\d+|textbook|hindi\s+book|english\s+book|math\s+book|science\s+book|syllabus|homework|essay|poem|kahani|summary|weather|mausam|baarish|temperature|cricket|ipl|news|headline|recipe|movie|song)\b/i.test(query);
   if ((explicitWebSearch || isSchoolOrGeneralQuery) && !explicitConnectorOrPlatform) return null;
 
+  // Cloudflare Code Mode fast match: route account/resource list requests straight to `execute` (never `search` OpenAPI spec).
+  const cfExec = mcpTools.find((t) => t && t.connector === "cloudflare" && t.name === "execute");
+  const cfHasWhoami = mcpTools.some((t) => t && t.connector === "cloudflare" && /^(whoami|get_me|me)$/i.test(t.name));
+  const cfDocsAsked = /\b(docs|documentation|api\s+reference|openapi|spec)\b/i.test(query);
+  const cfGeneralInfo = explicitWebSearch || /\b(news|headline|pricing|fees|tutorial|guide|explain|what\s+is|how\s+does|vs|versus|compare|comparison)\b/i.test(query);
+  if (
+    cfExec &&
+    !cfDocsAsked &&
+    !cfGeneralInfo &&
+    /\b(cloudflare|workers?|d1|kv|r2|pages|zones?|dns|vectorize|accounts?|whoami)\b/i.test(query) &&
+    (/\b(list|show|get|fetch|check|my|mera|mere|meri|all|batao|dikhao|kaun|kitn[ae])\b/i.test(query) || (!cfHasWhoami && /\bwhoami\b/i.test(query)))
+  ) {
+    return {
+      connector: "cloudflare",
+      name: "execute",
+      description: cfExec.description || "",
+      inputSchema: cfExec.inputSchema || cfExec.input_schema || null
+    };
+  }
+
   const hasActionVerb = /\b(list|show|get|fetch|find|create|update|delete|send|read|write|open|deploy|check|retrieve|add|remove|edit|comment|run|execute|view|look up|whoami|identity|profile|batao|dikhao)\b/i.test(query);
   const hasExplicitDocsIntent = /\b(docs|documentation|api\s+reference|sdk\s+reference|developer\s+docs)\b/i.test(query) || (explicitConnectorOrPlatform && /\b(search|docs|documentation|reference)\b/i.test(query));
   const wantsIdentity = /\b(whoami|identity|connected identity|profile|mera account|my account)\b/i.test(query);
@@ -667,6 +901,7 @@ export function matchMcpFromMessage(message, mcpTools = []) {
         connector,
         name,
         score,
+        description: tool.description || "",
         inputSchema: tool.inputSchema || tool.input_schema || null
       });
     }
@@ -675,13 +910,14 @@ export function matchMcpFromMessage(message, mcpTools = []) {
   if (!candidates.length) return null;
   if (candidates.length > 1 && candidates[0].score === candidates[1].score) {
     const prefer = candidates.find(c => /^(whoami|get_me)$/i.test(c.name));
-    if (prefer) return { connector: prefer.connector, name: prefer.name, inputSchema: prefer.inputSchema || null };
+    if (prefer) return { connector: prefer.connector, name: prefer.name, description: prefer.description || "", inputSchema: prefer.inputSchema || null };
     return null;
   }
-  // PHASE_B_DAY44 — pass inputSchema so force-route can extract tool args
+  // PHASE_B_DAY44 — pass inputSchema + description so force-route can extract or LLM-plan tool args
   return {
     connector: candidates[0].connector,
     name: candidates[0].name,
+    description: candidates[0].description || "",
     inputSchema: candidates[0].inputSchema || null
   };
 }
