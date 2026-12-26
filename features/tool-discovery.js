@@ -1006,6 +1006,14 @@ Rules:
         : `Here is your verified **${data.card.type || "action"}** card: **${data.card.title || innerBody.query || ""}**.`;
     } else if (data?.downloadUrl) {
       outResponse = `File ready: [${data.fileName || "Download File"}](${data.downloadUrl})${data.sizeBytes ? ` (${data.sizeBytes} bytes)` : ""}`;
+    } else if (schema.id === "mcp_connectors" && Array.isArray(data?.connectors)) {
+      const connected = data.connectors.filter((c) => c && c.connected);
+      const ready = data.connectors.filter((c) => c && !c.connected && c.authReady !== false && !c.providerApprovedOnly && !c.usePlugin);
+      if (connected.length) {
+        outResponse = `**Connected Apps (${connected.length}):** ${connected.map((c) => `\`${c.shortName || c.name || c.id}\``).join(", ")}.\n\nOpen **Connect** in the sidebar to manage tools or connect more apps (${ready.length} more ready).`;
+      } else {
+        outResponse = `Abhi koi MCP app connected nahi hai. Open **Connect** in the sidebar to authorize apps like **Cloudflare**, **Netlify**, **GitHub**, **Notion**, **Slack**, or **Linear**.`;
+      }
     } else if (data?.url || data?.audioUrl) {
       const aUrl = data.url || data.audioUrl;
       outResponse = `Ready: [Open Link](${aUrl})`;

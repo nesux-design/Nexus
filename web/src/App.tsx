@@ -68,7 +68,7 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [chatSearch, setChatSearch] = useState("");
 
-  // Auth state
+  // Auth & MCP OAuth return state
   const urlInit = (() => {
     try {
       const sp = new URLSearchParams(window.location.search);
@@ -77,10 +77,14 @@ export function App() {
         provider: sp.get("provider"),
         reason: sp.get("reason"),
         resetToken: sp.get("reset"),
-        verifyToken: sp.get("verify")
+        verifyToken: sp.get("verify"),
+        mcpConnected: sp.get("mcp_connected"),
+        mcpError: sp.get("mcp_error"),
+        mcpName: sp.get("name"),
+        mcpStatus: sp.get("status")
       };
     } catch {
-      return { authStatus: null, provider: null, reason: null, resetToken: null, verifyToken: null };
+      return { authStatus: null, provider: null, reason: null, resetToken: null, verifyToken: null, mcpConnected: null, mcpError: null, mcpName: null, mcpStatus: null };
     }
   })();
 
@@ -95,6 +99,7 @@ export function App() {
   const [verifyToken, setVerifyToken] = useState<string | null>(urlInit.verifyToken);
   const [oauthError, setOauthError] = useState<string | null>(urlInit.authStatus === "error" ? (urlInit.reason || "oauth_error") : null);
   const [acctMenuOpen, setAcctMenuOpen] = useState(false);
+  const [mcpRefresh, setMcpRefresh] = useState(0);
   const profileWrapRef = useRef<HTMLDivElement | null>(null);
   const authUserRef = useRef<AuthUser | null>(null);
   authUserRef.current = authUser;
@@ -202,7 +207,18 @@ export function App() {
           void refreshQuota();
         }
         setAuthChecked(true);
-        if (urlInit.authStatus || urlInit.resetToken || urlInit.verifyToken) {
+        if (urlInit.mcpConnected) {
+          const appName = urlInit.mcpName || urlInit.mcpConnected.replace(/^custom:/, "").replace(/([a-z])([A-Z])/g, "$1 $2");
+          toast(`${appName} connected! Ready to use in chat.`, "ok");
+          setMcpRefresh((n) => n + 1);
+          setSection("connect");
+        } else if (urlInit.mcpError) {
+          const appName = urlInit.mcpError.replace(/^custom:/, "").replace(/([a-z])([A-Z])/g, "$1 $2");
+          toast(`${appName} connection failed: ${urlInit.reason || "Try again"}`, "err");
+          setMcpRefresh((n) => n + 1);
+          setSection("connect");
+        }
+        if (urlInit.authStatus || urlInit.resetToken || urlInit.verifyToken || urlInit.mcpConnected || urlInit.mcpError) {
           try {
             const cleanUrl = window.location.pathname;
             window.history.replaceState({}, "", cleanUrl);
@@ -461,7 +477,7 @@ export function App() {
             <span className="nx-row-nowrap" style={{ gap: 8 }}>
               <Search size={14} /> Search &amp; Tools
             </span>
-            <span className="nx-kbd">⌘K</span>
+            <span className="nx-kbd">Ctrl K</span>
           </button>
         </div>
 
@@ -657,6 +673,8 @@ export function App() {
                   onRefreshQuota={refreshQuota}
                   pendingPrompt={pendingPrompt}
                   clearPendingPrompt={() => setPendingPrompt(null)}
+                  onOpenConnect={() => navigate("connect")}
+                  mcpRefresh={mcpRefresh}
                   toast={toast}
                 />
               )}
@@ -665,7 +683,7 @@ export function App() {
               {section === "automate" && <AutomateView toast={toast} />}
               {section === "studio" && <StudioView initialEditImage={studioEditImage} clearInitialEditImage={() => setStudioEditImage(null)} toast={toast} />}
               {section === "lab" && <ApexLabView onRunInChat={runInChat} toast={toast} />}
-              {section === "connect" && <ConnectView toast={toast} />}
+              {section === "connect" && <ConnectView onRunInChat={runInChat} refreshSignal={mcpRefresh} toast={toast} />}
               {section === "settings" && (
                 <SettingsView
                   prefs={prefs}

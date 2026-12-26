@@ -1,36 +1,192 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
-  ChevronDown, ChevronRight, Download, ExternalLink, Globe,
-  MapPin, RotateCw, Scale, Sparkles, CheckCircle2, XCircle
+  Brain, ChevronDown, ChevronRight, Database, Download, ExternalLink, Globe,
+  Image as ImageIcon, Loader2, Lock, MapPin, MessageSquare, Plug, RotateCw,
+  Scale, ShieldCheck, Sparkles, Wrench, CheckCircle2, XCircle
 } from "lucide-react";
+import { ConnectorLogo } from "./ConnectorLogo";
 import type {
   ActionCardData, ClarifyQuestion, CouncilAgent, FlashcardItem,
   QuizQuestion, SourceItem, ThinkingStep
 } from "../lib/types";
 import { formatBytes } from "../lib/api";
 
-export function ThinkingTimeline({ steps, defaultOpen = false }: { steps: ThinkingStep[]; defaultOpen?: boolean }) {
-  const [open, setOpen] = useState(defaultOpen);
-  if (!steps.length) return null;
+function stepMeta(step: ThinkingStep) {
+  const txt = `${step.title || ""} ${step.detail || ""}`.toLowerCase();
+  if (/mcp|connect|oauth|authorize|plugin|netlify|github|cloudflare|slack|notion|linear|supabase|sentry|stripe|vercel|airtable|asana|figma|hubspot|atlassian|jira/.test(txt)) {
+    return { Icon: Plug, tone: "accent" };
+  }
+  if (/search|web|fetch|browse|research|source|hn|reddit|news/.test(txt)) {
+    return { Icon: Globe, tone: "accent" };
+  }
+  if (/memory|remember|recall|yaad|profile|dream/.test(txt)) {
+    return { Icon: Brain, tone: "accent" };
+  }
+  if (/rag|doc|pdf|table|excel|xlsx|index|chunk/.test(txt)) {
+    return { Icon: Database, tone: "accent" };
+  }
+  if (/image|photo|qr|draw|visual|studio|render/.test(txt)) {
+    return { Icon: ImageIcon, tone: "accent" };
+  }
+  if (/verify|cite|ground|audit|check|approval|security/.test(txt)) {
+    return { Icon: ShieldCheck, tone: "accent" };
+  }
+  if (/tool|call|run|execute|calc|code|diff/.test(txt)) {
+    return { Icon: Wrench, tone: "accent" };
+  }
+  return { Icon: Sparkles, tone: "muted" };
+}
+
+export function ThinkingTimeline({
+  steps,
+  defaultOpen = false,
+  streaming = false,
+  latencyMs,
+  startedAt
+}: {
+  steps: ThinkingStep[];
+  defaultOpen?: boolean;
+  streaming?: boolean;
+  latencyMs?: number;
+  startedAt?: number;
+}) {
+  const [open, setOpen] = useState(defaultOpen || streaming);
+  const [liveMs, setLiveMs] = useState(0);
+
+  useEffect(() => {
+    if (!streaming) {
+      if (!defaultOpen) setOpen(false);
+      return;
+    }
+    setOpen(true);
+    const origin = startedAt || Date.now();
+    const id = window.setInterval(() => setLiveMs(Date.now() - origin), 120);
+    return () => window.clearInterval(id);
+  }, [streaming, defaultOpen, startedAt]);
+
+  if (!steps.length && !streaming) return null;
+  const shownMs = streaming ? liveMs : (latencyMs || 0);
+  const secs = shownMs > 0 ? `${(shownMs / 1000).toFixed(1)}s` : "";
+  const count = steps.length;
+  const lastStep = count ? steps[count - 1] : null;
+  const hasBlocked = steps.some((s) => s.status === "blocked");
+  const hasError = steps.some((s) => s.status === "error");
+
+  const headerLabel = streaming
+    ? `${lastStep?.title && lastStep.title !== "Thinking" ? lastStep.title : "Working"}…${secs ? ` ${secs}` : ""}`
+    : secs
+      ? `Worked for ${secs}${count > 0 ? ` · ${count} step${count === 1 ? "" : "s"}` : ""}`
+      : `Completed ${count} step${count === 1 ? "" : "s"}`;
+
   return (
-    <div className="nx-thinking-box">
-      <button className="nx-thinking-toggle" onClick={() => setOpen((o) => !o)}>
-        {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-        <span>{open ? "Hide thinking steps" : `Thought for ${steps.length} step${steps.length === 1 ? "" : "s"}`}</span>
+    <div className={`nx-trace-box${streaming ? " live" : ""}${hasBlocked ? " blocked" : ""}${hasError ? " error" : ""}`}>
+      <button className="nx-trace-toggle" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        <span className="nx-trace-lead">
+          {streaming ? (
+            <Loader2 size={13} className="nx-spin" color="var(--accent)" />
+          ) : hasError ? (
+            <XCircle size={13} color="var(--err)" />
+          ) : hasBlocked ? (
+            <Lock size={13} color="var(--warn)" />
+          ) : (
+            <CheckCircle2 size={13} color="var(--ok)" />
+          )}
+          <span className="nx-trace-title">{headerLabel}</span>
+        </span>
+        {open ? <ChevronDown size={14} color="var(--text-muted)" /> : <ChevronRight size={14} color="var(--text-muted)" />}
       </button>
-      {open && (
-        <div className="nx-thinking-steps">
-          {steps.map((s, i) => (
-            <div className="nx-step-row" key={i}>
-              <span className="nx-step-dot" />
-              <div>
-                <div style={{ fontWeight: 550 }}>{s.title || `Step ${i + 1}`}</div>
-                {s.detail && <div className="nx-muted">{s.detail}</div>}
-              </div>
-            </div>
-          ))}
+      <div className={`nx-trace-collapse${open ? " open" : ""}`}>
+        <div className="nx-trace-inner">
+          <div className="nx-trace-rail">
+            {steps.map((s, i) => {
+              const { Icon } = stepMeta(s);
+              const isLast = i === steps.length - 1;
+              const st = s.status || (streaming && isLast ? "running" : "done");
+              return (
+                <div className={`nx-trace-step st-${st}`} key={i}>
+                  <span className="nx-trace-node">
+                    <Icon size={12} />
+                  </span>
+                  <div className="nx-trace-body">
+                    <div className="nx-trace-step-title">{s.title || `Step ${i + 1}`}</div>
+                    {s.detail && <div className="nx-trace-step-detail">{s.detail}</div>}
+                  </div>
+                  <span className="nx-trace-status">
+                    {st === "running" ? (
+                      <Loader2 size={12} className="nx-spin" />
+                    ) : st === "blocked" ? (
+                      <Lock size={12} color="var(--warn)" />
+                    ) : st === "error" ? (
+                      <XCircle size={12} color="var(--err)" />
+                    ) : (
+                      <CheckCircle2 size={12} color="var(--ok)" />
+                    )}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function McpAuthCard({
+  connector,
+  connectorName,
+  authorizeUrl,
+  lastError,
+  onRetry,
+  onBeforeNavigate,
+  onOpenConnect
+}: {
+  connector?: string;
+  connectorName?: string;
+  authorizeUrl: string;
+  lastError?: string;
+  onRetry?: () => void;
+  onBeforeNavigate?: () => void;
+  onOpenConnect?: () => void;
+}) {
+  const id = connector || "connector";
+  const label = connectorName || id.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (c) => c.toUpperCase());
+  return (
+    <div className="nx-auth-app-card">
+      <div className="nx-auth-app-top">
+        <ConnectorLogo id={id} name={label} size={42} />
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <div className="nx-auth-app-title">Connect {label}</div>
+          <div className="nx-auth-app-sub">
+            Sign in with {label} via OAuth 2.1 so NEXUS can run live actions for you. You&apos;ll return right back to chat.
+          </div>
+        </div>
+      </div>
+      {lastError && (
+        <div className="nx-auth-app-err">
+          Previous attempt: {lastError}
         </div>
       )}
+      <div className="nx-row" style={{ gap: 8, flexWrap: "wrap" }}>
+        <a
+          href={authorizeUrl}
+          className="nx-btn primary sm"
+          style={{ textDecoration: "none" }}
+          onClick={() => onBeforeNavigate?.()}
+        >
+          <ExternalLink size={13} /> Connect {label}
+        </a>
+        {onRetry && (
+          <button className="nx-btn sm" onClick={onRetry}>
+            <RotateCw size={13} /> I&apos;ve connected · Retry
+          </button>
+        )}
+        {onOpenConnect && (
+          <button className="nx-chip" onClick={onOpenConnect}>
+            <MessageSquare size={11} /> Manage apps
+          </button>
+        )}
+      </div>
     </div>
   );
 }

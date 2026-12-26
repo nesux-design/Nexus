@@ -129,6 +129,9 @@ export interface ChatMessage {
   sizeBytes?: number;
   mediaUrl?: string;
   authorizeUrl?: string;
+  mcpConnector?: string;
+  mcpConnectorName?: string;
+  mcpLastError?: string;
   imageUrl?: string;
   imageMimeType?: string;
   imageProvider?: string;

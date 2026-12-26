@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   ArrowDown, ArrowUp, BookOpen, Check, Copy, Database, Download, ExternalLink, Pencil,
   EyeOff, FileSpreadsheet, FileText, Globe, Headphones, Image as ImageIcon,
-  Layers, Mic, Paperclip, PanelRightOpen, RefreshCw, Scale, Search,
+  Layers, Mic, Paperclip, PanelRightOpen, Plus, QrCode, RefreshCw, Scale, Search,
   ShieldCheck, SlidersHorizontal, Sparkles, Square, ThumbsDown, ThumbsUp,
   Volume2, Wand2, X, Brain
 } from "lucide-react";
@@ -16,9 +16,10 @@ import type {
   ResponseStyle, ToastFn
 } from "../lib/types";
 import { Markdown } from "../components/Markdown";
+import { ConnectorLogo } from "../components/ConnectorLogo";
 import {
   ActionCardWidget, ClarifyWidget, CouncilGrid, DiffBlock,
-  FileDownloadCard, FlashcardsWidget, QuizWidget, SourcesStrip, ThinkingTimeline
+  FileDownloadCard, FlashcardsWidget, McpAuthCard, QuizWidget, SourcesStrip, ThinkingTimeline
 } from "../components/ChatWidgets";
 
 interface Props {
@@ -38,6 +39,8 @@ interface Props {
   onRefreshQuota: () => void;
   pendingPrompt: string | null;
   clearPendingPrompt: () => void;
+  onOpenConnect?: () => void;
+  mcpRefresh?: number;
   toast: ToastFn;
 }
 
@@ -124,16 +127,51 @@ function deriveSmartTitle(userPrompt: string, aiReply: string): string {
 
 function extractAuthUrl(d: any): string | undefined {
   if (typeof d?.authorize_url === "string" && d.authorize_url.startsWith("http")) return d.authorize_url;
-  if (typeof d?.mcp?.authorize_url === "string") return d.mcp.authorize_url;
-  if (typeof d?.mcp?.result?.authorize_url === "string") return d.mcp.result.authorize_url;
+  if (typeof d?.mcp?.authorize_url === "string" && d.mcp.authorize_url.startsWith("http")) return d.mcp.authorize_url;
+  if (typeof d?.mcp?.result?.authorize_url === "string" && d.mcp.result.authorize_url.startsWith("http")) return d.mcp.result.authorize_url;
   return undefined;
 }
+
+function parseThinkingStep(raw: string): { title: string; detail: string; status?: string } {
+  const s = String(raw || "").trim();
+  const idx = s.indexOf(":");
+  if (idx > 2 && idx < 38) {
+    const title = s.slice(0, idx).trim();
+    const detail = s.slice(idx + 1).trim();
+    const status = /required|needed|blocked/i.test(title) ? "blocked" : /failed|error/i.test(title) ? "error" : undefined;
+    return { title, detail, status };
+  }
+  if (/^checking\s+/i.test(s)) return { title: "Checking connection", detail: s.replace(/^checking\s+/i, "") };
+  if (/^calling\s+/i.test(s)) return { title: "Running app tool", detail: s.replace(/^calling\s+/i, "") };
+  if (/^auto-routing|^auto-used/i.test(s)) return { title: s.split(":")[0], detail: s.split(":").slice(1).join(":").trim() || s };
+  return { title: s.length <= 42 ? s : "Processing", detail: s.length <= 42 ? "" : s };
+}
+
+function sanitizeAuthText(text: string, hasAuthCard: boolean): string {
+  if (!hasAuthCard) return text;
+  const cleaned = String(text || "")
+    .replace(/Open this link \(valid ~15 min\):\s*/gi, "")
+    .replace(/After you finish, ask the same question again\.?/gi, "")
+    .replace(/\[Authorize[^\]]*\]\(https?:\/\/[^\s)]+\)\s*(?:\*\(valid[^)]*\)\*)?/gi, "")
+    .replace(/https?:\/\/\S{80,}/g, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return cleaned || "Authorize this app to continue.";
+}
+
+const MODE_LABELS: Record<ChatMode, string> = {
+  chat: "Auto",
+  big_brain: "Think",
+  deeper_search: "Deeper Search",
+  deep_research: "Research",
+  council: "Council"
+};
 
 export function ChatView({
   messages, setMessages, sessionId, conversationId, setConversationId,
   temporary, setTemporary, projectId, onClearProject, onSendToStudio,
   prefs, onOpenArtifact, onChatSaved, onRefreshQuota,
-  pendingPrompt, clearPendingPrompt, toast
+  pendingPrompt, clearPendingPrompt, onOpenConnect, mcpRefresh = 0, toast
 }: Props) {
   const [input, setInput] = useState("");
   const [mode, setMode] = useState<ChatMode>(prefs.defaultMode || "chat");
@@ -141,6 +179,7 @@ export function ChatView({
   const [effort, setEffort] = useState<EffortLevel>(prefs.defaultEffort || "medium");
   const [rag, setRag] = useState<boolean>(!!prefs.defaultRag);
   const [optsOpen, setOptsOpen] = useState(false);
+  const [connectedApps, setConnectedApps] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [recording, setRecording] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -155,7 +194,31 @@ export function ChatView({
   const fileRef = useRef<HTMLInputElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const taRef = useRef<HTMLTextAreaElement | null>(null);
+  const toolsPopRef = useRef<HTMLDivElement | null>(null);
+  const streamStartRef = useRef<Record<string, number>>({});
   const nearBottomRef = useRef(true);
+
+  useEffect(() => {
+    let active = true;
+    api({ action: "mcp_connectors" })
+      .then((d) => {
+        if (!active || !Array.isArray(d?.connectors)) return;
+        setConnectedApps(d.connectors.filter((c: any) => c && c.connected && !c.usePlugin));
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [mcpRefresh]);
+
+  useEffect(() => {
+    if (!optsOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (toolsPopRef.current && !toolsPopRef.current.contains(e.target as Node)) {
+        setOptsOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [optsOpen]);
 
   const handleScroll = () => {
     const el = scrollRef.current;
@@ -352,10 +415,12 @@ export function ChatView({
         },
         {
           onThinking: (stepText) => {
+            if (!streamStartRef.current[aiId]) streamStartRef.current[aiId] = t0;
+            const parsed = parseThinkingStep(stepText);
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === aiId
-                  ? { ...m, thinkingSteps: [...(m.thinkingSteps || []), { title: "Thinking", detail: stepText }] }
+                  ? { ...m, thinkingSteps: [...(m.thinkingSteps || []), parsed] }
                   : m
               )
             );
@@ -388,6 +453,7 @@ export function ChatView({
           },
           onFinal: (data) => {
             const elapsed = Date.now() - t0;
+            delete streamStartRef.current[aiId];
             const art: ArtifactPayload | undefined =
               data?.artifact?.content
                 ? {
@@ -443,6 +509,9 @@ export function ChatView({
               sizeBytes: data?.sizeBytes,
               mediaUrl: data?.url || data?.audioUrl,
               authorizeUrl: extractAuthUrl(data),
+              mcpConnector: data?.mcp?.connector,
+              mcpConnectorName: data?.mcp?.connector_name,
+              mcpLastError: data?.mcp?.lastError?.message,
               imageUrl: finalImg,
               imageMimeType: data?.mimeType,
               imageProvider: formatNexusModel(data?.provider),
@@ -722,42 +791,117 @@ export function ChatView({
       )}
 
       {optsOpen && (
-        <div className="nx-slash-menu" style={{ padding: 14, maxHeight: 280 }}>
-          <div className="nx-grid-2" style={{ gap: 12 }}>
-            <div className="nx-col" style={{ gap: 6 }}>
-              <span className="nx-nav-label" style={{ padding: 0 }}>Response Style</span>
-              <div className="nx-row" style={{ gap: 5 }}>
-                {(["normal", "concise", "explanatory", "formal", "developer", "study"] as ResponseStyle[]).map((s) => (
-                  <button key={s} className={`nx-chip${style === s ? " active" : ""}`} onClick={() => setStyle(s)}>
+        <div className="nx-tools-pop" ref={toolsPopRef}>
+          <div className="nx-tools-sec-label">Tools &amp; Reasoning</div>
+          <div className="nx-tools-list">
+            {[
+              { id: "chat" as ChatMode, label: "Auto (Smart Router)", desc: "Automatically picks the best tool & depth", Icon: Sparkles },
+              { id: "big_brain" as ChatMode, label: "Think (Big Brain)", desc: "Draft → Critique → Refine deep reasoning", Icon: Brain },
+              { id: "deeper_search" as ChatMode, label: "Deeper Search", desc: "Live web + Hacker News + developer pulse", Icon: Search },
+              { id: "deep_research" as ChatMode, label: "Deep Research", desc: "Multi-source cited executive report", Icon: Globe },
+              { id: "council" as ChatMode, label: "4-Agent Council", desc: "3 specialists debate + consensus synthesis", Icon: Scale }
+            ].map(({ id, label, desc, Icon }) => (
+              <button
+                key={id}
+                className={`nx-tools-item${mode === id ? " active" : ""}`}
+                onClick={() => { setMode(id); setOptsOpen(false); }}
+              >
+                <span className="nx-tools-item-icon"><Icon size={14} /></span>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div className="nx-tools-item-title">{label}</div>
+                  <div className="nx-tools-item-desc">{desc}</div>
+                </div>
+                {mode === id && <Check size={14} color="var(--accent)" />}
+              </button>
+            ))}
+          </div>
+
+          <div className="nx-tools-divider" />
+          <div className="nx-tools-sec-label">Quick Create</div>
+          <div className="nx-row" style={{ gap: 6, padding: "0 4px" }}>
+            <button className="nx-chip" onClick={() => { setOptsOpen(false); setInput("/image "); taRef.current?.focus(); }}>
+              <ImageIcon size={12} /> Image
+            </button>
+            <button className="nx-chip" onClick={() => { setOptsOpen(false); setInput("Create a QR code for "); taRef.current?.focus(); }}>
+              <QrCode size={12} /> QR Code
+            </button>
+            <button className="nx-chip" onClick={() => { setOptsOpen(false); setInput("Create flashcards for "); taRef.current?.focus(); }}>
+              <BookOpen size={12} /> Cards
+            </button>
+            <button className={`nx-chip${rag ? " active" : ""}`} onClick={() => setRag((r) => !r)}>
+              <Database size={12} /> RAG {rag ? "ON" : "OFF"}
+            </button>
+            <button className={`nx-chip${temporary ? " warn" : ""}`} onClick={() => setTemporary(!temporary)}>
+              <EyeOff size={12} /> Temp {temporary ? "ON" : "OFF"}
+            </button>
+          </div>
+
+          <div className="nx-tools-divider" />
+          <div className="nx-row-nowrap" style={{ justifyContent: "space-between", padding: "0 6px" }}>
+            <span className="nx-tools-sec-label" style={{ padding: 0 }}>Connected Apps ({connectedApps.length})</span>
+            {onOpenConnect && (
+              <button className="nx-auth-link" onClick={() => { setOptsOpen(false); onOpenConnect(); }}>
+                Manage apps →
+              </button>
+            )}
+          </div>
+          {connectedApps.length > 0 ? (
+            <div className="nx-row" style={{ gap: 6, padding: "0 4px", flexWrap: "wrap" }}>
+              {connectedApps.slice(0, 6).map((c) => {
+                const nm = c.shortName || c.name || c.id;
+                return (
+                  <button
+                    key={c.id}
+                    className="nx-chip"
+                    onClick={() => {
+                      setOptsOpen(false);
+                      setInput(`Use ${nm}: `);
+                      taRef.current?.focus();
+                    }}
+                  >
+                    <ConnectorLogo id={c.id} name={nm} size={16} />
+                    <span>{nm}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="nx-muted" style={{ fontSize: 11.8, padding: "0 6px" }}>
+              No MCP apps connected yet.{" "}
+              {onOpenConnect && (
+                <button className="nx-auth-link" onClick={() => { setOptsOpen(false); onOpenConnect(); }}>Connect Netlify, GitHub, Slack…</button>
+              )}
+            </div>
+          )}
+
+          <div className="nx-tools-divider" />
+          <div className="nx-grid-2" style={{ gap: 10, padding: "0 4px" }}>
+            <div className="nx-col" style={{ gap: 5 }}>
+              <span className="nx-tools-sec-label" style={{ padding: 0 }}>Style</span>
+              <div className="nx-row" style={{ gap: 4 }}>
+                {(["normal", "concise", "explanatory", "developer", "study"] as ResponseStyle[]).map((s) => (
+                  <button key={s} className={`nx-chip${style === s ? " active" : ""}`} style={{ fontSize: 11, padding: "2px 7px" }} onClick={() => setStyle(s)}>
                     {s}
                   </button>
                 ))}
               </div>
             </div>
-            <div className="nx-col" style={{ gap: 6 }}>
-              <span className="nx-nav-label" style={{ padding: 0 }}>Thinking Effort</span>
-              <div className="nx-row" style={{ gap: 5 }}>
+            <div className="nx-col" style={{ gap: 5 }}>
+              <span className="nx-tools-sec-label" style={{ padding: 0 }}>Effort</span>
+              <div className="nx-row" style={{ gap: 4 }}>
                 {(["low", "medium", "high", "xhigh"] as EffortLevel[]).map((e) => (
-                  <button key={e} className={`nx-chip${effort === e ? " active" : ""}`} onClick={() => setEffort(e)}>
+                  <button key={e} className={`nx-chip${effort === e ? " active" : ""}`} style={{ fontSize: 11, padding: "2px 7px" }} onClick={() => setEffort(e)}>
                     {e}
                   </button>
                 ))}
               </div>
             </div>
           </div>
-          <div className="nx-row" style={{ marginTop: 10 }}>
-            <button className={`nx-chip${rag ? " active" : ""}`} onClick={() => setRag((r) => !r)}>
-              <Database size={12} /> RAG Docs {rag ? "ON" : "OFF"}
+          {projectId && onClearProject && (
+            <button className="nx-chip active" style={{ alignSelf: "flex-start", marginLeft: 4 }} onClick={onClearProject}>
+              Project linked <X size={11} />
             </button>
-            <button className={`nx-chip${temporary ? " warn" : ""}`} onClick={() => setTemporary(!temporary)}>
-              <EyeOff size={12} /> Temporary {temporary ? "ON" : "OFF"}
-            </button>
-            {projectId && onClearProject && (
-              <button className="nx-chip active" onClick={onClearProject}>
-                Project linked <X size={11} />
-              </button>
-            )}
-          </div>
+          )}
         </div>
       )}
 
@@ -796,7 +940,7 @@ export function ChatView({
                 ? `Ask a question about ${attachment.name}…`
                 : temporary
                   ? "Incognito message (not saved to history or memory)…"
-                  : "Ask anything, paste a screenshot, or type / or @…"
+                  : "Ask anything…"
           }
           onChange={(e) => { setInput(e.target.value); setMenuIdx(0); }}
           onPaste={handlePaste}
@@ -834,23 +978,24 @@ export function ChatView({
         <div className="nx-composer-bar">
           <div className="nx-composer-tools">
             <input ref={fileRef} type="file" hidden accept="image/*,.txt,.md,.csv,.json,.js,.ts,.tsx,.jsx,.py,.html,.css,.sql,.xml,.yaml,.yml,.go,.rs,.java,.pdf" onChange={(e) => { void handleAttach(e.target.files?.[0]); e.target.value = ""; }} />
-            <button className="nx-icon-btn" title="Attach image (Vision) or file (Analysis / RAG)" onClick={() => fileRef.current?.click()}>
-              <Paperclip size={16} />
+            <button className="nx-plus-btn" title="Attach image or file" onClick={() => fileRef.current?.click()}>
+              <Plus size={16} />
             </button>
-            <button className={`nx-icon-btn${optsOpen || style !== "normal" || effort !== "medium" || rag ? " active" : ""}`} title="Style, Effort, RAG & Incognito" onClick={() => setOptsOpen((o) => !o)}>
-              <SlidersHorizontal size={15} />
+            <button className={`nx-tools-btn${optsOpen || style !== "normal" || effort !== "medium" || rag ? " active" : ""}`} title="Tools, modes & connected apps" onClick={() => setOptsOpen((o) => !o)}>
+              <SlidersHorizontal size={14} />
+              <span>Tools</span>
+              {connectedApps.length > 0 && <span className="nx-conn-dot" style={{ color: "var(--ok)", width: 6, height: 6 }} />}
             </button>
-            <div className="nx-mode-pills">
-              <button className={`nx-mode-pill${mode === "chat" ? " active" : ""}`} onClick={() => setMode("chat")}>Auto</button>
-              <button className={`nx-mode-pill${mode === "big_brain" ? " active" : ""}`} onClick={() => setMode("big_brain")}><Brain size={12} /> Think</button>
-              <button className={`nx-mode-pill${mode === "deeper_search" ? " active" : ""}`} onClick={() => setMode("deeper_search")}><Search size={12} /> Deep</button>
-              <button className={`nx-mode-pill${mode === "deep_research" ? " active" : ""}`} onClick={() => setMode("deep_research")}><Globe size={12} /> Research</button>
-              <button className={`nx-mode-pill${mode === "council" ? " active" : ""}`} onClick={() => setMode("council")}><Scale size={12} /> Council</button>
-            </div>
-          </div>
-          <div className="nx-row-nowrap" style={{ gap: 6 }}>
+            {mode !== "chat" && (
+              <button className="nx-active-mode-pill" title="Clear mode" onClick={() => setMode("chat")}>
+                <span>{MODE_LABELS[mode]}</span>
+                <X size={11} />
+              </button>
+            )}
             {temporary && <span className="nx-chip warn" style={{ padding: "2px 8px", fontSize: 11 }}>Temp</span>}
             {rag && <span className="nx-chip active" style={{ padding: "2px 8px", fontSize: 11 }}>RAG</span>}
+          </div>
+          <div className="nx-row-nowrap" style={{ gap: 6 }}>
             <button className={`nx-icon-btn${recording ? " active" : ""}`} title="Voice dictate" onClick={toggleDictate}>
               <Mic size={16} />
             </button>
@@ -960,7 +1105,15 @@ export function ChatView({
                   {prefs.showTimestamps && m.createdAt ? <span className="nx-muted" style={{ fontSize: 11 }}>{new Date(m.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span> : null}
                 </div>
 
-                {m.thinkingSteps && m.thinkingSteps.length > 0 && <ThinkingTimeline steps={m.thinkingSteps} defaultOpen={prefs.expandThinking} />}
+                {(m.streaming || (m.thinkingSteps && m.thinkingSteps.length > 0)) && (
+                  <ThinkingTimeline
+                    steps={m.thinkingSteps || []}
+                    defaultOpen={prefs.expandThinking}
+                    streaming={Boolean(m.streaming)}
+                    latencyMs={m.latencyMs}
+                    startedAt={streamStartRef.current[m.id]}
+                  />
+                )}
 
                 {m.variants && m.variants.length > 0 && (
                   <div className="nx-row" style={{ gap: 6 }}>
@@ -981,12 +1134,9 @@ export function ChatView({
                 )}
 
                 {m.streaming && !m.content && !m.imageUrl ? (
-                  <div className="nx-row-nowrap nx-muted" style={{ fontSize: 13 }}>
-                    <span className="nx-stream-dot" />
-                    <span>{m.thinkingSteps?.length ? (m.thinkingSteps[m.thinkingSteps.length - 1].detail || m.thinkingSteps[m.thinkingSteps.length - 1].title || "Thinking…") : "Thinking…"}</span>
-                  </div>
+                  null
                 ) : m.content ? (
-                  <Markdown text={m.content} serif={prefs.proseFont === "serif"} sources={m.sources} onOpenArtifact={onOpenArtifact} toast={toast} />
+                  <Markdown text={sanitizeAuthText(m.content, Boolean(m.authorizeUrl))} serif={prefs.proseFont === "serif"} sources={m.sources} onOpenArtifact={onOpenArtifact} toast={toast} />
                 ) : null}
                 {m.streaming && m.content && <span className="nx-stream-dot" />}
 
@@ -1045,9 +1195,17 @@ export function ChatView({
                 )}
 
                 {m.authorizeUrl && (
-                  <a href={m.authorizeUrl} target="_blank" rel="noopener noreferrer" className="nx-btn sm primary" style={{ alignSelf: "flex-start", textDecoration: "none" }}>
-                    Authorize Connector <ExternalLink size={12} />
-                  </a>
+                  <McpAuthCard
+                    connector={m.mcpConnector}
+                    connectorName={m.mcpConnectorName}
+                    authorizeUrl={m.authorizeUrl}
+                    lastError={m.mcpLastError}
+                    onRetry={m.userPrompt ? () => void sendMessage(m.userPrompt) : undefined}
+                    onBeforeNavigate={() => {
+                      if (!temporary) onChatSaved(deriveSmartTitle(m.userPrompt || "App Connection", m.content), conversationId, messages);
+                    }}
+                    onOpenConnect={onOpenConnect}
+                  />
                 )}
 
                 {m.sources && m.sources.length > 0 && <SourcesStrip sources={m.sources} />}

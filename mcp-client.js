@@ -94,7 +94,7 @@ function extractRpcError(data) {
 }
 
 async function sendMcpRpc(env, userId, connector, rpc) {
-  const path = `/mcp/${encodeURIComponent(connector)}`;
+  const path = "/mcp/" + String(connector || "").split("/").filter(Boolean).map(encodeURIComponent).join("/");
   const baseHeaders = { "MCP-Protocol-Version": MCP_PROTOCOL_VERSION };
   const first = await mcpGatewayFetch(env, userId, path, {
     method: "POST",
@@ -436,7 +436,7 @@ Formatting & quality rules:
 - If OAuth authorization is required or the tool returned an error, explain clearly what failed and the exact next step for the user.`;
 }
 
-export async function getMcpOAuthStart(env, userId, connectorId) {
+export async function getMcpOAuthStart(env, userId, connectorId, returnTo = "https://nexus-a1.apikeyakhilka.workers.dev/app") {
   // PILLAR1_OAUTH_BRIDGE
   const connector = String(connectorId || "").trim();
   if (!connector) return { success: false, error: "connector required" };
@@ -449,7 +449,8 @@ export async function getMcpOAuthStart(env, userId, connectorId) {
     return { success: false, connector, error: "Missing NEXUS_INTERNAL_AUTH_SECRET or userId" };
   }
   const base = String(mcpBase(env)).replace(/\/$/, "");
-  const path = mcpOAuthStartPath(connector);
+  const rt = encodeURIComponent(String(returnTo || "https://nexus-a1.apikeyakhilka.workers.dev/app"));
+  const path = `${mcpOAuthStartPath(connector)}?return_to=${rt}`;
   let result = { ok: false, status: 0, error: null, data: null, location: null, headers: {} };
   if (env?.NEXUS_MCP_SERVER && typeof env.NEXUS_MCP_SERVER.fetch === "function") {
     result = await mcpGatewayFetch(env, userId, path, { method: "GET", redirect: "manual" });
@@ -704,13 +705,15 @@ export async function listCustomMcps(env, userId) {
   return { success: true, connectors: r.data?.connectors || [], data: r.data };
 }
 
-export async function addCustomMcp(env, userId, { url, mcpUrl, name, headers } = {}) {
+export async function addCustomMcp(env, userId, { url, mcpUrl, name, headers, auth, logoUrl } = {}) {
   const u = String(mcpUrl || url || "").trim();
   if (!u) return { success: false, error: "url required" };
   const body = { url: u, name: name || "Custom MCP" };
   if (headers) body.headers = headers;
+  if (auth && typeof auth === "object") body.auth = auth;
+  if (logoUrl) body.logoUrl = logoUrl;
   const r = await mcpGatewayFetch(env, userId, "/custom-mcp", { method: "POST", body });
-  if (!r.ok) return { success: false, error: r.error || r.data?.message || "add failed", data: r.data };
+  if (!r.ok) return { success: false, error: r.error || r.data?.error || r.data?.message || "add failed", data: r.data };
   return { success: true, ...(r.data || {}) };
 }
 
@@ -718,6 +721,9 @@ export async function setCustomMcpCredentials(env, userId, connectorId, credenti
   const id = String(connectorId || "").trim();
   if (!id) return { success: false, error: "connectorId required" };
   const auth = credentials.auth && typeof credentials.auth === "object" ? { ...credentials.auth } : {};
+  if (credentials.type != null && auth.type == null) auth.type = credentials.type;
+  if (credentials.headerName != null && auth.headerName == null) auth.headerName = credentials.headerName;
+  if (credentials.value != null && auth.value == null) auth.value = credentials.value;
   if (credentials.apiKey != null) auth.apiKey = credentials.apiKey;
   if (credentials.bearer != null) auth.bearer = credentials.bearer;
   if (credentials.token != null && auth.bearer == null) auth.bearer = credentials.token;
@@ -737,10 +743,35 @@ export async function deleteCustomMcp(env, userId, connectorId) {
   return { success: true, deleted: id, ...(r.data || {}) };
 }
 
-export async function getCustomMcpOAuthStart(env, userId, connectorId) {
+export async function disconnectCustomMcp(env, userId, connectorId) {
   const id = String(connectorId || "").trim();
   if (!id) return { success: false, error: "connectorId required" };
-  const r = await mcpGatewayFetch(env, userId, `/oauth/custom/${encodeURIComponent(id)}/start`, {
+  const r = await mcpGatewayFetch(env, userId, `/custom-mcp/${encodeURIComponent(id)}/disconnect`, { method: "POST" });
+  if (!r.ok) return { success: false, error: r.error || "disconnect failed", status: r.status, data: r.data };
+  return { success: true, disconnected: true, connectorId: id, ...(r.data || {}) };
+}
+
+export async function disconnectMcpConnector(env, userId, connectorId) {
+  const id = String(connectorId || "").trim();
+  if (!id) return { success: false, error: "connectorId required" };
+  const r = await mcpGatewayFetch(env, userId, `/connectors/${encodeURIComponent(id)}/disconnect`, { method: "POST" });
+  if (!r.ok) return { success: false, error: r.error || "disconnect failed", status: r.status, data: r.data };
+  return { success: true, disconnected: true, id, ...(r.data || {}) };
+}
+
+export async function getMcpConnectorStatus(env, userId, connectorId) {
+  const id = String(connectorId || "").trim();
+  if (!id) return { success: false, error: "connectorId required" };
+  const r = await mcpGatewayFetch(env, userId, `/connectors/${encodeURIComponent(id)}/status`, { method: "GET" });
+  if (!r.ok) return { success: false, error: r.error || "status failed", status: r.status, data: r.data };
+  return { success: true, ...(r.data || {}) };
+}
+
+export async function getCustomMcpOAuthStart(env, userId, connectorId, returnTo = "https://nexus-a1.apikeyakhilka.workers.dev/app") {
+  const id = String(connectorId || "").trim();
+  if (!id) return { success: false, error: "connectorId required" };
+  const rt = encodeURIComponent(String(returnTo || "https://nexus-a1.apikeyakhilka.workers.dev/app"));
+  const r = await mcpGatewayFetch(env, userId, `/oauth/custom/${encodeURIComponent(id)}/start?return_to=${rt}`, {
     method: "GET",
     redirect: "manual"
   });

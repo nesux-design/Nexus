@@ -113,11 +113,19 @@
 }
 .nx-kbd {
   font-family: var(--font-mono);
-  font-size: 10.5px;
-  padding: 1px 5px;
-  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 550;
+  letter-spacing: 0.02em;
+  padding: 2px 6px;
+  border-radius: 6px;
   border: 1px solid var(--border);
+  background: var(--bg-elevated);
   color: var(--text-muted);
+}
+@media (max-width: 900px), (hover: none), (pointer: coarse) {
+  .nx-kbd {
+    display: none !important;
+  }
 }
 
 .nx-sidebar-scroll {
@@ -2093,3 +2101,566 @@ html[data-surface="glass"] .nx-settings-rail {
     padding: 14px 12px;
   }
 }
+
+/* ── Brand Logos & ChatGPT-Style Apps Directory ── */
+.nx-conn-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  overflow: hidden;
+  user-select: none;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+}
+.nx-conn-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 560;
+  white-space: nowrap;
+}
+.nx-conn-pill.on {
+  border-color: color-mix(in srgb, var(--ok) 45%, transparent);
+  background: color-mix(in srgb, var(--ok) 12%, var(--bg-surface));
+  color: var(--ok);
+}
+.nx-conn-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+  flex-shrink: 0;
+}
+.nx-cat-rail {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.nx-cat-rail::-webkit-scrollbar {
+  display: none;
+}
+.nx-cat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 520;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 140ms var(--ease), color 140ms var(--ease), border-color 140ms var(--ease);
+}
+.nx-cat-pill:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+.nx-cat-pill.active {
+  background: var(--primary-btn-bg);
+  color: var(--primary-btn-fg);
+  border-color: var(--primary-btn-bg);
+}
+.nx-cat-count {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 18%, transparent);
+}
+.nx-apps-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 760px) {
+  .nx-apps-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.nx-app-card {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  min-width: 0;
+  transition: border-color 150ms var(--ease), background 150ms var(--ease), transform 140ms var(--ease);
+}
+.nx-app-card:hover {
+  border-color: var(--border-strong);
+  background: color-mix(in srgb, var(--bg-surface) 88%, var(--bg-hover));
+}
+.nx-app-card.connected {
+  border-color: color-mix(in srgb, var(--ok) 40%, var(--border));
+  background: color-mix(in srgb, var(--ok) 4%, var(--bg-surface));
+}
+.nx-app-card.muted {
+  opacity: 0.78;
+}
+.nx-app-card-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.nx-app-card-meta {
+  flex: 1;
+  min-width: 0;
+}
+.nx-app-card-title {
+  font-size: 14px;
+  font-weight: 620;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.nx-app-card-desc {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 2px;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.nx-app-card-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: auto;
+}
+.nx-app-card-err {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: var(--err-soft);
+  color: var(--err);
+  font-size: 11.5px;
+  line-height: 1.35;
+  word-break: break-word;
+}
+.nx-status-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 10.8px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+.nx-status-tag.ok {
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+  border-color: color-mix(in srgb, var(--ok) 40%, transparent);
+  color: var(--ok);
+}
+.nx-status-tag.warn {
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+  color: var(--warn);
+}
+.nx-status-tag.subtle {
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+}
+
+/* Custom MCP Guide & Tools Drawer */
+.nx-guide-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 720px) {
+  .nx-guide-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.nx-guide-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+}
+.nx-guide-num {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.nx-guide-title {
+  font-size: 12.8px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 2px;
+}
+.nx-tool-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+.nx-tool-name {
+  font-family: var(--font-mono);
+  font-size: 12.2px;
+  font-weight: 600;
+  color: var(--text-primary);
+  background: var(--bg-surface);
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+}
+
+/* ── ChatGPT / Claude Connector Auth Card ── */
+.nx-auth-app-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 15px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
+  max-width: 460px;
+}
+.nx-auth-app-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.nx-auth-app-title {
+  font-size: 14.5px;
+  font-weight: 650;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+}
+.nx-auth-app-sub {
+  font-size: 12.2px;
+  line-height: 1.42;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+.nx-auth-app-err {
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: var(--err-soft);
+  border: 1px solid color-mix(in srgb, var(--err) 30%, transparent);
+  color: var(--err);
+  font-size: 11.8px;
+  line-height: 1.38;
+  word-break: break-word;
+}
+
+/* ── Antigravity-Level Execution & Thinking Trace ── */
+.nx-trace-box {
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-surface) 80%, transparent);
+  max-width: 620px;
+  overflow: hidden;
+  transition: border-color 180ms var(--ease);
+}
+.nx-trace-box.live {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+.nx-trace-box.blocked {
+  border-color: color-mix(in srgb, var(--warn) 40%, var(--border));
+}
+.nx-trace-box.error {
+  border-color: color-mix(in srgb, var(--err) 40%, var(--border));
+}
+.nx-trace-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 11px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 540;
+  cursor: pointer;
+  text-align: left;
+  transition: color 140ms var(--ease), background 140ms var(--ease);
+}
+.nx-trace-toggle:hover {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--bg-hover) 55%, transparent);
+}
+.nx-trace-lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.nx-trace-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.nx-trace-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.nx-trace-collapse.open {
+  grid-template-rows: 1fr;
+}
+.nx-trace-inner {
+  overflow: hidden;
+}
+.nx-trace-rail {
+  border-top: 1px solid var(--border-subtle);
+  padding: 8px 11px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  position: relative;
+}
+.nx-trace-step {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) 16px;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 4px 0;
+  position: relative;
+}
+.nx-trace-step:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: 10.5px;
+  top: 25px;
+  bottom: -4px;
+  width: 1px;
+  background: var(--border);
+}
+.nx-trace-node {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  position: relative;
+  z-index: 1;
+}
+.nx-trace-step.st-running .nx-trace-node {
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+.nx-trace-step.st-blocked .nx-trace-node {
+  border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+  color: var(--warn);
+}
+.nx-trace-step.st-error .nx-trace-node {
+  border-color: color-mix(in srgb, var(--err) 45%, transparent);
+  color: var(--err);
+}
+.nx-trace-body {
+  min-width: 0;
+  padding-top: 1px;
+}
+.nx-trace-step-title {
+  font-size: 12.2px;
+  font-weight: 560;
+  color: var(--text-primary);
+  line-height: 1.3;
+}
+.nx-trace-step-detail {
+  font-size: 11.4px;
+  color: var(--text-muted);
+  line-height: 1.35;
+  margin-top: 1px;
+  word-break: break-word;
+}
+.nx-trace-status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding-top: 4px;
+}
+
+/* ── ChatGPT-Style Composer + / Tools Picker ── */
+.nx-plus-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 140ms var(--ease), border-color 140ms var(--ease), transform 120ms var(--ease);
+}
+.nx-plus-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+.nx-tools-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 540;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 140ms var(--ease), color 140ms var(--ease), border-color 140ms var(--ease);
+}
+.nx-tools-btn:hover,
+.nx-tools-btn.active {
+  background: var(--bg-elevated);
+  border-color: var(--border);
+  color: var(--text-primary);
+}
+.nx-active-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 580;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.nx-tools-pop {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  width: min(390px, calc(100vw - 24px));
+  max-height: min(72vh, 490px);
+  overflow-y: auto;
+  z-index: 50;
+  border-radius: 16px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.38);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.nx-tools-sec-label {
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  padding: 2px 6px 0;
+}
+.nx-tools-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.nx-tools-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 9px;
+  border-radius: 10px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms var(--ease);
+}
+.nx-tools-item:hover {
+  background: var(--bg-hover);
+}
+.nx-tools-item.active {
+  background: var(--accent-soft);
+}
+.nx-tools-item-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+.nx-tools-item.active .nx-tools-item-icon {
+  color: var(--accent);
+  border-color: var(--accent-border);
+}
+.nx-tools-item-title {
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--text-primary);
+  line-height: 1.25;
+}
+.nx-tools-item-desc {
+  font-size: 11.4px;
+  color: var(--text-muted);
+  line-height: 1.25;
+}
+.nx-tools-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 0 4px;
+}
+

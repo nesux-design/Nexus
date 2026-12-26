@@ -170,7 +170,10 @@ import {
   getCustomMcpOAuthStart,
   listCustomMcpTools,
   callCustomMcpTool,
-  setCustomMcpCredentials
+  setCustomMcpCredentials,
+  disconnectMcpConnector,
+  disconnectCustomMcp,
+  getMcpConnectorStatus
 } from "./mcp-client.js";
 import {
   handleBotSave,
@@ -7739,65 +7742,122 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
       }
       // PHASE_B_DAY35 - stream path MCP force-route parity with non-stream
       try {
-        const _needsMcpLookup = !_preSkipRouters && !_preIsPureCode && !_preIsWebSearchReq && (_preExplicitConnector || /\b(whoami|my account|mera account|connected|am i connected|authorize|connector|mcp|my repos|my workers|my zones|my issues|my tasks|my projects|my pages|my designs|my invoices|developer docs|api reference)\b/i.test(_preMsgLower));
+        const _isAuthVerifyMsg = !_preIsWebSearchReq && /\b(maine|i(?:'ve| have)?|just|abhi)\s+(?:authorize|authorise|connect|login|allow|grant)\w*|\b(?:authorize|authorise|connect)\s+(?:kar\s*diya|ho\s*gaya|done|complete\w*)\b|\bcheck\s+(?:again|connection|status|mcp)\b|\bab\s+dekh\w*\b/i.test(_preMsgLower);
+        const _needsMcpLookup = !_preSkipRouters && !_preIsPureCode && !_preIsWebSearchReq && (_isAuthVerifyMsg || _preExplicitConnector || /\b(whoami|my account|mera account|connected|am i connected|authorize|connector|mcp|my repos|my workers|my zones|my issues|my tasks|my projects|my pages|my designs|my invoices|developer docs|api reference)\b/i.test(_preMsgLower));
         if (_needsMcpLookup && userId && userId !== "anonymous" && typeof loadMcpToolsForUser === "function" && typeof matchMcpFromMessage === "function" && typeof callMcpTool === "function") {
-          const mcpPack = await loadMcpToolsForUser(env2, userId, { limit: 12 });
-          let mcpTools = (mcpPack && mcpPack.tools) || [];
-          // Guard stream MCP auto-probe against deep_research & comparison/conceptual questions
-          const _streamMcpMsg = String(message || "").toLowerCase();
-          const _streamIsResearch = options.deepResearch === true || _preIsWebSearchReq || /\b(vs\.?|versus|compare|comparison|difference between|deep research|research report|explain|what is|how does|tutorial|guide|pros and cons)\b/i.test(_streamMcpMsg);
-          const _streamHasAccountIntent = _preExplicitConnector || /\b(whoami|identity|my account|mera account|connected|am i connected|is \w+ connected|authorize|my repos|my workers|my zones|my issues|my tasks|my projects|my pages|my designs|my invoices)\b/i.test(_streamMcpMsg);
-          const _streamAllowMcpProbe = !_preIsWebSearchReq && (! _streamIsResearch || /\b(whoami|my account|mera account|am i connected|is \w+ connected|check connection)\b/i.test(_streamMcpMsg)) && _streamHasAccountIntent;
-          // PHASE_B_DAY36 — fill tools if catalog empty but user named a connector
-          if (_streamAllowMcpProbe && typeof ensureMcpToolsForMessage === "function") {
-            mcpTools = await ensureMcpToolsForMessage(env2, userId, message, mcpTools);
-          }
-          // PHASE_B_DAY40 — stream parity: named connector oauth probe
-          // PHASE_B_DAY41 — probe even if other MCP tools already loaded
-          let streamForcedConnector = null;
-          let streamForcedTool = null;
-          if (_streamAllowMcpProbe && typeof listMcpTools === "function") {
-            try {
-              const m = String(message || "").toLowerCase();
-              const named = [];
-              if (m.includes("cloudflare")) named.push("cloudflare");
-              if (m.includes("github")) named.push("github");
-              if (m.includes("vercel")) named.push("vercel");
-              if (m.includes("netlify")) named.push("netlify");
-              if (m.includes("supabase")) named.push("supabase");
-              if (m.includes("linear")) named.push("linear");
-              if (m.includes("notion")) named.push("notion");
-              if (m.includes("stripe")) named.push("stripe");
-              if (m.includes("sentry")) named.push("sentry");
-              if (m.includes("atlassian") || m.includes("jira") || m.includes("confluence")) named.push("atlassian");
-              if (m.includes("asana")) named.push("asana");
-              if (m.includes("canva")) named.push("canva");
-              for (const id of named) {
-                const res = await listMcpTools(env2, userId, id);
-                if (res && res.success && res.tools && res.tools.length) {
-                  mcpTools = (mcpTools || []).concat(
-                    res.tools.map((tool) => ({
-                      connector: id,
-                      name: tool.name,
-                      description: tool.description || tool.name,
-                      inputSchema: tool.inputSchema || tool.input_schema
-                    }))
-                  );
-                  break;
-                }
-                if (res && (res.oauth_required || res.status === 401)) {
-                  streamForcedConnector = id;
-                  streamForcedTool = "whoami";
-                  break;
+          const _mcpPatterns = [
+            ["cloudflare", /\bcloudflare\b/i], ["github", /\bgithub\b/i], ["vercel", /\bvercel\b/i],
+            ["netlify", /\bnetlify\b/i], ["supabase", /\bsupabase\b/i], ["linear", /\blinear\b/i],
+            ["notion", /\bnotion\b/i], ["stripe", /\bstripe\b/i], ["sentry", /\bsentry\b/i],
+            ["atlassian", /\b(atlassian|jira|confluence)\b/i], ["asana", /\basana\b/i], ["canva", /\bcanva\b/i],
+            ["figma", /\bfigma\b/i], ["slack", /\bslack\b/i], ["hubspot", /\bhubspot\b/i],
+            ["intercom", /\bintercom\b/i], ["dropbox", /\bdropbox\b/i], ["zapier", /\bzapier\b/i],
+            ["airtable", /\bairtable\b/i], ["googleDrive", /\bgoogle\s*drive\b/i], ["googleCalendar", /\bgoogle\s*calendar\b/i],
+            ["gmail", /\bgmail\b/i], ["youcom", /\byou\.?com\b/i], ["tinyfish", /\btinyfish\b/i],
+            ["twitter", /\b(twitter|x\s+mcp)\b/i], ["zoom", /\bzoom\b/i], ["salesforce", /\bsalesforce\b/i]
+          ];
+          const _namedIds = _mcpPatterns.filter(([, re]) => re.test(String(message || ""))).map(([id]) => id);
+          const _niceName = (cid) => (MCP_GATEWAY_CONNECTORS?.[cid]?.shortName || MCP_GATEWAY_CONNECTORS?.[cid]?.name?.replace(/\s*(API\s*)?MCP$/i, "") || cid);
+
+          // Fast path: user says "Maine authorize kar diya" / "check connection" -> check REAL live token state
+          if (_isAuthVerifyMsg) {
+            ultra.thinking("Checking connected MCP accounts");
+            const allConnectors = await listMcpConnectors(env2, userId).catch(() => []);
+            const customRes = typeof listCustomMcps === "function" ? await listCustomMcps(env2, userId).catch(() => ({ connectors: [] })) : { connectors: [] };
+            const customList = Array.isArray(customRes?.connectors) ? customRes.connectors : [];
+            const connectedBuiltIn = (Array.isArray(allConnectors) ? allConnectors : []).filter((c) => c && c.connected);
+            const connectedCustom = customList.filter((c) => c && c.connected);
+            const targetId = _namedIds[0] || null;
+            let authUrl = null;
+            let targetConn = targetId ? (Array.isArray(allConnectors) ? allConnectors.find((c) => c.id === targetId) : null) : null;
+            let reply = "";
+            if (targetId && targetConn && !targetConn.connected) {
+              authUrl = typeof resolveMcpAuthorizeUrl === "function" ? await resolveMcpAuthorizeUrl(env2, userId, targetId, { oauth_required: true }).catch(() => null) : null;
+              const errHint = targetConn.lastError?.message ? `\n\nLast error: \`${targetConn.lastError.message}\`` : "";
+              reply = `**${_niceName(targetId)}** abhi connected nahi dikh raha hai.${errHint}\n\nNeeche **Connect ${_niceName(targetId)}** button click karke authorization complete karo — finish hone par auto-redirect wapas chat mein ho jayega.`;
+            } else if (connectedBuiltIn.length || connectedCustom.length) {
+              const names = [
+                ...connectedBuiltIn.map((c) => `- **${c.shortName || _niceName(c.id)}** (${c.connectionSource === "api_key" ? "API Key ready" : "Connected"})`),
+                ...connectedCustom.map((c) => `- **${c.name}** (Custom MCP · ${c.connectionSource === "oauth" ? "OAuth" : "API Key"})`)
+              ];
+              reply = `Yes! Yeh apps abhi **live connected** hain:\n\n${names.join("\n")}\n\nAb aap seedha pooch sakte ho — jaise *"mera netlify sites list karo"* ya *"github repos dikhao"*.`;
+              if (targetId) {
+                const tRes = await listMcpTools(env2, userId, targetId).catch(() => null);
+                if (tRes?.success && tRes.tools?.length) {
+                  reply += `\n\n**${_niceName(targetId)} live tools (${tRes.tools.length}):**\n` + tRes.tools.slice(0, 12).map((t) => `- \`${t.name}\`${t.description ? ` — ${String(t.description).slice(0, 90)}` : ""}`).join("\n");
                 }
               }
-            } catch (e) {
-              console.error("PHASE_B_DAY40 stream mcp oauth probe", e && e.message);
+            } else {
+              const errored = (Array.isArray(allConnectors) ? allConnectors : []).filter((c) => c?.lastError?.message).slice(0, 2);
+              const errTxt = errored.length ? `\n\nRecent OAuth error:\n${errored.map((c) => `- **${_niceName(c.id)}**: \`${c.lastError.message}\``).join("\n")}` : "";
+              reply = `Abhi koi MCP app authorized token ke saath connected nahi dikh raha hai.${errTxt}\n\nSidebar ke **Connect** page se app select karke **Connect** press karo — authorization complete hone par aap seedha wapas NEXUS par aa jaoge.`;
+            }
+            ultra.chunk(reply);
+            if (userId !== "anonymous") await addMessage(env2, ip, userId, sessionId, message, reply, false);
+            ultra.done(reply, {
+              intent: "execute_mcp",
+              thinking_steps: [{ title: "Verified MCP connections", detail: `${connectedBuiltIn.length + connectedCustom.length} active`, status: "done" }],
+              ...(authUrl && targetId ? { mcp: { connector: targetId, connector_name: _niceName(targetId), oauth_required: true, authorize_url: authUrl } } : {}),
+              model: "mcp"
+            });
+            return;
+          }
+
+          const _streamMcpMsg = String(message || "").toLowerCase();
+          const _streamIsResearch = options.deepResearch === true || _preIsWebSearchReq || /\b(vs\.?|versus|compare|comparison|difference between|deep research|research report|explain|what is|how does|tutorial|guide|pros and cons)\b/i.test(_streamMcpMsg);
+          const _streamWantsCaps = _namedIds.length > 0 && /\b(kya\s+kya|what\s+can\s+you\s+do|which\s+tools|available\s+tools|list\s+tools|capabilities|features|se\s+kya)\b/i.test(_streamMcpMsg);
+          const _streamHasAccountIntent = _streamWantsCaps || _preExplicitConnector || /\b(whoami|identity|my account|mera account|connected|am i connected|is \w+ connected|authorize|my repos|my workers|my zones|my issues|my tasks|my projects|my pages|my designs|my invoices)\b/i.test(_streamMcpMsg);
+          const _streamAllowMcpProbe = !_preIsWebSearchReq && (!_streamIsResearch || _streamWantsCaps || /\b(whoami|my account|mera account|am i connected|is \w+ connected|check connection)\b/i.test(_streamMcpMsg)) && _streamHasAccountIntent;
+
+          let mcpTools = [];
+          let streamForcedConnector = null;
+          let streamForcedTool = null;
+
+          // If user specifically asks "what can you do with netlify mcp" / names a connector, probe it directly first!
+          if (_streamAllowMcpProbe && _namedIds.length > 0 && typeof listMcpTools === "function") {
+            const targetId = _namedIds[0];
+            ultra.thinking("Checking " + _niceName(targetId) + " connection");
+            const res = await listMcpTools(env2, userId, targetId).catch(() => null);
+            if (res && res.success && res.tools && res.tools.length) {
+              mcpTools = res.tools.map((tool) => ({
+                connector: targetId,
+                name: tool.name,
+                description: tool.description || tool.name,
+                inputSchema: tool.inputSchema || tool.input_schema
+              }));
+              if (_streamWantsCaps) {
+                const capList = res.tools.slice(0, 18).map((t) => `- \`${t.name}\`${t.description ? ` — ${String(t.description).replace(/\s+/g, " ").slice(0, 110)}` : ""}`).join("\n");
+                const reply = `**${_niceName(targetId)}** connected hai! Iske live tools (${res.tools.length}) se main yeh sab kar sakta hoon:\n\n${capList}\n\nSeedha bolo kya karna hai — jaise *"list my ${_niceName(targetId).toLowerCase()} items"*.`;
+                ultra.chunk(reply);
+                if (userId !== "anonymous") await addMessage(env2, ip, userId, sessionId, message, reply, false);
+                ultra.done(reply, {
+                  intent: "execute_mcp",
+                  thinking_steps: [
+                    { title: "MCP connected", detail: _niceName(targetId), status: "done" },
+                    { title: "Loaded tools", detail: `${res.tools.length} live tools`, status: "done" }
+                  ],
+                  mcp: { connector: targetId, connector_name: _niceName(targetId), connected: true, toolCount: res.tools.length },
+                  model: "mcp"
+                });
+                return;
+              }
+            } else if (res && (res.oauth_required || res.status === 401)) {
+              streamForcedConnector = targetId;
+              streamForcedTool = _streamWantsCaps ? "tools/list" : "whoami";
             }
           }
+
+          if (!streamForcedConnector && _streamAllowMcpProbe && !mcpTools.length) {
+            const mcpPack = await loadMcpToolsForUser(env2, userId, { limit: 12 });
+            mcpTools = (mcpPack && mcpPack.tools) || [];
+            if (typeof ensureMcpToolsForMessage === "function") {
+              mcpTools = await ensureMcpToolsForMessage(env2, userId, message, mcpTools);
+            }
+          }
+
           if (streamForcedConnector) {
-            // PHASE1_STREAM_OAUTH_PARITY — same clickable URL path as non-stream
-            ultra.thinking("MCP needs authorization: " + streamForcedConnector);
+            const cname = _niceName(streamForcedConnector);
+            ultra.thinking("Authorization required: " + cname);
             let authUrl = null;
             try {
               if (typeof resolveMcpAuthorizeUrl === "function") {
@@ -7812,70 +7872,32 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
                 }
               } catch (_) {}
             }
+            const statusInfo = typeof getMcpConnectorStatus === "function" ? await getMcpConnectorStatus(env2, userId, streamForcedConnector).catch(() => null) : null;
+            const errNote = statusInfo?.lastError?.message ? `\n\nLast error: \`${statusInfo.lastError.message}\`` : "";
             const msg = authUrl
-              ? ("Please authorize **MCP " + streamForcedConnector + "** to continue.\n\nOpen this link (valid ~15 min):\n\n" + authUrl + "\n\nAfter you finish, ask the same question again.")
-              : ("Please authorize **MCP " + streamForcedConnector + "** first. OAuth bridge could not be built — check NEXUS_INTERNAL_AUTH_SECRET.");
+              ? (`Connect **${cname}** to continue.${errNote}`)
+              : (`**${cname}** is not connected yet and OAuth could not be started.${errNote} Check connector setup in **Connect**.`);
             ultra.chunk(msg);
-            if (userId !== "anonymous") await addMessage(env2, ip, userId, sessionId, message, msg);
+            if (userId !== "anonymous") await addMessage(env2, ip, userId, sessionId, message, msg, false);
             ultra.done(msg, {
               intent: "execute_mcp",
               thinking_steps: [
-                { title: "MCP oauth required", detail: streamForcedConnector, status: "blocked" },
-                { title: "Authorize URL", detail: authUrl || "mcp_oauth_start", status: "done" }
+                { title: "Checked connection", detail: cname, status: "done" },
+                { title: "Authorization needed", detail: statusInfo?.lastError?.message || "Sign in with provider", status: "blocked" }
               ],
-              mcp: { connector: streamForcedConnector, tool: streamForcedTool, oauth_required: true, authorize_url: authUrl },
+              mcp: { connector: streamForcedConnector, connector_name: cname, tool: streamForcedTool, oauth_required: true, authorize_url: authUrl, lastError: statusInfo?.lastError || null },
               model: "mcp"
             });
             return;
           }
-          // PHASE1_STREAM_OAUTH_PARITY — hard force whoami (same as non-stream DAY46)
-          if (!streamForcedConnector && /\b(cloudflare|github|vercel|netlify|supabase|linear|notion)\b/i.test(String(message||"")) && /\b(whoami|my identity|connected identity|my account|mera account|is \w+ connected|am i connected|check connection)\b/i.test(String(message||""))) {
-            const m = String(message || "").toLowerCase();
-            let id = "cloudflare";
-            if (m.includes("github")) id = "github";
-            else if (m.includes("vercel")) id = "vercel";
-            else if (m.includes("netlify")) id = "netlify";
-            else if (m.includes("supabase")) id = "supabase";
-            else if (m.includes("linear")) id = "linear";
-            else if (m.includes("notion")) id = "notion";
-            const hasTool = (mcpTools || []).some((t) => t && t.connector === id);
-            if (!hasTool) {
-              streamForcedConnector = id;
-              streamForcedTool = "whoami";
-            } else {
-              const who = (mcpTools || []).find((t) => t && t.connector === id && /whoami|identity|profile/i.test(String(t.name||"")));
-              if (!who) {
-                mcpTools = (mcpTools || []).concat([{ connector: id, name: "whoami", description: "Account identity", inputSchema: {} }]);
-              }
-            }
-          }
-          if (streamForcedConnector && !(mcpTools || []).some((t) => t && t.connector === streamForcedConnector)) {
-            ultra.thinking("MCP needs authorization: " + streamForcedConnector);
-            let authUrl = null;
-            try {
-              if (typeof resolveMcpAuthorizeUrl === "function") {
-                authUrl = await resolveMcpAuthorizeUrl(env2, userId, streamForcedConnector, { oauth_required: true });
-              }
-            } catch (_) {}
-            const msg = authUrl
-              ? ("Please authorize **MCP " + streamForcedConnector + "** to continue.\n\nOpen this link (valid ~15 min):\n\n" + authUrl + "\n\nAfter you finish, ask the same question again.")
-              : ("Please authorize **MCP " + streamForcedConnector + "** first.");
-            ultra.chunk(msg);
-            if (userId !== "anonymous") await addMessage(env2, ip, userId, sessionId, message, msg);
-            ultra.done(msg, {
-              intent: "execute_mcp",
-              thinking_steps: [{ title: "MCP oauth required", detail: streamForcedConnector, status: "blocked" }],
-              mcp: { connector: streamForcedConnector, tool: streamForcedTool || "whoami", oauth_required: true, authorize_url: authUrl },
-              model: "mcp"
-            });
-            return;
-          }
+
           const forcedMcp = _streamAllowMcpProbe ? matchMcpFromMessage(message, mcpTools) : null;
           if (forcedMcp && forcedMcp.connector && forcedMcp.name) {
-            ultra.thinking("Using connected MCP: " + forcedMcp.connector + "." + forcedMcp.name);
+            const cname = _niceName(forcedMcp.connector);
+            ultra.thinking("Calling " + cname + " · " + forcedMcp.name);
             let mcpResult = { success: false, error: "call failed" };
             try {
-              mcpResult = await callMcpTool(env2, userId, forcedMcp.connector, forcedMcp.name, (typeof extractMcpToolArgs === "function" ? extractMcpToolArgs(message, forcedMcp.connector, forcedMcp.name, forcedMcp.inputSchema) : {})); // PHASE_B_DAY42
+              mcpResult = await callMcpTool(env2, userId, forcedMcp.connector, forcedMcp.name, (typeof extractMcpToolArgs === "function" ? extractMcpToolArgs(message, forcedMcp.connector, forcedMcp.name, forcedMcp.inputSchema) : {}));
             } catch (e) {
               mcpResult = { success: false, error: e && e.message ? e.message : String(e) };
             }
@@ -7883,18 +7905,21 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
               ? buildMcpThinkingSteps({ message, connector: forcedMcp.connector, tool: forcedMcp.name, result: mcpResult })
               : [];
             if (mcpResult && mcpResult.oauth_required) {
-              // PHASE_B_DAY45 - prefer authorize_url from callMcpTool; fallback probe
-              let authStart = null;
-              let authUrl = await resolveMcpAuthorizeUrl(env2, userId, forcedMcp.connector, mcpResult);
+              const authUrl = await resolveMcpAuthorizeUrl(env2, userId, forcedMcp.connector, mcpResult);
               const msg = authUrl
-                ? ("Please authorize MCP **" + forcedMcp.connector + "** first, then ask again.\n\n" + authUrl)
-                : ((mcpResult.message || "Please reconnect MCP") + (mcpResult.reauth_url ? "\n" + mcpResult.reauth_url : ""));
+                ? (`Connect **${cname}** to continue.`)
+                : (`Please reconnect **${cname}** from the **Connect** page.`);
               ultra.chunk(msg);
-              if (userId !== "anonymous") await addMessage(env2, ip, userId, sessionId, message, msg);
-              ultra.done(msg, { intent: "execute_mcp", thinking_steps: steps, mcp: { connector: forcedMcp.connector, tool: forcedMcp.name, result: mcpResult, authorize_url: authUrl }, model: "mcp" });
+              if (userId !== "anonymous") await addMessage(env2, ip, userId, sessionId, message, msg, false);
+              ultra.done(msg, {
+                intent: "execute_mcp",
+                thinking_steps: steps,
+                mcp: { connector: forcedMcp.connector, connector_name: cname, tool: forcedMcp.name, oauth_required: true, authorize_url: authUrl },
+                model: "mcp"
+              });
               return;
             }
-const answerPrompt = typeof buildMcpAnswerPrompt === "function"
+            const answerPrompt = typeof buildMcpAnswerPrompt === "function"
               ? buildMcpAnswerPrompt(message, forcedMcp.connector, forcedMcp.name, mcpResult)
               : ("User: " + message + "\nMCP " + forcedMcp.connector + "." + forcedMcp.name + " data:\n" + JSON.stringify(mcpResult).substring(0, 8000));
             let natural = null;
@@ -10785,12 +10810,33 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       return new Response(JSON.stringify(res), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
     }
 
+    case "mcp_disconnect": {
+      const connector = body.connector || body.id || body.provider;
+      const res = await disconnectMcpConnector(env2, auth.userId, connector);
+      return new Response(JSON.stringify(res), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" }, status: res && res.success ? 200 : 400 });
+    }
+    case "mcp_connector_status": {
+      const connector = body.connector || body.id || body.provider;
+      const res = await getMcpConnectorStatus(env2, auth.userId, connector);
+      return new Response(JSON.stringify(res), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" }, status: res && res.success ? 200 : 400 });
+    }
+
     case "mcp_custom_list": {
       const res = await listCustomMcps(env2, auth.userId);
       return new Response(JSON.stringify(res), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
     }
     case "mcp_custom_add": {
-      const res = await addCustomMcp(env2, auth.userId, { url: body.url || body.mcpUrl, name: body.name, headers: body.headers });
+      const res = await addCustomMcp(env2, auth.userId, { url: body.url || body.mcpUrl, name: body.name, headers: body.headers, auth: body.auth, logoUrl: body.logoUrl });
+      return new Response(JSON.stringify(res), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" }, status: res && res.success ? 200 : 400 });
+    }
+    case "mcp_custom_credentials": {
+      const id = body.connectorId || body.id || body.connector;
+      const res = await setCustomMcpCredentials(env2, auth.userId, id, body.auth ? { auth: body.auth } : body);
+      return new Response(JSON.stringify(res), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" }, status: res && res.success ? 200 : 400 });
+    }
+    case "mcp_custom_disconnect": {
+      const id = body.connectorId || body.id || body.connector;
+      const res = await disconnectCustomMcp(env2, auth.userId, id);
       return new Response(JSON.stringify(res), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" }, status: res && res.success ? 200 : 400 });
     }
     case "mcp_custom_delete": {
@@ -11639,10 +11685,11 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     }
     if (mcpResult && mcpResult.oauth_required) {
       const authUrl = await resolveMcpAuthorizeUrl(env2, auth.userId, connector, mcpResult);
-      const msg = authUrl ? ("Please authorize **MCP " + connector + "** to continue.\n\n[Authorize " + connector + "](" + authUrl + ") *(valid ~15 min)*\n\nAfter you finish, ask the same question again.") : ("Please authorize **MCP " + connector + "** first. OAuth bridge could not be built — check NEXUS_INTERNAL_AUTH_SECRET.");
+      const cname = MCP_GATEWAY_CONNECTORS?.[connector]?.shortName || MCP_GATEWAY_CONNECTORS?.[connector]?.name?.replace(/\s*(API\s*)?MCP$/i, "") || connector;
+      const msg = authUrl ? (`Connect **${cname}** to continue.`) : (`**${cname}** is not connected yet. Open **Connect** to authorize.`);
       await addMessage(env2, ip, auth.userId, sessionId, message, msg, false);
       const _snap = await getUsageSnapshot2026(env2, auth.userId);
-      return new Response(JSON.stringify({ response: msg, thinking_steps: steps, intent: "execute_mcp", mcp: { connector, tool: toolName, result: mcpResult, oauth_required: true, authorize_url: authUrl }, model: "mcp", presentation: buildPresentationHint(msg, [], null, []), sources: [], relatedQuestions: [], searchPerformed: false, latency: Date.now() - startTime, streamingAvailable: true, conversationId: typeof conversationId !== "undefined" ? conversationId : null, ...buildSchemaV2Meta(auth, _snap.usage) }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+      return new Response(JSON.stringify({ response: msg, thinking_steps: steps, intent: "execute_mcp", mcp: { connector, connector_name: cname, tool: toolName, result: mcpResult, oauth_required: true, authorize_url: authUrl }, model: "mcp", presentation: buildPresentationHint(msg, [], null, []), sources: [], relatedQuestions: [], searchPerformed: false, latency: Date.now() - startTime, streamingAvailable: true, conversationId: typeof conversationId !== "undefined" ? conversationId : null, ...buildSchemaV2Meta(auth, _snap.usage) }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
     }
     if (mcpTrace.length <= 1 && (!mcpResult || mcpResult.success === false)) {
       const msg = "MCP **" + connector + "." + toolName + "** failed: " + (mcpResult && mcpResult.error ? mcpResult.error : "unknown");
