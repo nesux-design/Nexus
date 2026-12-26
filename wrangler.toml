@@ -9,6 +9,8 @@ crons = ["*/1 * * * *"]
 
 [vars]
 GOOGLE_LOGIN_CLIENT_ID = "518268998755-sf54ajqmgrink513q2ko5etkr9c7j4p2.apps.googleusercontent.com"
+BREVO_FROM = "NEXUS AI <akhilai2134@gmail.com>"
+EMAIL_PROVIDER_ORDER = "brevo,resend,zeptomail,mailtrap,mailjet,mailgun"
 
 # ⭐ YAHAN BHI ADD KARO (For better performance)
 [env.production]
