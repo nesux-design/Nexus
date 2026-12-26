@@ -697,7 +697,103 @@ export async function webSearchJinaApi(query, apiKey, opts = {}) {
   } finally { t.clear(); }
 }
 
-/** Races Exa web_fetch_exa + Jina Reader + SSRF-safe direct HTML fetch for ultra-fast, high-uptime reading. */
+/** Optional official TinyFish Search REST API (GET https://api.search.tinyfish.ai, X-API-Key; 500 free req/hr on Hobby). */
+export async function webSearchTinyFishApi(query, apiKey, opts = {}) {
+  const key = String(apiKey || "").trim();
+  const q = String(query || "").trim();
+  if (!key || !q) return null;
+  const t = makeTimeoutSignal(opts.timeoutMs || 6500);
+  try {
+    const params = new URLSearchParams({ query: q.slice(0, 2000) });
+    if (opts.purpose) params.set("purpose", String(opts.purpose).slice(0, 2000));
+    if (opts.location) params.set("location", String(opts.location));
+    if (opts.language) params.set("language", String(opts.language));
+    if (opts.domainType && ["web", "news", "research_paper"].includes(opts.domainType)) {
+      params.set("domain_type", opts.domainType);
+    }
+    if (opts.recencyMinutes && Number(opts.recencyMinutes) > 0) {
+      params.set("recency_minutes", String(Math.floor(Number(opts.recencyMinutes))));
+    }
+    const res = await fetch(`https://api.search.tinyfish.ai/?${params.toString()}`, {
+      method: "GET",
+      headers: { "Accept": "application/json", "X-API-Key": key },
+      signal: t.signal
+    });
+    if (!res.ok) {
+      console.warn(`TinySearch miss: http_${res.status}`);
+      return null;
+    }
+    const data = await res.json();
+    const results = Array.isArray(data?.results) ? data.results : [];
+    const maxN = Math.min(Math.max(Number(opts.numResults) || 8, 3), 12);
+    const sources = results.slice(0, maxN).map((r) => {
+      const url = canonicalizeSearchUrl(r?.url);
+      if (!url) return null;
+      return {
+        title: decodeEntities(String(r?.title || r?.site_name || extractDomain(url))).slice(0, 200),
+        url,
+        snippet: decodeEntities(String(r?.snippet || "")).replace(/\s+/g, " ").trim().slice(0, 420),
+        pubDate: r?.published_date ? String(r.published_date).slice(0, 24) : undefined,
+        engine: "tinyfish"
+      };
+    }).filter(Boolean);
+    if (!sources.length) return null;
+    return {
+      source: "TinySearch",
+      engine: "tinyfish",
+      content: sources.map((s) => `${s.title} (${s.url}): ${s.snippet}`).join("\n\n").slice(0, 12000),
+      sources
+    };
+  } catch (e) {
+    console.warn("TinySearch err:", (e && e.message) || "err");
+    return null;
+  } finally { t.clear(); }
+}
+
+/** Optional official TinyFish Fetch REST API (POST https://api.fetch.tinyfish.ai, X-API-Key; 1,000 free URLs/day on Hobby, JS-rendered). */
+export async function webFetchTinyFishApi(urls, apiKey, opts = {}) {
+  const key = String(apiKey || "").trim();
+  const list = (Array.isArray(urls) ? urls : [urls])
+    .map((u) => canonicalizeSearchUrl(u))
+    .filter(Boolean)
+    .slice(0, 10);
+  if (!key || !list.length) return null;
+  const t = makeTimeoutSignal(opts.timeoutMs || 8000);
+  try {
+    const body = { urls: list, format: "markdown" };
+    if (opts.purpose) body.purpose = String(opts.purpose).slice(0, 2000);
+    const res = await fetch("https://api.fetch.tinyfish.ai/", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Accept": "application/json", "X-API-Key": key },
+      body: JSON.stringify(body),
+      signal: t.signal
+    });
+    if (!res.ok) {
+      console.warn(`TinyFetch miss: http_${res.status}`);
+      return null;
+    }
+    const data = await res.json();
+    const results = Array.isArray(data?.results) ? data.results : [];
+    const hit = results.find((r) => r && typeof r.text === "string" && r.text.trim().length >= 40);
+    if (!hit) return null;
+    const finalUrl = canonicalizeSearchUrl(hit.final_url || hit.url || list[0]) || list[0];
+    const maxCharacters = Math.min(Math.max(Number(opts.maxCharacters) || 6500, 1000), 12000);
+    const desc = hit.description ? `${String(hit.description).trim()}\n\n` : "";
+    const text = (desc && !hit.text.slice(0, 240).includes(String(hit.description).slice(0, 40)) ? desc + hit.text : hit.text).trim().slice(0, maxCharacters);
+    return {
+      url: finalUrl,
+      title: decodeEntities(String(hit.title || extractDomain(finalUrl) || finalUrl)).slice(0, 180),
+      content: text,
+      charCount: text.length,
+      engine: "tinyfish_fetch"
+    };
+  } catch (e) {
+    console.warn("TinyFetch err:", (e && e.message) || "err");
+    return null;
+  } finally { t.clear(); }
+}
+
+/** Races TinyFetch (if key set) + Exa web_fetch_exa + Jina Reader + SSRF-safe direct HTML fetch for ultra-fast, high-uptime reading. */
 export async function webFetchUrlPro(urls, opts = {}) {
   const list = (Array.isArray(urls) ? urls : [urls])
     .map((u) => canonicalizeSearchUrl(u))
@@ -709,12 +805,16 @@ export async function webFetchUrlPro(urls, opts = {}) {
     if (!v || !v.content || v.content.length < 60) throw new Error("empty");
     return v;
   };
+  const racers = [
+    wrapNonNull(webFetchDirect(list[0], opts)),
+    wrapNonNull(webFetchExa(list, { ...opts, retries: 0 })),
+    wrapNonNull(webFetchJina(list[0], opts))
+  ];
+  if (opts.tinyfishApiKey) {
+    racers.unshift(wrapNonNull(webFetchTinyFishApi(list, opts.tinyfishApiKey, opts)));
+  }
   try {
-    return await Promise.any([
-      wrapNonNull(webFetchDirect(list[0], opts)),
-      wrapNonNull(webFetchExa(list, { ...opts, retries: 0 })),
-      wrapNonNull(webFetchJina(list[0], opts))
-    ]);
+    return await Promise.any(racers);
   } catch {
     return null;
   }

@@ -8,7 +8,9 @@ import {
   parseExaSearchPayload,
   parseExaFetchPayload,
   fuseAndRerankSearchResults,
-  htmlToCleanText
+  htmlToCleanText,
+  webSearchTinyFishApi,
+  webFetchTinyFishApi
 } from "../features/search-engine.js";
 import {
   extractMemorySlot,
@@ -175,4 +177,42 @@ test("htmlToCleanText strips scripts, styles, nav & extracts title and descripti
   assert.match(out.content, /Free weather API/);
   assert.match(out.content, /30\+ weather models/);
   assert.doesNotMatch(out.content, /alert\(1\)|Menu|Copyright/);
+});
+
+test("TinySearch & TinyFetch follow official docs.tinyfish.ai OpenAPI contracts", async () => {
+  const origFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url: String(url), method: init.method || "GET", headers: init.headers || {}, body: init.body });
+    if (String(url).startsWith("https://api.search.tinyfish.ai/")) {
+      return new Response(JSON.stringify({
+        query: "AI news",
+        results: [{ position: 1, title: "AI Update", url: "https://example.com/ai?utm_source=tf", snippet: "Fresh AI report", site_name: "example.com" }]
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response(JSON.stringify({
+      results: [{ url: "https://open-meteo.com/", final_url: "https://open-meteo.com/", title: "Open-Meteo", description: "Free Weather API", text: "Accurate global weather forecasts with 30+ models and zero API keys required." }],
+      errors: [],
+      request_id: "req_1"
+    }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+  try {
+    const sr = await webSearchTinyFishApi("AI news", "tf_test_key", { purpose: "find news", location: "IN", domainType: "news", recencyMinutes: 1440 });
+    assert.equal(calls[0].method, "GET");
+    assert.equal(calls[0].headers["X-API-Key"], "tf_test_key");
+    assert.match(calls[0].url, /location=IN/);
+    assert.match(calls[0].url, /domain_type=news/);
+    assert.equal(sr.sources[0].url, "https://example.com/ai");
+    assert.equal(sr.engine, "tinyfish");
+
+    const fr = await webFetchTinyFishApi(["https://open-meteo.com/"], "tf_test_key", { purpose: "summarize" });
+    assert.equal(calls[1].method, "POST");
+    assert.equal(calls[1].url, "https://api.fetch.tinyfish.ai/");
+    assert.equal(calls[1].headers["X-API-Key"], "tf_test_key");
+    assert.deepEqual(JSON.parse(calls[1].body), { urls: ["https://open-meteo.com/"], format: "markdown", purpose: "summarize" });
+    assert.equal(fr.engine, "tinyfish_fetch");
+    assert.match(fr.content, /30\+ models/);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

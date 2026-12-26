@@ -234,6 +234,7 @@ import {
   webSearchBraveApi,
   webSearchSerperApi,
   webSearchJinaApi,
+  webSearchTinyFishApi,
   webFetchExa,
   webFetchUrlPro,
   probeSearchEngines,
@@ -3630,6 +3631,17 @@ async function performWebSearchUncached(query, opts = {}) {
   if (env && env.JINA_API_KEY) {
     tasks.push(webSearchJinaApi(searchQuery, env.JINA_API_KEY, { numResults: exaCount, timeoutMs: 6500 }));
   }
+  if (env && env.TINYFISH_API_KEY) {
+    tasks.push(webSearchTinyFishApi(searchQuery, env.TINYFISH_API_KEY, {
+      purpose: objective,
+      location: region === "in" ? "IN" : "US",
+      language: cls.hasDevanagari ? "hi" : "en",
+      domainType: cls.isNews ? "news" : "web",
+      ...(cls.isNews ? { recencyMinutes: 2880 } : {}),
+      numResults: exaCount,
+      timeoutMs: 6500
+    }));
+  }
 
   if (cls.isNews) {
     tasks.push(webSearchBingNews(newsQuery, UA).then((r) => (r ? { ...r, engine: "bing_news" } : null)));
@@ -3678,9 +3690,9 @@ async function performWebSearchUncached(query, opts = {}) {
 
   if (searchMode === "deep" && fused && fused.sources && fused.sources[0] && fused.sources[0].url && !/wikipedia\.org$/i.test(fused.sources[0].domain || "")) {
     try {
-      const topFetch = await webFetchUrlPro([fused.sources[0].url], { maxCharacters: 4500, timeoutMs: 5000, apiKey: (env && env.JINA_API_KEY) || undefined });
+      const topFetch = await webFetchUrlPro([fused.sources[0].url], { maxCharacters: 4500, timeoutMs: 5000, purpose: objective, apiKey: (env && env.JINA_API_KEY) || undefined, tinyfishApiKey: (env && env.TINYFISH_API_KEY) || undefined });
       if (topFetch && topFetch.content && topFetch.content.length > 120) {
-        const readerLabel = topFetch.engine === "direct_fetch" ? "Direct Page Reader" : (topFetch.engine === "jina_reader" ? "Jina Reader" : "Exa Page Reader");
+        const readerLabel = topFetch.engine === "tinyfish_fetch" ? "TinyFetch" : (topFetch.engine === "direct_fetch" ? "Direct Page Reader" : (topFetch.engine === "jina_reader" ? "Jina Reader" : "Exa Page Reader"));
         engineResults.push({
           source: readerLabel,
           engine: "exa_fetch",
@@ -7956,9 +7968,9 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
         try {
           const _domLabel = _urlInfo.urls.map((u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return u; } }).join(", ");
           ultra.thinking("Reading webpage: " + _domLabel);
-          const _fetched = await webFetchUrlPro(_urlInfo.urls, { maxCharacters: 6500, timeoutMs: 7000, apiKey: (env2 && env2.JINA_API_KEY) || undefined });
+          const _fetched = await webFetchUrlPro(_urlInfo.urls, { maxCharacters: 6500, timeoutMs: 7000, purpose: String(message || "").slice(0, 400), apiKey: (env2 && env2.JINA_API_KEY) || undefined, tinyfishApiKey: (env2 && env2.TINYFISH_API_KEY) || undefined });
           if (_fetched && _fetched.content && _fetched.content.length > 60) {
-            streamEnginesUsed = [_fetched.engine === "direct_fetch" ? "Direct Page Reader" : (_fetched.engine === "jina_reader" ? "Jina Reader" : "Exa Page Reader")];
+            streamEnginesUsed = [_fetched.engine === "tinyfish_fetch" ? "TinyFetch" : (_fetched.engine === "direct_fetch" ? "Direct Page Reader" : (_fetched.engine === "jina_reader" ? "Jina Reader" : "Exa Page Reader"))];
             streamSources = normalizeWebSources([{ title: _fetched.title || _domLabel, url: _fetched.url || _urlInfo.urls[0], snippet: _fetched.content.slice(0, 260) }]);
             enrichedContext = "\n\n**LIVE WEBPAGE CONTENT (" + _domLabel + "):**\n" + _fetched.content + "\n\n" + enrichedContext + "\n\n**CITE SOURCE:** Answer directly from the fetched webpage content above and cite [1] (" + (_fetched.url || _urlInfo.urls[0]) + ").";
             streamThinkingSteps.push({ title: "Page read", detail: _domLabel + " (" + Math.round(_fetched.content.length / 100) / 10 + "k chars)", status: "done" });
