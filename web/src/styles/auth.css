@@ -560,6 +560,53 @@ html[data-theme="paper"] .nx-auth-card {
   border: 1px solid color-mix(in srgb, var(--ok) 35%, transparent);
   color: var(--ok);
 }
+.nx-auth-alert.info {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--text-primary);
+}
+
+.nx-otp-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+  margin: 4px 0 2px;
+}
+
+.nx-otp-box {
+  width: 100%;
+  height: 52px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-app);
+  color: var(--text-primary);
+  font-size: 22px;
+  font-weight: 680;
+  font-family: var(--font-mono);
+  text-align: center;
+  outline: none;
+  transition: border-color 150ms ease, box-shadow 150ms ease, transform 120ms var(--ease-out);
+}
+
+.nx-otp-box:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  transform: translateY(-1px);
+}
+
+.nx-otp-box.filled {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
+}
+
+.nx-otp-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.2px;
+  color: var(--text-muted);
+  flex-wrap: wrap;
+}
 
 .nx-auth-submit {
   width: 100%;

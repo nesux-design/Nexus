@@ -4,7 +4,7 @@
  * Never calls KV.list(). Never stores plaintext passwords or raw session tokens.
  */
 
-import { constantTimeEqual, errRes, jsonRes, sanitizeText, uid } from "./utils.js";
+import { constantTimeEqual, errRes, escapeHtml, jsonRes, sanitizeText, uid } from "./utils.js";
 
 export const SESSION_COOKIE_NAME = "nx_sess";
 export const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
@@ -12,6 +12,9 @@ const PBKDF2_ITERATIONS = 100000;
 const MAX_LOGIN_ATTEMPTS = 6;
 const LOCKOUT_SECONDS = 15 * 60;
 const RESET_TTL_MS = 30 * 60 * 1000;
+const VERIFY_TTL_MS = 15 * 60 * 1000;
+const VERIFY_RESEND_COOLDOWN_SEC = 60;
+const MAX_VERIFY_ATTEMPTS = 5;
 const OAUTH_HANDOFF_TTL_MS = 60 * 1000;
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -310,14 +313,123 @@ export function resolveGitHubLoginCreds(env) {
   };
 }
 
+function generate6DigitOtp() {
+  const arr = new Uint32Array(1);
+  while (true) {
+    crypto.getRandomValues(arr);
+    if (arr[0] < 4294000000) return String(arr[0] % 1000000).padStart(6, "0");
+  }
+}
+
+function parseFromHeader(raw) {
+  const s = String(raw || "").trim();
+  const m = s.match(/^([^<]+)<([^>]+)>$/);
+  if (m) return { name: m[1].trim().replace(/^"|"$/g, "") || "NEXUS AI", email: m[2].trim() };
+  return { name: "NEXUS AI", email: s };
+}
+
+export function getEmailProviderConfig(env) {
+  const from = String(env?.EMAIL_FROM || "").trim();
+  if (!from) return { configured: false, provider: null, from: "" };
+  if (env?.RESEND_API_KEY) return { configured: true, provider: "resend", from };
+  if (env?.BREVO_API_KEY) return { configured: true, provider: "brevo", from };
+  return { configured: false, provider: null, from: "" };
+}
+
+export async function sendAuthEmail(env, { to, subject, html, text }) {
+  const cfg = getEmailProviderConfig(env);
+  if (!cfg.configured) {
+    return { ok: false, status: 503, error: "Email provider not configured (set RESEND_API_KEY or BREVO_API_KEY + EMAIL_FROM)." };
+  }
+  try {
+    if (cfg.provider === "resend") {
+      const res = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ from: cfg.from, to: [to], subject, html, text })
+      });
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => "");
+        return { ok: false, status: res.status, error: `Resend rejected email (${res.status}): ${errBody.slice(0, 180)}` };
+      }
+      return { ok: true, provider: "resend" };
+    }
+    const sender = parseFromHeader(cfg.from);
+    const res = await fetch("https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: { "api-key": env.BREVO_API_KEY, "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        sender: { name: sender.name, email: sender.email },
+        to: [{ email: to }],
+        subject,
+        htmlContent: html,
+        textContent: text
+      })
+    });
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => "");
+      return { ok: false, status: res.status, error: `Brevo rejected email (${res.status}): ${errBody.slice(0, 180)}` };
+    }
+    return { ok: true, provider: "brevo" };
+  } catch (e) {
+    return { ok: false, status: 502, error: e?.message || "Email transport failed" };
+  }
+}
+
+async function issueEmailVerification(request, env, acct, workerUrl) {
+  const emailLower = normalizeEmail(acct.email);
+  const now = Date.now();
+  const expiresAt = now + VERIFY_TTL_MS;
+  // Invalidate prior unused verification codes/links for this user
+  await env.DB.prepare(
+    "UPDATE auth_reset_tokens SET used_at = ? WHERE user_id = ? AND kind IN ('verify_otp', 'verify_link') AND used_at IS NULL"
+  ).bind(now, acct.user_id).run().catch(() => {});
+
+  const otpCode = generate6DigitOtp();
+  const rawLinkToken = generateOpaqueToken("nxv_");
+  const otpHash = await sha256Hex(`${emailLower}|${otpCode}`);
+  const linkHash = await sha256Hex(rawLinkToken);
+
+  await env.DB.prepare(
+    "INSERT INTO auth_reset_tokens (token_hash, user_id, email_lower, kind, expires_at, used_at, created_at) VALUES (?, ?, ?, 'verify_otp', ?, NULL, ?)"
+  ).bind(otpHash, acct.user_id, emailLower, expiresAt, now).run();
+  await env.DB.prepare(
+    "INSERT INTO auth_reset_tokens (token_hash, user_id, email_lower, kind, expires_at, used_at, created_at) VALUES (?, ?, ?, 'verify_link', ?, NULL, ?)"
+  ).bind(linkHash, acct.user_id, emailLower, expiresAt, now).run();
+
+  const base = workerUrl || new URL(request.url).origin;
+  const verifyLink = `${base}/app?verify=${encodeURIComponent(rawLinkToken)}`;
+  const safeName = escapeHtml(acct.display_name || "there");
+  const spacedOtp = `${otpCode.slice(0, 3)} ${otpCode.slice(3)}`;
+  const html = `<div style="font-family:system-ui,-apple-system,sans-serif;max-width:480px;margin:0 auto;padding:28px 24px;background:#121215;color:#f4f4f5;border-radius:16px;border:1px solid rgba(255,255,255,0.1)">
+    <div style="font-size:16px;font-weight:700;letter-spacing:-0.02em;margin-bottom:18px">NEXUS <span style="color:#d97757">Studio</span></div>
+    <h2 style="margin:0 0 8px;font-size:20px">Verify your email address</h2>
+    <p style="margin:0 0 18px;color:#a1a1aa;font-size:14px;line-height:1.5">Hi ${safeName}, enter this 6-digit code to activate your NEXUS account:</p>
+    <div style="font-size:32px;font-weight:700;letter-spacing:0.22em;text-align:center;padding:16px;background:#1d1d22;border:1px solid rgba(217,119,87,0.35);border-radius:12px;color:#f4f4f5;margin-bottom:18px">${spacedOtp}</div>
+    <p style="margin:0 0 16px;color:#a1a1aa;font-size:13px">Or tap the button below to verify directly:</p>
+    <a href="${verifyLink}" style="display:inline-block;padding:11px 20px;border-radius:10px;background:#f4f4f5;color:#0c0c0e;font-weight:600;font-size:14px;text-decoration:none">Verify Email Address</a>
+    <p style="margin:20px 0 0;color:#71717a;font-size:12px;line-height:1.5">This code and link expire in 15 minutes. If you didn't sign up for NEXUS, you can safely ignore this email.</p>
+  </div>`;
+  const text = `Hi ${acct.display_name || "there"},
+
+Your NEXUS verification code is: ${otpCode}
+Or open this link: ${verifyLink}
+
+Expires in 15 minutes.`;
+  return await sendAuthEmail(env, { to: acct.email, subject: `${otpCode} is your NEXUS verification code`, html, text });
+}
+
 export function getAuthPublicConfig(env) {
   const gCreds = resolveGoogleLoginCreds(env);
   const ghCreds = resolveGitHubLoginCreds(env);
+  const emailCfg = getEmailProviderConfig(env);
   return {
     emailPassword: true,
+    emailVerify: emailCfg.configured,
+    emailReset: emailCfg.configured,
+    emailProvider: emailCfg.provider,
     google: !!(gCreds.clientId && gCreds.clientSecret),
     github: !!(ghCreds.clientId && ghCreds.clientSecret),
-    emailReset: !!(env?.RESEND_API_KEY && env?.EMAIL_FROM),
     supabase: !!(env?.SUPABASE_URL && (env?.SUPABASE_ANON_KEY || env?.SUPABASE_SERVICE_ROLE_KEY)),
     guestAllowed: true,
     minPasswordLength: 8
@@ -496,8 +608,15 @@ export async function verifyNexusSession(request, env) {
 
 // ── Account API Actions ─────────────────────────────────────────────────────
 
-export async function handleAuthRegister(request, env, body) {
+export async function handleAuthRegister(request, env, body, workerUrl) {
   if (!env?.DB) return errRes("DB_UNAVAILABLE", "Database binding not available.", 503);
+  if (!getEmailProviderConfig(env).configured) {
+    return errRes(
+      "EMAIL_VERIFICATION_UNAVAILABLE",
+      "Email sign-up requires email verification to be enabled (add RESEND_API_KEY or BREVO_API_KEY + EMAIL_FROM in Cloudflare secrets). Please use Google or GitHub sign-in right now.",
+      503
+    );
+  }
   await ensureAuthSchema(env.DB);
   const ip = request.headers.get("CF-Connecting-IP") || "local";
   const lk = await getAuthLockout(env, `reg:${ip}`);
@@ -509,9 +628,17 @@ export async function handleAuthRegister(request, env, body) {
   if (pwErr) return errRes("WEAK_PASSWORD", pwErr, 400);
   const displayName = sanitizeText(body?.name || body?.displayName || email.split("@")[0], 80);
 
-  const existing = await env.DB.prepare("SELECT user_id FROM auth_accounts WHERE email_lower = ?").bind(email).first().catch(() => null);
+  const existing = await env.DB.prepare("SELECT user_id, email_verified FROM auth_accounts WHERE email_lower = ?").bind(email).first().catch(() => null);
   if (existing) {
     await recordAuthFailure(env, `reg:${ip}`);
+    if (!existing.email_verified) {
+      return errRes(
+        "EMAIL_EXISTS_UNVERIFIED",
+        "This email is already registered but not verified yet. Enter your verification code or resend a new one.",
+        409,
+        { requiresEmailVerification: true, email }
+      );
+    }
     return errRes("EMAIL_EXISTS", "An account with this email already exists. Try signing in instead.", 409);
   }
 
@@ -523,24 +650,30 @@ export async function handleAuthRegister(request, env, body) {
      VALUES (?, ?, ?, 0, ?, ?, NULL, '', '["email"]', ?, ?, ?)`
   ).bind(userId, email, email, passwordHash, displayName, now, now, now).run();
 
-  const userRow = await ensureUserRow(env.DB, userId);
-  const { token, session } = await createSession(env, request, userId, "email");
-  const acct = {
-    user_id: userId, email, email_verified: 0, password_hash: passwordHash,
-    display_name: displayName, avatar_url: null, bio: "", providers: '["email"]',
-    created_at: now, last_login_at: now
-  };
+  const sent = await issueEmailVerification(request, env, { user_id: userId, email, display_name: displayName }, workerUrl);
+  if (!sent.ok) {
+    // Roll back unverified row so users are never stranded
+    await env.DB.prepare("DELETE FROM auth_reset_tokens WHERE user_id = ?").bind(userId).run().catch(() => {});
+    await env.DB.prepare("DELETE FROM auth_accounts WHERE user_id = ?").bind(userId).run().catch(() => {});
+    return errRes("EMAIL_SEND_FAILED", sent.error || "Could not send verification email.", 502);
+  }
+
+  if (env?.KV) {
+    const emailHash = (await sha256Hex(email)).slice(0, 20);
+    await env.KV.put(`verify_cd:${emailHash}`, String(Date.now() + VERIFY_RESEND_COOLDOWN_SEC * 1000), { expirationTtl: VERIFY_RESEND_COOLDOWN_SEC + 10 }).catch(() => {});
+  }
+
   return jsonRes(
     {
       success: true,
       action: "auth_register",
-      user: formatPublicUser(acct, userRow),
-      session,
-      sessionToken: token,
+      requiresEmailVerification: true,
+      email,
+      resendCooldownSec: VERIFY_RESEND_COOLDOWN_SEC,
+      message: "We sent a 6-digit code and verification link to your email.",
       schemaVersion: 2
     },
-    201,
-    { "Set-Cookie": buildSessionCookie(request, token) }
+    202
   );
 }
 
@@ -581,6 +714,18 @@ export async function handleAuthLogin(request, env, body) {
   }
 
   await Promise.all([clearAuthFailure(env, `ip:${ip}`), clearAuthFailure(env, `em:${emailHash}`)]);
+  if (!acct.email_verified) {
+    return errRes(
+      "EMAIL_NOT_VERIFIED",
+      "Please verify your email address before signing in. Check your inbox for the verification code or link.",
+      403,
+      {
+        requiresEmailVerification: true,
+        email: acct.email,
+        emailVerifyEnabled: getEmailProviderConfig(env).configured
+      }
+    );
+  }
   const now = Date.now();
   await env.DB.prepare("UPDATE auth_accounts SET last_login_at = ?, updated_at = ? WHERE user_id = ?").bind(now, now, acct.user_id).run().catch(() => {});
   const userRow = await ensureUserRow(env.DB, acct.user_id);
@@ -806,12 +951,116 @@ export async function handleAuthPasswordChange(env, auth, body) {
   return jsonRes({ success: true, action: "auth_password_change", hasPassword: true, otherSessionsRevoked: true, schemaVersion: 2 });
 }
 
+export async function handleAuthVerifyEmail(request, env, body) {
+  if (!env?.DB) return errRes("DB_UNAVAILABLE", "Database unavailable.", 503);
+  await ensureAuthSchema(env.DB);
+  const rawToken = String(body?.token || "").trim();
+  const email = normalizeEmail(body?.email);
+  const code = String(body?.code || "").replace(/\D/g, "");
+  let row = null;
+
+  if (rawToken) {
+    if (!rawToken.startsWith("nxv_")) return errRes("INVALID_TOKEN", "Invalid verification link.", 400);
+    const tokenHash = await sha256Hex(rawToken);
+    row = await env.DB.prepare("SELECT * FROM auth_reset_tokens WHERE token_hash = ?").bind(tokenHash).first().catch(() => null);
+    if (!row || row.kind !== "verify_link" || row.used_at || Number(row.expires_at) < Date.now()) {
+      return errRes("INVALID_TOKEN", "This verification link is invalid or has expired.", 400);
+    }
+  } else {
+    if (!EMAIL_RE.test(email) || code.length !== 6) {
+      return errRes("INVALID_CODE", "Enter your email and the 6-digit verification code.", 400);
+    }
+    const emailHash = (await sha256Hex(email)).slice(0, 20);
+    const lk = await getAuthLockout(env, `vrf:${emailHash}`);
+    if (lk.locked) {
+      return errRes("VERIFY_LOCKED", "Too many wrong codes. Request a new verification code.", 429);
+    }
+    const otpHash = await sha256Hex(`${email}|${code}`);
+    row = await env.DB.prepare("SELECT * FROM auth_reset_tokens WHERE token_hash = ?").bind(otpHash).first().catch(() => null);
+    if (!row || row.kind !== "verify_otp" || row.used_at || Number(row.expires_at) < Date.now()) {
+      const f = await recordAuthFailure(env, `vrf:${emailHash}`);
+      if (f.attempts >= MAX_VERIFY_ATTEMPTS) {
+        await env.DB.prepare(
+          "UPDATE auth_reset_tokens SET used_at = ? WHERE email_lower = ? AND kind IN ('verify_otp', 'verify_link') AND used_at IS NULL"
+        ).bind(Date.now(), email).run().catch(() => {});
+        return errRes("VERIFY_LOCKED", "Too many wrong codes. Please request a fresh verification code.", 429);
+      }
+      return errRes("INVALID_CODE", "Incorrect or expired 6-digit code.", 400);
+    }
+    await clearAuthFailure(env, `vrf:${emailHash}`);
+  }
+
+  const now = Date.now();
+  const acct = await env.DB.prepare("SELECT * FROM auth_accounts WHERE user_id = ?").bind(row.user_id).first();
+  if (!acct) return errRes("NOT_FOUND", "Account not found.", 404);
+
+  // Mark all pending verification codes/links used & flip email_verified = 1
+  await env.DB.prepare(
+    "UPDATE auth_reset_tokens SET used_at = ? WHERE user_id = ? AND kind IN ('verify_otp', 'verify_link') AND used_at IS NULL"
+  ).bind(now, row.user_id).run();
+  await env.DB.prepare("UPDATE auth_accounts SET email_verified = 1, last_login_at = ?, updated_at = ? WHERE user_id = ?")
+    .bind(now, now, row.user_id).run();
+
+  const userRow = await ensureUserRow(env.DB, row.user_id);
+  const { token, session } = await createSession(env, request, row.user_id, "email");
+  return jsonRes(
+    {
+      success: true,
+      action: "auth_verify_email",
+      user: formatPublicUser({ ...acct, email_verified: 1, last_login_at: now }, userRow),
+      session,
+      sessionToken: token,
+      schemaVersion: 2
+    },
+    200,
+    { "Set-Cookie": buildSessionCookie(request, token) }
+  );
+}
+
+export async function handleAuthResendVerification(request, env, body, workerUrl) {
+  if (!env?.DB) return errRes("DB_UNAVAILABLE", "Database unavailable.", 503);
+  if (!getEmailProviderConfig(env).configured) {
+    return errRes(
+      "EMAIL_VERIFICATION_UNAVAILABLE",
+      "Email verification requires RESEND_API_KEY or BREVO_API_KEY + EMAIL_FROM in Cloudflare secrets.",
+      503
+    );
+  }
+  await ensureAuthSchema(env.DB);
+  const email = normalizeEmail(body?.email);
+  if (!EMAIL_RE.test(email)) return errRes("INVALID_EMAIL", "Enter a valid email address.", 400);
+  const emailHash = (await sha256Hex(email)).slice(0, 20);
+  if (env?.KV) {
+    const until = Number(await env.KV.get(`verify_cd:${emailHash}`).catch(() => "0")) || 0;
+    if (until > Date.now()) {
+      const retryAfter = Math.ceil((until - Date.now()) / 1000);
+      return errRes("RESEND_COOLDOWN", `Please wait ${retryAfter}s before requesting another code.`, 429, { retryAfter });
+    }
+  }
+  const acct = await env.DB.prepare("SELECT user_id, email, display_name, email_verified FROM auth_accounts WHERE email_lower = ?").bind(email).first().catch(() => null);
+  if (acct && !acct.email_verified) {
+    const sent = await issueEmailVerification(request, env, acct, workerUrl);
+    if (!sent.ok) return errRes("EMAIL_SEND_FAILED", sent.error || "Could not send verification email.", 502);
+    await clearAuthFailure(env, `vrf:${emailHash}`);
+    if (env?.KV) {
+      await env.KV.put(`verify_cd:${emailHash}`, String(Date.now() + VERIFY_RESEND_COOLDOWN_SEC * 1000), { expirationTtl: VERIFY_RESEND_COOLDOWN_SEC + 10 }).catch(() => {});
+    }
+  }
+  return jsonRes({
+    success: true,
+    action: "auth_resend_verification",
+    resendCooldownSec: VERIFY_RESEND_COOLDOWN_SEC,
+    message: "If that email is registered and unverified, a fresh 6-digit code and link have been sent.",
+    schemaVersion: 2
+  });
+}
+
 export async function handleAuthForgotPassword(request, env, body, workerUrl) {
   if (!env?.DB) return errRes("DB_UNAVAILABLE", "Database unavailable.", 503);
-  if (!env?.RESEND_API_KEY || !env?.EMAIL_FROM) {
+  if (!getEmailProviderConfig(env).configured) {
     return errRes(
       "EMAIL_PROVIDER_NOT_CONFIGURED",
-      "Email password reset requires RESEND_API_KEY and EMAIL_FROM in Worker secrets. If you signed up with Google or GitHub, use that button to sign in.",
+      "Email password reset requires RESEND_API_KEY or BREVO_API_KEY + EMAIL_FROM in Cloudflare secrets. If you signed up with Google or GitHub, use that button to sign in.",
       503
     );
   }
@@ -829,16 +1078,15 @@ export async function handleAuthForgotPassword(request, env, body, workerUrl) {
     ).bind(tokenHash, acct.user_id, email, now + RESET_TTL_MS, now).run();
     const base = workerUrl || new URL(request.url).origin;
     const resetLink = `${base}/app?reset=${encodeURIComponent(rawToken)}`;
-    await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        from: env.EMAIL_FROM,
-        to: [acct.email],
-        subject: "Reset your NEXUS AI password",
-        html: `<p>Hi ${sanitizeText(acct.display_name || "there", 60)},</p><p>Click below to reset your NEXUS AI password (valid for 30 minutes):</p><p><a href="${resetLink}">${resetLink}</a></p><p>If you didn't request this, ignore this email.</p>`
-      })
-    }).catch(() => {});
+    const safeName = escapeHtml(acct.display_name || "there");
+    await sendAuthEmail(env, {
+      to: acct.email,
+      subject: "Reset your NEXUS AI password",
+      html: `<div style="font-family:system-ui,-apple-system,sans-serif;max-width:480px;margin:0 auto;padding:28px 24px;background:#121215;color:#f4f4f5;border-radius:16px;border:1px solid rgba(255,255,255,0.1)"><div style="font-size:16px;font-weight:700;margin-bottom:16px">NEXUS <span style="color:#d97757">Studio</span></div><h2 style="margin:0 0 8px;font-size:20px">Reset your password</h2><p style="color:#a1a1aa;font-size:14px;line-height:1.5">Hi ${safeName}, click below to choose a new password (valid for 30 minutes):</p><a href="${resetLink}" style="display:inline-block;margin:12px 0;padding:11px 20px;border-radius:10px;background:#f4f4f5;color:#0c0c0e;font-weight:600;font-size:14px;text-decoration:none">Reset Password</a><p style="color:#71717a;font-size:12px">If you didn't request this, ignore this email.</p></div>`,
+      text: `Hi ${acct.display_name || "there"},
+
+Reset your NEXUS AI password (valid 30 minutes): ${resetLink}`
+    });
   }
   return jsonRes({
     success: true,
@@ -857,7 +1105,7 @@ export async function handleAuthResetPassword(request, env, body) {
   if (pwErr) return errRes("WEAK_PASSWORD", pwErr, 400);
   const tokenHash = await sha256Hex(rawToken);
   const row = await env.DB.prepare("SELECT * FROM auth_reset_tokens WHERE token_hash = ?").bind(tokenHash).first().catch(() => null);
-  if (!row || row.used_at || Number(row.expires_at) < Date.now()) {
+  if (!row || row.kind !== "reset" || row.used_at || Number(row.expires_at) < Date.now()) {
     return errRes("INVALID_TOKEN", "This reset link is invalid or has expired.", 400);
   }
   const now = Date.now();

@@ -220,6 +220,8 @@ export interface AuthSession {
 
 export interface AuthConfig {
   emailPassword: boolean;
+  emailVerify?: boolean;
+  emailProvider?: string | null;
   google: boolean;
   github: boolean;
   emailReset: boolean;

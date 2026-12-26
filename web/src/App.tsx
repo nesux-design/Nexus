@@ -75,10 +75,11 @@ export function App() {
         authStatus: sp.get("auth"),
         provider: sp.get("provider"),
         reason: sp.get("reason"),
-        resetToken: sp.get("reset")
+        resetToken: sp.get("reset"),
+        verifyToken: sp.get("verify")
       };
     } catch {
-      return { authStatus: null, provider: null, reason: null, resetToken: null };
+      return { authStatus: null, provider: null, reason: null, resetToken: null, verifyToken: null };
     }
   })();
 
@@ -90,6 +91,7 @@ export function App() {
   });
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [resetToken] = useState<string | null>(urlInit.resetToken);
+  const [verifyToken, setVerifyToken] = useState<string | null>(urlInit.verifyToken);
   const [oauthError, setOauthError] = useState<string | null>(urlInit.authStatus === "error" ? (urlInit.reason || "oauth_error") : null);
   const [acctMenuOpen, setAcctMenuOpen] = useState(false);
   const profileWrapRef = useRef<HTMLDivElement | null>(null);
@@ -128,7 +130,7 @@ export function App() {
     } catch {}
   }, []);
 
-  // Check session + handle OAuth/reset URL params on boot
+  // Check session + handle OAuth/reset/verify URL params on boot
   useEffect(() => {
     let active = true;
     api({ action: "auth_me" })
@@ -147,7 +149,7 @@ export function App() {
           void refreshQuota();
         }
         setAuthChecked(true);
-        if (urlInit.authStatus || urlInit.resetToken) {
+        if (urlInit.authStatus || urlInit.resetToken || urlInit.verifyToken) {
           try {
             const cleanUrl = window.location.pathname;
             window.history.replaceState({}, "", cleanUrl);
@@ -246,6 +248,7 @@ export function App() {
     setGuestMode(false);
     setShowAuthModal(false);
     setOauthError(null);
+    setVerifyToken(null);
     try { localStorage.removeItem(LS_GUEST); } catch {}
     toast(provider === "email" ? `Welcome, ${user.displayName}` : `Signed in with ${provider}`, "ok");
     void refreshQuota();
@@ -349,7 +352,7 @@ export function App() {
   const crTotal = quota?.credits?.totalAvailable || quota?.credits?.monthlyAllowance || 60;
   const crPct = crTotal > 0 ? Math.min(100, Math.round((crUsed / crTotal) * 100)) : 0;
 
-  const showGate = !authUser && (!!resetToken || !!oauthError || (authChecked && !guestMode));
+  const showGate = !authUser && (!!resetToken || !!verifyToken || !!oauthError || (authChecked && !guestMode));
 
   return (
     <div className="nx-shell">
@@ -603,6 +606,7 @@ export function App() {
         <AuthScreen
           mode={showAuthModal ? "modal" : "gate"}
           resetToken={resetToken}
+          verifyToken={verifyToken}
           oauthError={oauthError}
           config={authConfig}
           onSuccess={handleAuthSuccess}

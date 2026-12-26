@@ -64,6 +64,9 @@ interface Env {
   GITHUB_CLIENT_SECRET?: string;
   GITHUB_LOGIN_CLIENT_ID?: string;
   GITHUB_LOGIN_CLIENT_SECRET?: string;
+  RESEND_API_KEY?: string;
+  BREVO_API_KEY?: string;
+  EMAIL_FROM?: string;
   MICROSOFT_CLIENT_ID?: string;
   MICROSOFT_CLIENT_SECRET?: string;
   DISCORD_CLIENT_ID?: string;
@@ -352,6 +355,8 @@ import {
   getAuthPublicConfig,
   handleAuthRegister,
   handleAuthLogin,
+  handleAuthVerifyEmail,
+  handleAuthResendVerification,
   handleAuthMe,
   handleAuthLogout,
   handleAuthLogoutAll,
@@ -10862,7 +10867,11 @@ case "integration_status": {
         headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
       });
     case "auth_register":
-      return await handleAuthRegister(request, env2, body);
+      return await handleAuthRegister(request, env2, body, CONFIG.WORKER_URL);
+    case "auth_verify_email":
+      return await handleAuthVerifyEmail(request, env2, body);
+    case "auth_resend_verification":
+      return await handleAuthResendVerification(request, env2, body, CONFIG.WORKER_URL);
     case "auth_login":
       return await handleAuthLogin(request, env2, body);
     case "auth_me":

@@ -1,18 +1,19 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle, ArrowLeft, ArrowRight, Brain, CheckCircle2, Eye, EyeOff,
-  Globe, Loader2, Lock, Mail, Plug, ShieldCheck, Sparkles, User, X
+  Globe, Loader2, Lock, Mail, MailCheck, Plug, ShieldCheck, Sparkles, User, X
 } from "lucide-react";
 import { api } from "../lib/api";
 import type { AuthConfig, AuthUser } from "../lib/types";
 import { NexusMark } from "./Icons";
 
-type AuthView = "signin" | "signup" | "forgot" | "reset";
+type AuthView = "signin" | "signup" | "verify" | "forgot" | "reset";
 
 interface Props {
   mode?: "gate" | "modal";
   initialView?: AuthView;
   resetToken?: string | null;
+  verifyToken?: string | null;
   oauthError?: string | null;
   config: AuthConfig | null;
   onSuccess: (user: AuthUser, provider: string) => void;
@@ -93,16 +94,19 @@ export function AuthScreen({
   mode = "gate",
   initialView = "signin",
   resetToken = null,
+  verifyToken = null,
   oauthError = null,
   config,
   onSuccess,
   onContinueGuest,
   onClose
 }: Props) {
-  const [view, setView] = useState<AuthView>(resetToken ? "reset" : initialView);
+  const [view, setView] = useState<AuthView>(resetToken ? "reset" : verifyToken ? "verify" : initialView);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [otpDigits, setOtpDigits] = useState<string[]>(["", "", "", "", "", ""]);
+  const [cooldown, setCooldown] = useState(0);
   const [showPw, setShowPw] = useState(false);
   const [capsLock, setCapsLock] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -113,10 +117,13 @@ export function AuthScreen({
   const [okMsg, setOkMsg] = useState<string | null>(null);
   const [slideIdx, setSlideIdx] = useState(0);
   const [hoverDeck, setHoverDeck] = useState(false);
+  const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const verifyAutoRan = useRef(false);
 
   const pwInfo = useMemo(() => passwordScore(password), [password]);
   const googleReady = config ? config.google : true;
   const githubReady = config ? config.github : true;
+  const emailVerifyReady = config ? config.emailVerify !== false : true;
 
   useEffect(() => {
     if (hoverDeck) return;
@@ -125,12 +132,41 @@ export function AuthScreen({
   }, [hoverDeck]);
 
   useEffect(() => {
+    if (cooldown <= 0) return;
+    const t = setTimeout(() => setCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [cooldown]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && mode === "modal" && onClose) onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [mode, onClose]);
+
+  // Auto-verify magic link when landing from /app?verify=nxv_...
+  useEffect(() => {
+    if (!verifyToken || verifyAutoRan.current) return;
+    verifyAutoRan.current = true;
+    setBusy(true);
+    setOkMsg("Verifying your email link…");
+    api({ action: "auth_verify_email", token: verifyToken })
+      .then((d) => {
+        setBusy(false);
+        if (d?.success && d.user) {
+          onSuccess(d.user, "email");
+        } else {
+          setOkMsg(null);
+          setErr(d?.error || "This verification link is invalid or has expired.");
+        }
+      })
+      .catch(() => {
+        setBusy(false);
+        setOkMsg(null);
+        setErr("Could not verify your email right now.");
+      });
+  }, [verifyToken, onSuccess]);
 
   const switchView = (next: AuthView) => {
     setView(next);
@@ -144,10 +180,94 @@ export function AuthScreen({
     window.location.href = `/auth/${provider}?returnTo=/app`;
   };
 
+  const submitVerifyCode = async (rawCode: string) => {
+    const cleanEmail = email.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      setErr("Enter the email address you signed up with.");
+      return;
+    }
+    if (rawCode.length !== 6) {
+      setErr("Enter the full 6-digit verification code.");
+      return;
+    }
+    setErr(null);
+    setOkMsg(null);
+    setBusy(true);
+    const d = await api({ action: "auth_verify_email", email: cleanEmail, code: rawCode });
+    setBusy(false);
+    if (d?.success && d.user) {
+      onSuccess(d.user, "email");
+    } else {
+      setErr(d?.error || "Incorrect or expired 6-digit code.");
+    }
+  };
+
+  const handleOtpChange = (idx: number, raw: string) => {
+    const digits = raw.replace(/\D/g, "");
+    if (!digits) {
+      const next = [...otpDigits];
+      next[idx] = "";
+      setOtpDigits(next);
+      return;
+    }
+    if (digits.length > 1) {
+      const next = ["", "", "", "", "", ""];
+      digits.slice(0, 6).split("").forEach((ch, i) => { next[i] = ch; });
+      setOtpDigits(next);
+      const focusIdx = Math.min(5, digits.length - 1);
+      otpRefs.current[focusIdx]?.focus();
+      if (digits.length >= 6) void submitVerifyCode(digits.slice(0, 6));
+      return;
+    }
+    const next = [...otpDigits];
+    next[idx] = digits;
+    setOtpDigits(next);
+    if (idx < 5) otpRefs.current[idx + 1]?.focus();
+    const joined = next.join("");
+    if (joined.length === 6) void submitVerifyCode(joined);
+  };
+
+  const handleOtpKeyDown = (idx: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Backspace" && !otpDigits[idx] && idx > 0) {
+      otpRefs.current[idx - 1]?.focus();
+    } else if (e.key === "ArrowLeft" && idx > 0) {
+      otpRefs.current[idx - 1]?.focus();
+    } else if (e.key === "ArrowRight" && idx < 5) {
+      otpRefs.current[idx + 1]?.focus();
+    }
+  };
+
+  const handleResendCode = async () => {
+    const cleanEmail = email.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      setErr("Enter your email address first.");
+      return;
+    }
+    setErr(null);
+    setOkMsg(null);
+    setBusy(true);
+    const d = await api({ action: "auth_resend_verification", email: cleanEmail });
+    setBusy(false);
+    if (d?.success) {
+      setCooldown(Number(d.resendCooldownSec) || 60);
+      setOtpDigits(["", "", "", "", "", ""]);
+      otpRefs.current[0]?.focus();
+      setOkMsg("A fresh 6-digit code and verification link have been sent.");
+    } else {
+      if (d?.retryAfter) setCooldown(Number(d.retryAfter));
+      setErr(d?.error || "Could not resend verification email.");
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErr(null);
     setOkMsg(null);
+
+    if (view === "verify") {
+      await submitVerifyCode(otpDigits.join(""));
+      return;
+    }
 
     if (view === "forgot") {
       if (!email.trim().includes("@")) {
@@ -202,6 +322,21 @@ export function AuthScreen({
         : { action: "auth_login", email: cleanEmail, password };
     const d = await api(payload);
     setBusy(false);
+
+    if (d?.requiresEmailVerification) {
+      setEmail(d.email || cleanEmail);
+      setOtpDigits(["", "", "", "", "", ""]);
+      setCooldown(Number(d.resendCooldownSec) || (d.code === "EMAIL_NOT_VERIFIED" ? 0 : 60));
+      setView("verify");
+      if (d.success) {
+        setOkMsg("We sent a 6-digit verification code and link to your email.");
+        setErr(null);
+      } else {
+        setErr(d.error || "Please verify your email address before signing in.");
+      }
+      setTimeout(() => otpRefs.current[0]?.focus(), 80);
+      return;
+    }
 
     if (d?.success && d.user) {
       onSuccess(d.user, "email");
@@ -270,7 +405,7 @@ export function AuthScreen({
 
         <div className="nx-auth-trust">
           <ShieldCheck size={14} color="var(--accent)" />
-          <span>HttpOnly encrypted sessions · PBKDF2-SHA256 · Private by default</span>
+          <span>Verified emails · HttpOnly sessions · PBKDF2-SHA256</span>
         </div>
       </aside>
 
@@ -293,12 +428,14 @@ export function AuthScreen({
             <h2>
               {view === "signin" && "Welcome back"}
               {view === "signup" && "Create your account"}
+              {view === "verify" && "Verify your email"}
               {view === "forgot" && "Reset password"}
               {view === "reset" && "Choose a new password"}
             </h2>
             <p>
               {view === "signin" && "Sign in to sync your chats, memory vault, and connected tools."}
-              {view === "signup" && "Start free — your workspace syncs across web and mobile."}
+              {view === "signup" && "Every email account is verified with a 6-digit code & link before access."}
+              {view === "verify" && (email ? `Enter the 6-digit code sent to ${email} or tap the link in your inbox.` : "Confirm your email address to activate your account.")}
               {view === "forgot" && "We'll send a one-time reset link to your inbox."}
               {view === "reset" && "Set a strong password (minimum 8 characters) to continue."}
             </p>
@@ -360,6 +497,13 @@ export function AuthScreen({
             </>
           )}
 
+          {view === "signup" && !emailVerifyReady && !err && (
+            <div className="nx-auth-alert info" role="status">
+              <MailCheck size={15} style={{ flexShrink: 0, marginTop: 1, color: "var(--accent)" }} />
+              <span>Email sign-up requires email verification (`RESEND_API_KEY` or `BREVO_API_KEY` + `EMAIL_FROM`). Use Google or GitHub for instant verified sign-in.</span>
+            </div>
+          )}
+
           {err && (
             <div className="nx-auth-alert err" role="alert">
               <AlertCircle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
@@ -374,6 +518,68 @@ export function AuthScreen({
           )}
 
           <form className="nx-auth-form" onSubmit={handleSubmit} noValidate>
+            {view === "verify" && (
+              <>
+                {!verifyToken && (
+                  <>
+                    <div className="nx-auth-field">
+                      <div className="nx-auth-label-row">
+                        <label htmlFor="nx-verify-email">Email address</label>
+                      </div>
+                      <div className="nx-auth-input-wrap">
+                        <span className="nx-auth-input-icon"><Mail size={15} /></span>
+                        <input
+                          id="nx-verify-email"
+                          className="nx-auth-input"
+                          type="email"
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                          placeholder="you@example.com"
+                          required
+                        />
+                      </div>
+                    </div>
+
+                    <div className="nx-auth-field">
+                      <div className="nx-auth-label-row">
+                        <label>6-digit verification code</label>
+                        <span style={{ color: "var(--text-muted)", fontSize: 11.2 }}>Expires in 15 min</span>
+                      </div>
+                      <div className="nx-otp-grid">
+                        {otpDigits.map((digit, i) => (
+                          <input
+                            key={i}
+                            ref={(el) => { otpRefs.current[i] = el; }}
+                            className={`nx-otp-box${digit ? " filled" : ""}`}
+                            type="text"
+                            inputMode="numeric"
+                            autoComplete={i === 0 ? "one-time-code" : "off"}
+                            maxLength={6}
+                            aria-label={`Digit ${i + 1}`}
+                            value={digit}
+                            onChange={(e) => handleOtpChange(i, e.target.value)}
+                            onKeyDown={(e) => handleOtpKeyDown(i, e)}
+                          />
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="nx-otp-foot">
+                      <span>Didn&apos;t get the email? Check spam.</span>
+                      <button
+                        type="button"
+                        className="nx-auth-link"
+                        disabled={busy || cooldown > 0}
+                        onClick={() => void handleResendCode()}
+                      >
+                        {cooldown > 0 ? `Resend in ${cooldown}s` : "Resend code"}
+                      </button>
+                    </div>
+                  </>
+                )}
+              </>
+            )}
+
             {view === "signup" && (
               <div className="nx-auth-field">
                 <div className="nx-auth-label-row">
@@ -395,7 +601,7 @@ export function AuthScreen({
               </div>
             )}
 
-            {view !== "reset" && (
+            {(view === "signin" || view === "signup" || view === "forgot") && (
               <div className="nx-auth-field">
                 <div className="nx-auth-label-row">
                   <label htmlFor="nx-auth-email">Email address</label>
@@ -416,7 +622,7 @@ export function AuthScreen({
               </div>
             )}
 
-            {view !== "forgot" && (
+            {(view === "signin" || view === "signup" || view === "reset") && (
               <div className="nx-auth-field">
                 <div className="nx-auth-label-row">
                   <label htmlFor="nx-auth-pw">{view === "reset" ? "New password" : "Password"}</label>
@@ -472,32 +678,36 @@ export function AuthScreen({
               </div>
             )}
 
-            <button className="nx-auth-submit" type="submit" disabled={busy || !!oauthBusy}>
-              {busy ? (
-                <>
-                  <Loader2 size={16} className="nx-spin" />
-                  <span>
-                    {view === "signin" && "Signing in…"}
-                    {view === "signup" && "Creating account…"}
-                    {view === "forgot" && "Sending link…"}
-                    {view === "reset" && "Updating password…"}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <span>
-                    {view === "signin" && "Sign in"}
-                    {view === "signup" && "Create account"}
-                    {view === "forgot" && "Send reset link"}
-                    {view === "reset" && "Save & sign in"}
-                  </span>
-                  <ArrowRight size={15} />
-                </>
-              )}
-            </button>
+            {!(view === "verify" && verifyToken) && (
+              <button className="nx-auth-submit" type="submit" disabled={busy || !!oauthBusy}>
+                {busy ? (
+                  <>
+                    <Loader2 size={16} className="nx-spin" />
+                    <span>
+                      {view === "signin" && "Signing in…"}
+                      {view === "signup" && "Sending code…"}
+                      {view === "verify" && "Verifying…"}
+                      {view === "forgot" && "Sending link…"}
+                      {view === "reset" && "Updating password…"}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span>
+                      {view === "signin" && "Sign in"}
+                      {view === "signup" && "Continue & verify email"}
+                      {view === "verify" && "Verify & continue"}
+                      {view === "forgot" && "Send reset link"}
+                      {view === "reset" && "Save & sign in"}
+                    </span>
+                    <ArrowRight size={15} />
+                  </>
+                )}
+              </button>
+            )}
           </form>
 
-          {(view === "forgot" || view === "reset") && (
+          {(view === "forgot" || view === "reset" || view === "verify") && (
             <button
               type="button"
               className="nx-auth-guest"
@@ -518,7 +728,7 @@ export function AuthScreen({
           )}
 
           <p className="nx-auth-fine">
-            Protected by HttpOnly Secure cookies, PBKDF2-SHA256 hashing &amp; brute-force lockout.
+            No unverified accounts allowed — every email must pass OTP or link verification.
           </p>
         </div>
       </main>
