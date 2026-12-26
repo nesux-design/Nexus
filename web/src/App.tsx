@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Bot, Compass, Download, EyeOff, FolderOpen, Headphones, LogIn, LogOut, MessageSquare,
-  Moon, PanelLeft, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Sun, Trash2, UserCheck, Wrench
+  Moon, PanelLeft, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Sun, TerminalSquare, Trash2, UserCheck, Wrench
 } from "lucide-react";
 import { api, downloadTextFile, loadCredentials, loadLocalChats, saveLocalChats, uid } from "./lib/api";
 import {
@@ -22,6 +22,7 @@ import { LibraryView } from "./views/LibraryView";
 import { AutomateView } from "./views/AutomateView";
 import { StudioView } from "./views/StudioView";
 import { ApexLabView } from "./views/ApexLabView";
+import { TerminalView } from "./views/TerminalView";
 import { ConnectView } from "./views/ConnectView";
 import { SettingsView } from "./views/SettingsView";
 
@@ -41,6 +42,7 @@ const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: any }> = [
   { id: "library", label: "Library", icon: FolderOpen },
   { id: "automate", label: "Automate", icon: Bot },
   { id: "studio", label: "Voice & Studio", icon: Headphones },
+  { id: "terminal", label: "Terminal", icon: TerminalSquare },
   { id: "lab", label: "Apex Lab", icon: Wrench },
   { id: "connect", label: "Connect", icon: Plug }
 ];
@@ -51,6 +53,7 @@ const TITLES: Record<NavSection, string> = {
   library: "Library",
   automate: "Automate",
   studio: "Voice & Studio",
+  terminal: "Terminal",
   lab: "Apex Lab",
   connect: "Connect",
   settings: "Settings"
@@ -682,6 +685,7 @@ export function App() {
               {section === "library" && <LibraryView onOpenArtifact={setArtifact} onUseProject={(id, name) => { setProjectId(id); toast(`Active project: ${name}`, "ok"); navigate("chat"); }} toast={toast} />}
               {section === "automate" && <AutomateView toast={toast} />}
               {section === "studio" && <StudioView initialEditImage={studioEditImage} clearInitialEditImage={() => setStudioEditImage(null)} toast={toast} />}
+              {section === "terminal" && <TerminalView sessionId={activeLocalId} toast={toast} />}
               {section === "lab" && <ApexLabView onRunInChat={runInChat} toast={toast} />}
               {section === "connect" && <ConnectView onRunInChat={runInChat} refreshSignal={mcpRefresh} toast={toast} />}
               {section === "settings" && (

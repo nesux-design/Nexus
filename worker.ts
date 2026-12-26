@@ -211,6 +211,13 @@ import {
   handleImageEditV2
 } from "./features/grok-pack.js";
 import {
+  handleTerminalStatus,
+  handleTerminalExec,
+  handleTerminalFiles,
+  handleTerminalPlan,
+  renderTerminalRuntimeHtml
+} from "./features/terminal-engine.js";
+import {
   getMemorySettings,
   checkSensitiveMemory,
   inferMemoryCategory,
@@ -10461,6 +10468,18 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       return await handleSandboxExecute(env2, auth, body);
     case "sandbox_from_prompt":
       return await handleSandboxFromPrompt(env2, auth, body);
+    case "terminal_status":
+      return handleTerminalStatus(env2, CORS_HEADERS);
+    case "terminal_exec":
+      return await handleTerminalExec(env2, auth, body, CORS_HEADERS);
+    case "terminal_files":
+      return await handleTerminalFiles(env2, auth, body, CORS_HEADERS);
+    case "terminal_plan":
+      return await handleTerminalPlan(
+        body,
+        (p) => callGeminiOrGroq(p, [{ role: "user", content: p }], { temperature: 0.15, maxTokens: 1600, fast: true, useWebSearch: false }),
+        CORS_HEADERS
+      );
     case "skill_save":
       return await handleSkillSave(env2, auth, body);
     case "skill_list":
@@ -14258,6 +14277,16 @@ var worker_default = {
         headers: {
           "Content-Type": "text/html; charset=utf-8",
           "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; frame-src 'self' data: blob:",
+          "X-Content-Type-Options": "nosniff",
+          "Referrer-Policy": "no-referrer"
+        }
+      });
+    }
+    if (path === "/terminal-runtime" && request.method === "GET") {
+      return new Response(renderTerminalRuntimeHtml(), {
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Security-Policy": "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' https://cdn.jsdelivr.net; connect-src https://cdn.jsdelivr.net https://pypi.org https://files.pythonhosted.org; worker-src blob:",
           "X-Content-Type-Options": "nosniff",
           "Referrer-Policy": "no-referrer"
         }

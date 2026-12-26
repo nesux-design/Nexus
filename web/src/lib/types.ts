@@ -5,6 +5,7 @@ export type NavSection =
   | "automate"
   | "studio"
   | "lab"
+  | "terminal"
   | "connect"
   | "settings";
 

@@ -16,6 +16,7 @@ const NAV_COMMANDS: Array<{ id: NavSection; title: string; desc: string }> = [
   { id: "library", title: "Library", desc: "Projects, shared threads, Living Wikis, RAG docs, live apps, memory" },
   { id: "automate", title: "Automate", desc: "@Bots, Skills 2.0, 8 Agent Packs, Outcomes, Dispatch, Workflows, Approvals" },
   { id: "studio", title: "Voice & Studio", desc: "DOCX/XLSX/PDF export, 2-host podcast, TTS, SFX, image studio, QR, YouTube" },
+  { id: "terminal", title: "Terminal", desc: "Free unlimited Browser shell + Pyodide Python 3.12 + AI agent + Cloud Linux runner" },
   { id: "lab", title: "Apex Lab", desc: "72 tools, Prompt Studio, Finance Calc, Dev Belt, SM-2" },
   { id: "connect", title: "Connect", desc: "MCP Gateway, OAuth plugins, custom MCPs, Telegram" },
   { id: "settings", title: "Plans, Diagnostics & Admin", desc: "Rolling 5h quotas, credentials, self-test, admin" }
