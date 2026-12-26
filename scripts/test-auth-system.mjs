@@ -311,6 +311,25 @@ test("OAuth sign-in uses minimal scopes, PKCE S256 for Google, and reuses /auth/
   const ghLoc = new URL(ghRes.headers.get("Location"));
   assert.equal(ghLoc.searchParams.get("scope"), "read:user user:email");
   assert.equal(ghLoc.searchParams.get("redirect_uri"), "https://nexus-a1.example.com/auth/callback");
+
+  // Dedicated GOOGLE_LOGIN_CLIENT_ID without GOOGLE_LOGIN_CLIENT_SECRET must NOT pair with connector GOOGLE_CLIENT_SECRET
+  const halfDed = await startOAuthSignIn(
+    makeReq("https://nexus-a1.example.com/auth/google", { method: "GET" }),
+    { ...env, GOOGLE_LOGIN_CLIENT_ID: "login-gid" },
+    "google",
+    "https://nexus-a1.example.com"
+  );
+  assert.equal(halfDed.status, 302);
+  assert.match(halfDed.headers.get("Location"), /reason=google_not_configured/);
+
+  // Both dedicated vars set -> uses login client id
+  const fullDed = await startOAuthSignIn(
+    makeReq("https://nexus-a1.example.com/auth/google", { method: "GET" }),
+    { ...env, GOOGLE_LOGIN_CLIENT_ID: "login-gid", GOOGLE_LOGIN_CLIENT_SECRET: "login-gsec" },
+    "google",
+    "https://nexus-a1.example.com"
+  );
+  assert.equal(new URL(fullDed.headers.get("Location")).searchParams.get("client_id"), "login-gid");
 });
 
 test("resolveVerifiedAdmin rejects unverified email/password session and allows only verified OAuth admin email", async () => {

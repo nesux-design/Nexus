@@ -58,8 +58,12 @@ interface Env {
   // OAuth client id/secret pairs — one per connector
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
+  GOOGLE_LOGIN_CLIENT_ID?: string;
+  GOOGLE_LOGIN_CLIENT_SECRET?: string;
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;
+  GITHUB_LOGIN_CLIENT_ID?: string;
+  GITHUB_LOGIN_CLIENT_SECRET?: string;
   MICROSOFT_CLIENT_ID?: string;
   MICROSOFT_CLIENT_SECRET?: string;
   DISCORD_CLIENT_ID?: string;

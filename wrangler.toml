@@ -7,6 +7,9 @@ compatibility_flags = ["nodejs_compat"]
 [triggers]
 crons = ["*/1 * * * *"]
 
+[vars]
+GOOGLE_LOGIN_CLIENT_ID = "518268998755-sf54ajqmgrink513q2ko5etkr9c7j4p2.apps.googleusercontent.com"
+
 # ⭐ YAHAN BHI ADD KARO (For better performance)
 [env.production]
 vars = { ENVIRONMENT = "production" }

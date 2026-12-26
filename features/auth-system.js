@@ -280,11 +280,43 @@ function safeReturnPath(raw) {
   return "/app";
 }
 
+export function resolveGoogleLoginCreds(env) {
+  if (env?.GOOGLE_LOGIN_CLIENT_ID || env?.GOOGLE_LOGIN_CLIENT_SECRET) {
+    return {
+      clientId: String(env.GOOGLE_LOGIN_CLIENT_ID || "").trim(),
+      clientSecret: String(env.GOOGLE_LOGIN_CLIENT_SECRET || "").trim(),
+      usingDedicated: true
+    };
+  }
+  return {
+    clientId: String(env?.GOOGLE_CLIENT_ID || "").trim(),
+    clientSecret: String(env?.GOOGLE_CLIENT_SECRET || "").trim(),
+    usingDedicated: false
+  };
+}
+
+export function resolveGitHubLoginCreds(env) {
+  if (env?.GITHUB_LOGIN_CLIENT_ID || env?.GITHUB_LOGIN_CLIENT_SECRET) {
+    return {
+      clientId: String(env.GITHUB_LOGIN_CLIENT_ID || "").trim(),
+      clientSecret: String(env.GITHUB_LOGIN_CLIENT_SECRET || "").trim(),
+      usingDedicated: true
+    };
+  }
+  return {
+    clientId: String(env?.GITHUB_CLIENT_ID || "").trim(),
+    clientSecret: String(env?.GITHUB_CLIENT_SECRET || "").trim(),
+    usingDedicated: false
+  };
+}
+
 export function getAuthPublicConfig(env) {
+  const gCreds = resolveGoogleLoginCreds(env);
+  const ghCreds = resolveGitHubLoginCreds(env);
   return {
     emailPassword: true,
-    google: !!(env?.GOOGLE_CLIENT_ID && env?.GOOGLE_CLIENT_SECRET),
-    github: !!(env?.GITHUB_CLIENT_ID && env?.GITHUB_CLIENT_SECRET),
+    google: !!(gCreds.clientId && gCreds.clientSecret),
+    github: !!(ghCreds.clientId && ghCreds.clientSecret),
     emailReset: !!(env?.RESEND_API_KEY && env?.EMAIL_FROM),
     supabase: !!(env?.SUPABASE_URL && (env?.SUPABASE_ANON_KEY || env?.SUPABASE_SERVICE_ROLE_KEY)),
     guestAllowed: true,
@@ -890,7 +922,8 @@ export async function startOAuthSignIn(request, env, provider, workerUrl) {
   if (!kv) return new Response("Auth state storage unavailable", { status: 503 });
 
   if (provider === "google") {
-    if (!env?.GOOGLE_CLIENT_ID || !env?.GOOGLE_CLIENT_SECRET) {
+    const gCreds = resolveGoogleLoginCreds(env);
+    if (!gCreds.clientId || !gCreds.clientSecret) {
       return Response.redirect(`${workerUrl}/app?auth=error&reason=google_not_configured`, 302);
     }
     const state = crypto.randomUUID();
@@ -903,7 +936,7 @@ export async function startOAuthSignIn(request, env, provider, workerUrl) {
       client
     }), { expirationTtl: 600 });
     const params = new URLSearchParams({
-      client_id: env.GOOGLE_CLIENT_ID,
+      client_id: gCreds.clientId,
       redirect_uri: redirectUri,
       response_type: "code",
       scope: "openid email profile",
@@ -916,7 +949,8 @@ export async function startOAuthSignIn(request, env, provider, workerUrl) {
   }
 
   if (provider === "github") {
-    if (!env?.GITHUB_CLIENT_ID || !env?.GITHUB_CLIENT_SECRET) {
+    const ghCreds = resolveGitHubLoginCreds(env);
+    if (!ghCreds.clientId || !ghCreds.clientSecret) {
       return Response.redirect(`${workerUrl}/app?auth=error&reason=github_not_configured`, 302);
     }
     const state = crypto.randomUUID();
@@ -927,7 +961,7 @@ export async function startOAuthSignIn(request, env, provider, workerUrl) {
       client
     }), { expirationTtl: 600 });
     const params = new URLSearchParams({
-      client_id: env.GITHUB_CLIENT_ID,
+      client_id: ghCreds.clientId,
       redirect_uri: redirectUri,
       scope: "read:user user:email",
       state
@@ -958,10 +992,11 @@ export async function completeOAuthSignIn(request, env, stateRecord, code, worke
 
   try {
     if (provider === "google") {
+      const gCreds = resolveGoogleLoginCreds(env);
       const tokenBody = new URLSearchParams({
         code,
-        client_id: env.GOOGLE_CLIENT_ID,
-        client_secret: env.GOOGLE_CLIENT_SECRET,
+        client_id: gCreds.clientId,
+        client_secret: gCreds.clientSecret,
         redirect_uri: redirectUri,
         grant_type: "authorization_code"
       });
@@ -983,13 +1018,14 @@ export async function completeOAuthSignIn(request, env, stateRecord, code, worke
       displayName = sanitizeText(info.name || info.given_name || email.split("@")[0] || "NEXUS User", 80);
       avatarUrl = sanitizeAvatarUrl(info.picture);
     } else if (provider === "github") {
+      const ghCreds = resolveGitHubLoginCreds(env);
       const tRes = await fetch("https://github.com/login/oauth/access_token", {
         method: "POST",
         headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({
           code,
-          client_id: env.GITHUB_CLIENT_ID,
-          client_secret: env.GITHUB_CLIENT_SECRET,
+          client_id: ghCreds.clientId,
+          client_secret: ghCreds.clientSecret,
           redirect_uri: redirectUri
         })
       });
