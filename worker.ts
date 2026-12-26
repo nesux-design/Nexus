@@ -7661,9 +7661,10 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
       const _preIsDiscovery = isCapabilityDiscoveryQuestion(message);
       const _preIsPureGreeting = /^(?:(?:hi+|hello+|hey+|hlo+|yo+|sup+|namaste|hola)(?:\s+(?:bhai|yaar|bro|buddy|nexus|there|friend))?[!,\s]*)*(?:good\s+(?:morning|afternoon|evening|night)|kaise\s+(?:ho|hain)(?:\s+(?:bhai|yaar|bro))?|kya\s+haal(?:\s+hai)?|how\s+are\s+you|what'?s\s+up|thanks?|thank\s+you|thx|ok(?:ay)?|bye|cool|nice|hi+|hello+|hey+|namaste)[.!?\s]*$/i.test(_preMsgTrim);
       const _preExplicitConnector = /\b(mcp|connector|cloudflare|workers?|wrangler|github|vercel|netlify|supabase|linear|notion|stripe|sentry|atlassian|jira|confluence|asana|canva|slack|discord|airtable|dropbox|figma|hubspot|linkedin|spotify|twitch|zoom|firebase|google\s+cloud|gcp|bigquery)\b/i.test(_preMsgLower);
-      const _preIsWeatherReq = !_preExplicitConnector && _preMsgTrim.length <= 120 && /\b(weather|temperature|temp|baarish|mausam|forecast|humidity)\b/i.test(_preMsgLower);
+      const _preHardMcpWords = /\b(mcp|connector|whoami|my\s+account|mera\s+account|authorize|authorise|am\s+i\s+connected|is\s+\w+\s+connected|connected\s+apps)\b/i.test(_preMsgLower);
+      const _preIsWeatherReq = !_preHardMcpWords && _preMsgTrim.length <= 120 && /\b(weather|temperature|temp|baarish|mausam|forecast|humidity)\b/i.test(_preMsgLower);
       const _preIsPureCode = /\`\`\`/.test(_preMsgTrim) || /^(?:write|implement|build|create|fix|debug|refactor|optimize)\s+(?:a|an|the|this)?\s*(?:complete|production[- ]ready|simple|clean|full)?\s*(?:typescript|javascript|python|go|rust|java|kotlin|sql|c\+\+|bash|react|node)\b/i.test(_preMsgTrim);
-      const _preIsWebSearchReq = !(_preExplicitConnector) && /\b(web\s*search|google\s*search|online\s*search|internet\s*(?:par|pe|search)|search\s*karke|search\s*karo|khojo|khoj\s*na|google\s*it|cbse|ncert|icse|up\s*board|class\s*\d+|chapter\s*\d+|textbook|hindi\s*book)\b/i.test(_preMsgLower);
+      const _preIsWebSearchReq = !_preHardMcpWords && /\b(web\s*search|google\s*search|online\s*search|internet\s*(?:par|pe|search)|search\s*karke|search\s*karo|khojo|khoj\s*na|google\s*it|latest\s+news|news\s+about|cbse|ncert|icse|up\s*board|class\s*\d+|chapter\s*\d+|textbook|hindi\s*book)\b/i.test(_preMsgLower);
       const _preSkipRouters = _preIsPureGreeting || _preIsWeatherReq;
       const _unifiedPromise = (_streamCanAutoRoutePre && !_preIsDiscovery && !_preIsWebSearchReq && !_preSkipRouters && !_preIsPureCode)
         ? decideUnifiedChatAction(message, {
@@ -7742,8 +7743,9 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
       }
       // PHASE_B_DAY35 - stream path MCP force-route parity with non-stream
       try {
-        const _isAuthVerifyMsg = !_preIsWebSearchReq && /\b(maine|i(?:'ve| have)?|just|abhi)\s+(?:authorize|authorise|connect|login|allow|grant)\w*|\b(?:authorize|authorise|connect)\s+(?:kar\s*diya|ho\s*gaya|done|complete\w*)\b|\bcheck\s+(?:again|connection|status|mcp)\b|\bab\s+dekh\w*\b/i.test(_preMsgLower);
-        const _needsMcpLookup = !_preSkipRouters && !_preIsPureCode && !_preIsWebSearchReq && (_isAuthVerifyMsg || _preExplicitConnector || /\b(whoami|my account|mera account|connected|am i connected|authorize|connector|mcp|my repos|my workers|my zones|my issues|my tasks|my projects|my pages|my designs|my invoices|developer docs|api reference)\b/i.test(_preMsgLower));
+        const _isAuthVerifyMsg = !_preIsWebSearchReq && /\b(maine|i(?:'ve| have)?|just|abhi)\s+(?:authorize|authorise|connect)\w*|\b(?:authorize|authorise)\s+(?:kar\s*diya|ho\s*gaya|done|complete\w*)\b|\bcheck\s+(?:connection|mcp\s+status)\b/i.test(_preMsgLower);
+        const _hasRealAccountIntent = /\b(mcp|connector|whoami|identity|my\s+account|mera\s+account|mere\s+(?:account|repos?|workers?|sites?|zones?|issues?|tasks?|projects?|pages?|designs?|invoices?|deploys?|deployments?|kv|d1|r2|databases?|tables?|channels?|emails?|inbox|drive|calendar|bugs?|errors?)|meri\s+(?:repos?|sites?|zones?|issues?|tasks?|projects?|pages?|designs?|invoices?|tables?|channels?|emails?|drive|calendar)|my\s+(?:repos?|workers?|sites?|zones?|issues?|tasks?|projects?|pages?|designs?|invoices?|deploys?|deployments?|kv|d1|r2|databases?|tables?|channels?|emails?|inbox|drive|calendar|bugs?|errors?)|connected|am\s+i\s+connected|is\s+\w+\s+connected|authorize|authorise|access\s+kar|check\s+connection|developer\s+docs|api\s+reference)\b/i.test(_preMsgLower);
+        const _needsMcpLookup = !_preSkipRouters && !_preIsPureCode && !_preIsWebSearchReq && (_isAuthVerifyMsg || _hasRealAccountIntent);
         if (_needsMcpLookup && userId && userId !== "anonymous" && typeof loadMcpToolsForUser === "function" && typeof matchMcpFromMessage === "function" && typeof callMcpTool === "function") {
           const _mcpPatterns = [
             ["cloudflare", /\bcloudflare\b/i], ["github", /\bgithub\b/i], ["vercel", /\bvercel\b/i],
@@ -7804,9 +7806,9 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
           }
 
           const _streamMcpMsg = String(message || "").toLowerCase();
-          const _streamIsResearch = options.deepResearch === true || _preIsWebSearchReq || /\b(vs\.?|versus|compare|comparison|difference between|deep research|research report|explain|what is|how does|tutorial|guide|pros and cons)\b/i.test(_streamMcpMsg);
-          const _streamWantsCaps = _namedIds.length > 0 && /\b(kya\s+kya|what\s+can\s+you\s+do|which\s+tools|available\s+tools|list\s+tools|capabilities|features|se\s+kya)\b/i.test(_streamMcpMsg);
-          const _streamHasAccountIntent = _streamWantsCaps || _preExplicitConnector || /\b(whoami|identity|my account|mera account|connected|am i connected|is \w+ connected|authorize|my repos|my workers|my zones|my issues|my tasks|my projects|my pages|my designs|my invoices)\b/i.test(_streamMcpMsg);
+          const _streamIsResearch = options.deepResearch === true || _preIsWebSearchReq || /\b(vs\.?|versus|compare|comparison|difference between|deep research|research report|explain|what is|how does|tutorial|guide|pros and cons|pricing|fees)\b/i.test(_streamMcpMsg);
+          const _streamWantsCaps = _namedIds.length > 0 && /\b(mcp|connector)\b/i.test(_streamMcpMsg) && /\b(kya\s+kya|what\s+can\s+you\s+do|which\s+tools|available\s+tools|list\s+tools|capabilities|features|se\s+kya)\b/i.test(_streamMcpMsg);
+          const _streamHasAccountIntent = _streamWantsCaps || _hasRealAccountIntent;
           const _streamAllowMcpProbe = !_preIsWebSearchReq && (!_streamIsResearch || _streamWantsCaps || /\b(whoami|my account|mera account|am i connected|is \w+ connected|check connection)\b/i.test(_streamMcpMsg)) && _streamHasAccountIntent;
 
           let mcpTools = [];
@@ -10068,10 +10070,18 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
     return await handleVoiceChatSupreme(request, env2, auth.userId, params.sessionId || generateId());
   }
   switch (action) {
+    case "web_search": {
+      const q = String(body?.query || body?.message || body?.q || "").trim();
+      if (!q) return apiError("QUERY_REQUIRED", "query is required", 400);
+      return await handleDeeperSearchAction(env2, auth, { ...(body || {}), query: q, quick: true });
+    }
     case "deep_research": {
-      // PHASE26_PEAK_BATCH — force deep research mode + related questions
-      if (body && body.message && !/deep research/i.test(String(body.message))) {
-        body = { ...body, message: "deep research: " + body.message };
+      // PHASE26_PEAK_BATCH — force deep research mode + accept message/query/topic
+      const _drText = String(body?.message || body?.query || body?.topic || "").trim();
+      if (_drText && !/deep research/i.test(_drText)) {
+        body = { ...body, message: "deep research: " + _drText };
+      } else if (_drText && !body?.message) {
+        body = { ...body, message: _drText };
       }
       body = { ...(body || {}), deepResearch: true, includeRelatedQuestions: true, mode: "deep_research" };
       // fallthrough to chat
@@ -10101,7 +10111,7 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       if (!auth.userId || auth.userId === "anonymous") {
         return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
       }
-      if (body.list === true || body.action === "reminders_list") {
+      if (body.list === true || body.op === "list" || body.action === "reminders_list") {
         try {
           const idxKey = "reminders:user:" + auth.userId;
           const indexed = await env2.KV.get(idxKey, { type: "json" }).catch(() => null);
