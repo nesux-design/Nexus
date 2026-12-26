@@ -343,6 +343,25 @@ import {
   buildSmartNextActions
 } from "./features/apex-upgrades.js";
 import { wrapResilientKV } from "./features/utils.js";
+import {
+  verifyNexusSession,
+  getAuthPublicConfig,
+  handleAuthRegister,
+  handleAuthLogin,
+  handleAuthMe,
+  handleAuthLogout,
+  handleAuthLogoutAll,
+  handleAuthSessionsList,
+  handleAuthSessionRevoke,
+  handleAuthProfileUpdate,
+  handleAuthPasswordChange,
+  handleAuthForgotPassword,
+  handleAuthResetPassword,
+  handleAuthAccountDelete,
+  startOAuthSignIn,
+  completeOAuthSignIn,
+  handleAuthOAuthExchange
+} from "./features/auth-system.js";
 var __defProp2 = Object.defineProperty;
 var __name2 = /* @__PURE__ */ __name((target, value) => __defProp2(target, "name", { value, configurable: true }), "__name");
 var __defProp22 = Object.defineProperty;
@@ -572,9 +591,18 @@ async function handleAuthCallback(request, env2) {
     return new Response("Missing authorization code", { status: 400 });
   if (!state)
     return new Response("Missing state parameter", { status: 400 });
-  const provider = await env2.NEXUS_KV.get(`oauth_state:${state}`);
-  if (!provider)
+  const rawState = await env2.NEXUS_KV.get(`oauth_state:${state}`);
+  if (!rawState)
     return new Response("Invalid or expired state", { status: 400 });
+  let parsedLoginState = null;
+  if (rawState.trim().startsWith("{")) {
+    try { parsedLoginState = JSON.parse(rawState); } catch (_) {}
+  }
+  if (parsedLoginState && parsedLoginState.mode === "login") {
+    await env2.NEXUS_KV.delete(`oauth_state:${state}`);
+    return await completeOAuthSignIn(request, env2, parsedLoginState, code, CONFIG.WORKER_URL);
+  }
+  const provider = rawState;
   const clientConfig = OAUTH_CLIENTS[provider];
   if (!clientConfig)
     return new Response("Invalid provider", { status: 400 });
@@ -1853,6 +1881,18 @@ async function enhancedAuthenticate(request, env2) {
   const legacyKeyMatches = !!env2.NEXUS_LEGACY_API_KEY && apiKey === env2.NEXUS_LEGACY_API_KEY;
   const supabaseKey = SUPABASE_CONFIG.SERVICE_ROLE_KEY || SUPABASE_CONFIG.ANON_KEY;
   const supabase = new SupabaseClient(SUPABASE_CONFIG.URL, supabaseKey);
+  try {
+    const nxSess = await verifyNexusSession(request, env2);
+    if (nxSess && nxSess.csrfBlocked) {
+      return { authenticated: false, method: "csrf_blocked", userId: null, email: null, userData: null, isPremium: false, isVerifiedAdmin: false, plan: "free", premiumExpiry: null, supabase, token: null };
+    }
+    if (nxSess && nxSess.authenticated) {
+      const adm = await resolveVerifiedAdmin(request, env2, nxSess, CONFIG.ADMIN_IDS);
+      return { ...nxSess, supabase, isVerifiedAdmin: adm.isVerifiedAdmin, adminMethod: adm.method || null, tokenJti: adm.tokenJti || null, adminLocked: !!adm.locked, adminRetryAfter: adm.retryAfter || null, isPremium: nxSess.isPremium || adm.isVerifiedAdmin };
+    }
+  } catch (e) {
+    console.error("[auth] session check error:", e?.message || e);
+  }
   if (authHeader && authHeader.startsWith("Bearer eyJ")) {
     const token = authHeader.replace("Bearer ", "");
     const decoded = await supabase.verifyJWT(token);
@@ -9788,7 +9828,7 @@ __name(resolveMcpAuthorizeUrl, "resolveMcpAuthorizeUrl");
 var CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-API-Key, X-User-ID, X-Session-ID, X-Stream-Mode, X-Target-Language",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-API-Key, X-User-ID, X-Session-ID, X-Stream-Mode, X-Target-Language, X-Nexus-Client, X-Admin-Token, X-Admin-Secret",
   "Access-Control-Expose-Headers": "X-Transcript, X-Response-Text, X-TTS-Provider, X-Provider, X-Image-Id, X-Latency, X-Source, X-Voice, X-Quality",
   "Access-Control-Max-Age": "86400"
 };
@@ -9858,8 +9898,13 @@ __name(checkRateLimit, "checkRateLimit");
 __name2(checkRateLimit, "checkRateLimit");
 __name22(checkRateLimit, "checkRateLimit");
 async function handleAction(env2, request, auth, action, body, params, ctx) {
-  const featureBlock = await rejectIfFeatureDisabled(env2, auth.userId, action);
-  if (featureBlock) return featureBlock;
+  if (auth && auth.method === "csrf_blocked") {
+    return new Response(JSON.stringify({ success: false, error: "Cross-origin cookie request blocked", code: "CSRF_BLOCKED", schemaVersion: 2 }), { status: 403, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+  }
+  if (!String(action || "").startsWith("auth_")) {
+    const featureBlock = await rejectIfFeatureDisabled(env2, auth.userId, action);
+    if (featureBlock) return featureBlock;
+  }
   if (action === "voice") {
     // PHASE10_MEDIA — pure TTS from JSON { text|message, language } (no body re-read)
     const ttsText = body && (body.text || body.message || body.prompt);
@@ -10808,6 +10853,36 @@ case "integration_status": {
         headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
       });
     }
+    case "auth_config":
+      return new Response(JSON.stringify({ success: true, action: "auth_config", config: getAuthPublicConfig(env2), schemaVersion: 2 }), {
+        headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
+      });
+    case "auth_register":
+      return await handleAuthRegister(request, env2, body);
+    case "auth_login":
+      return await handleAuthLogin(request, env2, body);
+    case "auth_me":
+      return await handleAuthMe(env2, auth);
+    case "auth_logout":
+      return await handleAuthLogout(request, env2, auth);
+    case "auth_logout_all":
+      return await handleAuthLogoutAll(request, env2, auth, body);
+    case "auth_sessions_list":
+      return await handleAuthSessionsList(env2, auth);
+    case "auth_session_revoke":
+      return await handleAuthSessionRevoke(request, env2, auth, body);
+    case "auth_profile_update":
+      return await handleAuthProfileUpdate(env2, auth, body);
+    case "auth_password_change":
+      return await handleAuthPasswordChange(env2, auth, body);
+    case "auth_forgot_password":
+      return await handleAuthForgotPassword(request, env2, body, CONFIG.WORKER_URL);
+    case "auth_reset_password":
+      return await handleAuthResetPassword(request, env2, body);
+    case "auth_account_delete":
+      return await handleAuthAccountDelete(request, env2, auth, body);
+    case "auth_oauth_exchange":
+      return await handleAuthOAuthExchange(request, env2, body);
     default:
       return new Response(JSON.stringify({
         success: false,
@@ -14117,6 +14192,15 @@ var worker_default = {
           return new Response("OAuth bridge error", { status: 500 });
         }
       }
+    }
+    if (pathname === "/auth/google" && request.method === "GET") {
+      return await startOAuthSignIn(request, env2, "google", CONFIG.WORKER_URL);
+    }
+    if (pathname === "/auth/github" && request.method === "GET") {
+      return await startOAuthSignIn(request, env2, "github", CONFIG.WORKER_URL);
+    }
+    if (pathname === "/api/auth/me" && request.method === "GET") {
+      return await handleAuthMe(env2, auth);
     }
     if (pathname === "/oauth/google/login") {
       return await handleOAuthLogin(env2, "google");

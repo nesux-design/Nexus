@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Bot, Compass, Download, EyeOff, FolderOpen, Headphones, MessageSquare,
-  Moon, PanelLeft, Plug, Plus, Search, Settings, Sun, Trash2, Wrench
+  Bot, Compass, Download, EyeOff, FolderOpen, Headphones, LogIn, LogOut, MessageSquare,
+  Moon, PanelLeft, Plug, Plus, Search, Settings, ShieldCheck, Sun, Trash2, UserCheck, Wrench
 } from "lucide-react";
 import { api, downloadTextFile, loadCredentials, loadLocalChats, saveLocalChats, uid } from "./lib/api";
 import {
@@ -9,9 +9,10 @@ import {
   resolveEffectiveTheme, savePrefs
 } from "./lib/prefs";
 import type {
-  ArtifactPayload, ChatMessage, NavSection, QuotaSummary, ToastFn
+  ArtifactPayload, AuthConfig, AuthUser, ChatMessage, NavSection, QuotaSummary, ToastFn
 } from "./lib/types";
 import { NexusMark } from "./components/Icons";
+import { AuthScreen } from "./components/AuthScreen";
 import { ArtifactPane } from "./components/ArtifactPane";
 import { CommandPalette } from "./components/CommandPalette";
 import { ChatView } from "./views/ChatView";
@@ -22,6 +23,8 @@ import { StudioView } from "./views/StudioView";
 import { ApexLabView } from "./views/ApexLabView";
 import { ConnectView } from "./views/ConnectView";
 import { SettingsView } from "./views/SettingsView";
+
+const LS_GUEST = "nx_guest_mode";
 
 interface LocalChatRecord {
   id: string;
@@ -59,11 +62,40 @@ export function App() {
     return p;
   });
   const [section, setSection] = useState<NavSection>("chat");
+  const [settingsInitTab, setSettingsInitTab] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 900);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [chatSearch, setChatSearch] = useState("");
 
-  const [chats, setChats] = useState<LocalChatRecord[]>(() => loadLocalChats<LocalChatRecord>());
+  // Auth state
+  const urlInit = (() => {
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      return {
+        authStatus: sp.get("auth"),
+        provider: sp.get("provider"),
+        reason: sp.get("reason"),
+        resetToken: sp.get("reset")
+      };
+    } catch {
+      return { authStatus: null, provider: null, reason: null, resetToken: null };
+    }
+  })();
+
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authConfig, setAuthConfig] = useState<AuthConfig | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [guestMode, setGuestMode] = useState<boolean>(() => {
+    try { return localStorage.getItem(LS_GUEST) === "1"; } catch { return false; }
+  });
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [resetToken] = useState<string | null>(urlInit.resetToken);
+  const [oauthError, setOauthError] = useState<string | null>(urlInit.authStatus === "error" ? (urlInit.reason || "oauth_error") : null);
+  const [acctMenuOpen, setAcctMenuOpen] = useState(false);
+  const profileWrapRef = useRef<HTMLDivElement | null>(null);
+
+  const chatScope = authUser?.id || "guest";
+  const [chats, setChats] = useState<LocalChatRecord[]>(() => loadLocalChats<LocalChatRecord>("guest"));
   const [activeLocalId, setActiveLocalId] = useState<string>(() => uid("c"));
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [conversationId, setConversationId] = useState<string | null>(null);
@@ -95,6 +127,50 @@ export function App() {
       if (d && (d.credits || d.rolling5h || d.plans)) setQuota(d);
     } catch {}
   }, []);
+
+  // Check session + handle OAuth/reset URL params on boot
+  useEffect(() => {
+    let active = true;
+    api({ action: "auth_me" })
+      .then((d) => {
+        if (!active) return;
+        if (d?.config) setAuthConfig(d.config);
+        if (d?.authenticated && d.user) {
+          setAuthUser(d.user);
+          setGuestMode(false);
+          try { localStorage.removeItem(LS_GUEST); } catch {}
+          setChats(loadLocalChats<LocalChatRecord>(d.user.id));
+          if (urlInit.authStatus === "success") {
+            const prov = urlInit.provider ? urlInit.provider[0].toUpperCase() + urlInit.provider.slice(1) : "account";
+            toast(`Signed in with ${prov}`, "ok");
+          }
+          void refreshQuota();
+        }
+        setAuthChecked(true);
+        if (urlInit.authStatus || urlInit.resetToken) {
+          try {
+            const cleanUrl = window.location.pathname;
+            window.history.replaceState({}, "", cleanUrl);
+          } catch {}
+        }
+      })
+      .catch(() => {
+        if (active) setAuthChecked(true);
+      });
+    return () => { active = false; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!acctMenuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (profileWrapRef.current && !profileWrapRef.current.contains(e.target as Node)) {
+        setAcctMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, [acctMenuOpen]);
 
   useEffect(() => {
     applyPrefsToDom(prefs);
@@ -152,11 +228,47 @@ export function App() {
       } else if (e.key === "Escape") {
         setPaletteOpen(false);
         setArtifact(null);
+        setAcctMenuOpen(false);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [startNewChat]);
+
+  const handleAuthSuccess = (user: AuthUser, provider: string) => {
+    const guestChats = !authUser ? loadLocalChats<LocalChatRecord>("guest") : [];
+    const userChats = loadLocalChats<LocalChatRecord>(user.id);
+    // Merge guest local chats once if user account has no local chats yet
+    const merged = userChats.length ? userChats : guestChats;
+    if (!userChats.length && guestChats.length) saveLocalChats(merged, user.id);
+    setAuthUser(user);
+    setChats(merged);
+    setGuestMode(false);
+    setShowAuthModal(false);
+    setOauthError(null);
+    try { localStorage.removeItem(LS_GUEST); } catch {}
+    toast(provider === "email" ? `Welcome, ${user.displayName}` : `Signed in with ${provider}`, "ok");
+    void refreshQuota();
+  };
+
+  const handleContinueGuest = () => {
+    setGuestMode(true);
+    setShowAuthModal(false);
+    setOauthError(null);
+    try { localStorage.setItem(LS_GUEST, "1"); } catch {}
+  };
+
+  const handleSignOut = async () => {
+    setAcctMenuOpen(false);
+    await api({ action: "auth_logout" }).catch(() => {});
+    setAuthUser(null);
+    setGuestMode(false);
+    try { localStorage.removeItem(LS_GUEST); } catch {}
+    setChats(loadLocalChats<LocalChatRecord>("guest"));
+    startNewChat();
+    toast("Signed out", "ok");
+    void refreshQuota();
+  };
 
   const effTheme = resolveEffectiveTheme(prefs.theme);
   const isLight = effTheme === "parchment" || effTheme === "paper";
@@ -171,10 +283,10 @@ export function App() {
         { id: activeLocalId, convId, title: title || "New chat", updatedAt: new Date().toISOString(), messages: msgs.slice(-40) },
         ...clean
       ].slice(0, 40);
-      saveLocalChats(next);
+      saveLocalChats(next, chatScope);
       return next;
     });
-  }, [activeLocalId]);
+  }, [activeLocalId, chatScope]);
 
   const openChat = (c: LocalChatRecord) => {
     setActiveLocalId(c.id);
@@ -188,7 +300,7 @@ export function App() {
   const deleteChat = (id: string) => {
     setChats((prev) => {
       const next = prev.filter((c) => c.id !== id);
-      saveLocalChats(next);
+      saveLocalChats(next, chatScope);
       return next;
     });
     if (activeLocalId === id) startNewChat();
@@ -196,13 +308,19 @@ export function App() {
 
   const clearLocalChats = () => {
     setChats([]);
-    saveLocalChats([]);
+    saveLocalChats([], chatScope);
     startNewChat();
   };
 
   const navigate = (sec: NavSection) => {
     setSection(sec);
     if (window.innerWidth <= 900) setSidebarOpen(false);
+  };
+
+  const openAccountSettings = () => {
+    setAcctMenuOpen(false);
+    setSettingsInitTab("account");
+    navigate("settings");
   };
 
   const runInChat = (prompt: string) => {
@@ -223,10 +341,15 @@ export function App() {
     : chats;
 
   const creds = loadCredentials();
-  const displayName = prefs.displayName.trim() || creds.userId;
+  const displayName = authUser?.displayName || prefs.displayName.trim() || (guestMode ? "Guest" : creds.userId);
+  const subLabel = authUser
+    ? (authUser.email || `${authUser.plan || quota?.plan || "free"} plan`)
+    : (guestMode ? "Sign in to sync" : (prefs.userRole || `${quota?.plan || "free"} plan`));
   const crUsed = quota?.credits?.used ?? 0;
   const crTotal = quota?.credits?.totalAvailable || quota?.credits?.monthlyAllowance || 60;
   const crPct = crTotal > 0 ? Math.min(100, Math.round((crUsed / crTotal) * 100)) : 0;
+
+  const showGate = !authUser && (!!resetToken || !!oauthError || (authChecked && !guestMode));
 
   return (
     <div className="nx-shell">
@@ -313,20 +436,58 @@ export function App() {
             </div>
           </div>
 
-          <div className="nx-profile-row">
-            <button className="nx-user-btn" onClick={() => navigate("settings")}>
-              <div className="nx-avatar">{(displayName || "U").slice(0, 1).toUpperCase()}</div>
-              <div className="nx-user-meta">
-                <div className="nx-user-name">{displayName}</div>
-                <div className="nx-user-plan">{prefs.userRole || `${quota?.plan || "free"} plan`}</div>
+          <div className="nx-profile-wrap" ref={profileWrapRef}>
+            {acctMenuOpen && (
+              <div className="nx-acct-menu" role="menu">
+                <div className="nx-acct-menu-head">
+                  <div className="nx-acct-menu-name">{displayName}</div>
+                  <div className="nx-acct-menu-email">{authUser ? (authUser.email || authUser.id) : "Guest mode · Local only"}</div>
+                </div>
+                {authUser ? (
+                  <>
+                    <button className="nx-acct-menu-item" role="menuitem" onClick={openAccountSettings}>
+                      <UserCheck size={14} /> Account &amp; Security
+                    </button>
+                    <button className="nx-acct-menu-item" role="menuitem" onClick={() => { setAcctMenuOpen(false); navigate("settings"); }}>
+                      <Settings size={14} /> Settings
+                    </button>
+                    <button className="nx-acct-menu-item danger" role="menuitem" onClick={() => void handleSignOut()}>
+                      <LogOut size={14} /> Sign out
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button className="nx-acct-menu-item" role="menuitem" onClick={() => { setAcctMenuOpen(false); setShowAuthModal(true); }}>
+                      <LogIn size={14} /> Sign in / Create account
+                    </button>
+                    <button className="nx-acct-menu-item" role="menuitem" onClick={() => { setAcctMenuOpen(false); navigate("settings"); }}>
+                      <Settings size={14} /> Settings
+                    </button>
+                  </>
+                )}
               </div>
-            </button>
-            <button className="nx-icon-btn" title="Quick toggle Dark / Light theme" onClick={toggleTheme}>
-              {isLight ? <Moon size={15} /> : <Sun size={15} />}
-            </button>
-            <button className={`nx-icon-btn${section === "settings" ? " active" : ""}`} title="Settings (⌘,)" onClick={() => navigate("settings")}>
-              <Settings size={15} />
-            </button>
+            )}
+            <div className="nx-profile-row">
+              <button className="nx-user-btn" onClick={() => setAcctMenuOpen((v) => !v)} aria-expanded={acctMenuOpen}>
+                <div className="nx-avatar">
+                  {authUser?.avatarUrl ? (
+                    <img className="nx-avatar-img" src={authUser.avatarUrl} alt={displayName} />
+                  ) : (
+                    (displayName || "U").slice(0, 1).toUpperCase()
+                  )}
+                </div>
+                <div className="nx-user-meta">
+                  <div className="nx-user-name">{displayName}</div>
+                  <div className="nx-user-plan">{subLabel}</div>
+                </div>
+              </button>
+              <button className="nx-icon-btn" title="Quick toggle Dark / Light theme" onClick={toggleTheme}>
+                {isLight ? <Moon size={15} /> : <Sun size={15} />}
+              </button>
+              <button className={`nx-icon-btn${section === "settings" ? " active" : ""}`} title="Settings (⌘,)" onClick={() => navigate("settings")}>
+                <Settings size={15} />
+              </button>
+            </div>
           </div>
         </div>
       </aside>
@@ -345,6 +506,11 @@ export function App() {
             )}
           </div>
           <div className="nx-topbar-right">
+            {!authUser && authChecked && (
+              <button className="nx-chip" onClick={() => setShowAuthModal(true)} title="Sign in to sync your workspace">
+                <ShieldCheck size={12} /> Sign in
+              </button>
+            )}
             {section === "chat" && messages.length > 0 && (
               <button className="nx-icon-btn" title="Export chat as Markdown" onClick={exportCurrentChat}>
                 <Download size={15} />
@@ -410,6 +576,13 @@ export function App() {
                   onClearLocalChats={clearLocalChats}
                   sessionId={activeLocalId}
                   toast={toast}
+                  authUser={authUser}
+                  authConfig={authConfig}
+                  initialTab={settingsInitTab}
+                  clearInitialTab={() => setSettingsInitTab(null)}
+                  onOpenAuth={() => setShowAuthModal(true)}
+                  onAuthUserUpdated={(u) => setAuthUser(u)}
+                  onSignOut={() => void handleSignOut()}
                 />
               )}
             </div>
@@ -425,6 +598,18 @@ export function App() {
         onNavigate={navigate}
         onPrompt={runInChat}
       />
+
+      {(showGate || showAuthModal) && (
+        <AuthScreen
+          mode={showAuthModal ? "modal" : "gate"}
+          resetToken={resetToken}
+          oauthError={oauthError}
+          config={authConfig}
+          onSuccess={handleAuthSuccess}
+          onContinueGuest={handleContinueGuest}
+          onClose={() => { setShowAuthModal(false); setOauthError(null); }}
+        />
+      )}
 
       <div className="nx-toast-stack" aria-live="polite">
         {toasts.map((t) => (

@@ -193,4 +193,39 @@ export interface ClientCredentials {
   adminToken: string;
 }
 
+export interface AuthUser {
+  id: string;
+  email: string | null;
+  emailVerified: boolean;
+  displayName: string;
+  avatarUrl: string | null;
+  bio?: string;
+  providers: string[];
+  hasPassword: boolean;
+  plan?: string;
+  isPremium?: boolean;
+  createdAt?: number | null;
+  lastLoginAt?: number | null;
+}
+
+export interface AuthSession {
+  id: string;
+  provider: string;
+  deviceLabel: string;
+  createdAt: number;
+  lastActiveAt: number;
+  expiresAt: number;
+  isCurrent?: boolean;
+}
+
+export interface AuthConfig {
+  emailPassword: boolean;
+  google: boolean;
+  github: boolean;
+  emailReset: boolean;
+  supabase: boolean;
+  guestAllowed: boolean;
+  minPasswordLength: number;
+}
+
 export type ToastFn = (msg: string, kind?: "info" | "ok" | "err") => void;

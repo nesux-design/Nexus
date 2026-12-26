@@ -276,6 +276,11 @@ export async function resolveVerifiedAdmin(request, env, authResult, fallbackIds
     const emOk = authResult.email && allow.has(String(authResult.email).toLowerCase());
     if (idOk || emOk) return { isVerifiedAdmin: true, method: "supabase_jwt_admin" };
   }
+  if (authResult?.method === "nexus_session" && authResult.authenticated && authResult.verifiedOAuth === true && authResult.emailVerified === true) {
+    const allow = adminAllowlist(env, fallbackIds);
+    const emOk = authResult.email && allow.has(String(authResult.email).toLowerCase());
+    if (emOk) return { isVerifiedAdmin: true, method: "nexus_oauth_admin" };
+  }
   return { isVerifiedAdmin: false, method: null };
 }
 

@@ -58,18 +58,23 @@ export function saveSerifPref(v: boolean) {
   } catch {}
 }
 
-export function loadLocalChats<T>(): T[] {
+function chatStorageKey(scope?: string | null): string {
+  const clean = String(scope || "").trim();
+  return clean && clean !== "guest" ? `${LS_CHATS}:${clean}` : LS_CHATS;
+}
+
+export function loadLocalChats<T>(scope?: string | null): T[] {
   try {
-    const raw = localStorage.getItem(LS_CHATS);
+    const raw = localStorage.getItem(chatStorageKey(scope));
     return raw ? (JSON.parse(raw) as T[]) : [];
   } catch {
     return [];
   }
 }
 
-export function saveLocalChats(list: unknown[]) {
+export function saveLocalChats(list: unknown[], scope?: string | null) {
   try {
-    localStorage.setItem(LS_CHATS, JSON.stringify(list.slice(0, 40)));
+    localStorage.setItem(chatStorageKey(scope), JSON.stringify(list.slice(0, 40)));
   } catch {}
 }
 
@@ -79,6 +84,7 @@ export function buildHeaders(extra: Record<string, string> = {}): Record<string,
     "Content-Type": "application/json",
     "X-API-Key": c.apiKey,
     "X-User-ID": c.userId,
+    "X-Nexus-Client": "web",
     ...extra
   };
   if (c.adminToken) h["X-Admin-Token"] = c.adminToken;
@@ -100,6 +106,7 @@ export async function api<T = any>(payload: Record<string, any>, signal?: AbortS
   try {
     const res = await fetch("/api", {
       method: "POST",
+      credentials: "include",
       headers: buildHeaders(),
       body: JSON.stringify(payload),
       signal
@@ -123,7 +130,7 @@ export async function api<T = any>(payload: Record<string, any>, signal?: AbortS
 }
 
 export async function getJson<T = any>(path: string): Promise<T> {
-  const res = await fetch(path, { headers: buildHeaders() });
+  const res = await fetch(path, { credentials: "include", headers: buildHeaders() });
   return (await res.json()) as T;
 }
 
@@ -271,6 +278,7 @@ export async function streamChatSSE(
 
   const res = await fetch("/api", {
     method: "POST",
+    credentials: "include",
     headers: buildHeaders(extraHdr),
     body: JSON.stringify(body),
     signal

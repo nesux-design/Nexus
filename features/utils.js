@@ -6,7 +6,7 @@
 export const CORS_DEFAULT = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-API-Key, X-User-ID, X-Session-ID, X-Artifact-Token, X-Telegram-Bot-Api-Secret-Token, X-Nexus-Bridge-Secret"
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-API-Key, X-User-ID, X-Session-ID, X-Nexus-Client, X-Admin-Token, X-Admin-Secret, X-Artifact-Token, X-Telegram-Bot-Api-Secret-Token, X-Nexus-Bridge-Secret"
 };
 
 export function nowIso() {

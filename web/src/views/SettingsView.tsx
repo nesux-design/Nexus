@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Activity, Bell, Brain, Check, Code2, CreditCard, Download, Eye, EyeOff,
   Keyboard, Lock, Palette, Pause, Pencil, Pin, Play, Plus, RefreshCw, RotateCcw, Search, Shield,
-  SlidersHorizontal, Sparkles, Square, Trash2, User, Volume2, X
+  SlidersHorizontal, Sparkles, Square, Trash2, User, UserCheck, Volume2, X
 } from "lucide-react";
 import { api, copyText, downloadTextFile, getJson, loadCredentials, saveCredentials } from "../lib/api";
 import {
@@ -11,9 +11,11 @@ import {
   type SurfaceStyleId, type ThemeId,
   buildChatsMarkdown, playCompletionChime, resetPrefs, speakWithPrefs
 } from "../lib/prefs";
-import type { ClientCredentials, QuotaSummary, ToastFn } from "../lib/types";
+import type { AuthConfig, AuthUser, ClientCredentials, QuotaSummary, ToastFn } from "../lib/types";
+import { AccountPanel } from "../components/AccountPanel";
 
 type SettingsTab =
+  | "account"
   | "general"
   | "appearance"
   | "personalization"
@@ -35,9 +37,17 @@ interface Props {
   onClearLocalChats: () => void;
   sessionId: string;
   toast: ToastFn;
+  authUser?: AuthUser | null;
+  authConfig?: AuthConfig | null;
+  initialTab?: string | null;
+  clearInitialTab?: () => void;
+  onOpenAuth?: () => void;
+  onAuthUserUpdated?: (user: AuthUser) => void;
+  onSignOut?: () => void;
 }
 
 const CATEGORIES: Array<{ id: SettingsTab; label: string; icon: any; keywords: string }> = [
+  { id: "account", label: "Account & Security", icon: UserCheck, keywords: "account login sign in sign out password email google github oauth profile devices sessions revoke delete" },
   { id: "general", label: "General & Chat", icon: SlidersHorizontal, keywords: "language style effort mode enter scroll cache chime artifacts follow up rag web search exa fusion deep fast region india global" },
   { id: "appearance", label: "Appearance", icon: Palette, keywords: "theme dark light oled slate parchment paper accent color font serif mono density width motion glass glassmorphism surface crisp code wrap ligatures timestamps" },
   { id: "personalization", label: "Personalization", icon: User, keywords: "profile name role preset instructions persona hinglish coder designer" },
@@ -135,13 +145,23 @@ function SettingRow({ title, desc, children }: { title: string; desc?: string; c
 }
 
 export function SettingsView({
-  prefs, updatePrefs, quota, onRefreshQuota, chats, onClearLocalChats, sessionId, toast
+  prefs, updatePrefs, quota, onRefreshQuota, chats, onClearLocalChats, sessionId, toast,
+  authUser = null, authConfig = null, initialTab = null, clearInitialTab, onOpenAuth, onAuthUserUpdated, onSignOut
 }: Props) {
-  const [tab, setTab] = useState<SettingsTab>("general");
+  const [tab, setTab] = useState<SettingsTab>(
+    initialTab === "account" ? "account" : "general"
+  );
   const [filter, setFilter] = useState("");
   const [creds, setCreds] = useState<ClientCredentials>(loadCredentials());
   const [showKey, setShowKey] = useState(false);
   const [showAdm, setShowAdm] = useState(false);
+
+  useEffect(() => {
+    if (initialTab && CATEGORIES.some((c) => c.id === initialTab)) {
+      setTab(initialTab as SettingsTab);
+      clearInitialTab?.();
+    }
+  }, [initialTab, clearInitialTab]);
 
   // Personalization (backend synced)
   const [customInstr, setCustomInstr] = useState("");
@@ -339,6 +359,16 @@ export function SettingsView({
 
           {/* Right Settings Content */}
           <div className="nx-settings-body" key={tab}>
+            {tab === "account" && (
+              <AccountPanel
+                authUser={authUser}
+                authConfig={authConfig}
+                onOpenAuth={() => onOpenAuth?.()}
+                onUserUpdated={(u) => onAuthUserUpdated?.(u)}
+                onSignOut={() => onSignOut?.()}
+                toast={toast}
+              />
+            )}
             {tab === "general" && (
               <div className="nx-col" style={{ gap: 14 }}>
                 <div className="nx-panel">
