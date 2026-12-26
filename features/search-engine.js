@@ -8,7 +8,7 @@
 
 const EXA_MCP_ENDPOINT = "https://mcp.exa.ai/mcp";
 const JINA_READER_BASE = "https://r.jina.ai/";
-const DEFAULT_UA = "Mozilla/5.0 (compatible; NexusAI/9.0)";
+const DEFAULT_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 function makeTimeoutSignal(ms) {
   const controller = new AbortController();
