@@ -10070,7 +10070,26 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       return await handleSelfTestAction(env2, auth);
     case "search_diag": {
       const probes = await probeSearchEngines();
-      return new Response(JSON.stringify({ success: true, action: "search_diag", probes, schemaVersion: 2 }), {
+      const configuredKeys = {
+        EXA_API_KEY: !!(env2 && env2.EXA_API_KEY),
+        TAVILY_API_KEY: !!(env2 && env2.TAVILY_API_KEY),
+        BRAVE_API_KEY: !!(env2 && env2.BRAVE_API_KEY),
+        SERPER_API_KEY: !!(env2 && env2.SERPER_API_KEY),
+        JINA_API_KEY: !!(env2 && env2.JINA_API_KEY),
+        TINYFISH_API_KEY: !!(env2 && env2.TINYFISH_API_KEY),
+        YOU_API_KEY: !!(env2 && env2.YOU_API_KEY)
+      };
+      let tinyfishLive = null;
+      if (configuredKeys.TINYFISH_API_KEY) {
+        const t0 = Date.now();
+        try {
+          const tfRes = await webSearchTinyFishApi("Cloudflare Workers", env2.TINYFISH_API_KEY, { numResults: 3, timeoutMs: 6000 });
+          tinyfishLive = { ok: !!(tfRes && tfRes.sources && tfRes.sources.length), ms: Date.now() - t0, count: tfRes?.sources?.length || 0 };
+        } catch (e) {
+          tinyfishLive = { ok: false, ms: Date.now() - t0, error: (e && e.message) || "err" };
+        }
+      }
+      return new Response(JSON.stringify({ success: true, action: "search_diag", configuredKeys, tinyfishLive, probes, schemaVersion: 2 }), {
         headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
       });
     }
