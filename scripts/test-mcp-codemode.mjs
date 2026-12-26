@@ -166,3 +166,18 @@ test("callMcpTool surfaces MCP result.isError as success: false", async () => {
   assert.match(res.error, /code is required/i);
   assert.equal(res.oauth_required, false);
 });
+
+test("matchMcpFromMessage routes GitHub repos query to search_repositories instead of get_me", () => {
+  const ghTools = [
+    { connector: "github", name: "get_me", description: "Get details of the authenticated GitHub user and public repositories count." },
+    { connector: "github", name: "search_repositories", description: "Find GitHub repositories by name, owner, or query." }
+  ];
+  const matched = matchMcpFromMessage("List my GitHub repos using github mcp", ghTools);
+  assert.ok(matched);
+  assert.equal(matched.connector, "github");
+  assert.equal(matched.name, "search_repositories");
+  assert.deepEqual(
+    extractMcpToolArgs("List my GitHub repos using github mcp", "github", "search_repositories", { required: ["query"], properties: { query: { type: "string" } } }),
+    { query: "user:@me" }
+  );
+});

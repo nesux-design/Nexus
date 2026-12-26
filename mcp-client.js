@@ -752,6 +752,11 @@ export function extractMcpToolArgs(message, connector, toolName, inputSchema = n
     return args;
   }
 
+  // GitHub `search_repositories` supports `user:@me` for listing the authenticated user's repos cleanly.
+  if (connL === "github" && nameL === "search_repositories" && /\b(my|mera|meri|mere|all)\b/i.test(raw) && !/\b(about|named|called|matching|search\s+for)\b/i.test(raw)) {
+    return { query: "user:@me" };
+  }
+
   const schema = inputSchema && typeof inputSchema === "object" ? inputSchema : null;
   const props = (schema && schema.properties) || {};
   const required = Array.isArray(schema && schema.required) ? schema.required : [];
@@ -870,6 +875,9 @@ export function matchMcpFromMessage(message, mcpTools = []) {
   const hasExplicitDocsIntent = /\b(docs|documentation|api\s+reference|sdk\s+reference|developer\s+docs)\b/i.test(query) || (explicitConnectorOrPlatform && /\b(search|docs|documentation|reference)\b/i.test(query));
   const wantsIdentity = /\b(whoami|identity|connected identity|profile|mera account|my account)\b/i.test(query);
   const candidates = [];
+  const expandedQuery = query
+    .replace(/\brepos\b/g, "repositories")
+    .replace(/\bprs\b/g, "pull requests");
   for (const tool of mcpTools) {
     if (!tool || !tool.connector || !tool.name) continue;
     const connector = String(tool.connector);
@@ -886,14 +894,19 @@ export function matchMcpFromMessage(message, mcpTools = []) {
       continue;
     }
     let score = 0;
-    if (normalizedName && normalizedName.length >= 4 && !/^(search|list|get|find|read|query|create|update|delete)$/.test(normalizedName) && (" " + query + " ").includes(" " + normalizedName + " ")) score += 6;
-    if (nameL.replace(/[_-]+/g, "").length >= 6 && !/^(search|list|fetch|query)/.test(nameL.replace(/[_-]+/g, "")) && query.replace(/\s+/g, "").includes(nameL.replace(/[_-]+/g, ""))) score += 5;
+    if (normalizedName && normalizedName.length >= 4 && !/^(search|list|get|find|read|query|create|update|delete)$/.test(normalizedName) && (" " + expandedQuery + " ").includes(" " + normalizedName + " ")) score += 6;
+    if (nameL.replace(/[_-]+/g, "").length >= 6 && !/^(search|list|fetch|query)/.test(nameL.replace(/[_-]+/g, "")) && expandedQuery.replace(/\s+/g, "").includes(nameL.replace(/[_-]+/g, ""))) score += 5;
     if (connectorMentioned) score += 3;
+    // Prefer resource-specific tools (e.g. search_repositories, list_pull_requests) when the user explicitly asks for that noun.
+    const nameNounTokens = normalizedName.split(/\s+/).filter((w) => w.length >= 5 && !/^(search|list|get|find|read|query|create|update|delete|fetch|write|check|count|fork|merge)$/.test(w));
+    for (const nt of nameNounTokens) {
+      if ((" " + expandedQuery + " ").includes(" " + nt + " ")) score += 1.5;
+    }
     // PHASE_B_DAY36 — explicit identity / whoami requests
     if (wantsIdentity && (nameL === "whoami" || nameL === "get_me" || nameL === "getme" || nameL === "me")) score += 10;
     if (wantsIdentity && connectorMentioned && (nameL === "whoami" || nameL.includes("whoami"))) score += 5;
     const terms = description.split(/[^a-z0-9]+/).filter(w => w.length >= 4 && !["with", "from", "that", "this", "your", "into", "user", "list", "data", "search", "find", "return", "results"].includes(w));
-    for (const term of terms) if ((" " + query + " ").includes(" " + term + " ")) score += 0.2;
+    for (const term of terms) if ((" " + expandedQuery + " ").includes(" " + term + " ")) score += 0.2;
     // Docs/search boost ONLY when query genuinely references developer docs or a named connector/platform
     if (hasExplicitDocsIntent && /docs|search/i.test(nameL) && (connectorMentioned || explicitConnectorOrPlatform)) score += 4;
     if (score >= 5 || (score >= 3.2 && hasActionVerb && (connectorMentioned || explicitConnectorOrPlatform)) || (wantsIdentity && score >= 4)) {

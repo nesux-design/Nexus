@@ -7747,7 +7747,7 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
       // PHASE_B_DAY35 - stream path MCP force-route parity with non-stream
       try {
         const _isAuthVerifyMsg = !_preIsWebSearchReq && /\b(maine|i(?:'ve| have)?|just|abhi)\s+(?:authorize|authorise|connect)\w*|\b(?:authorize|authorise)\s+(?:kar\s*diya|ho\s*gaya|done|complete\w*)\b|\bcheck\s+(?:connection|mcp\s+status)\b/i.test(_preMsgLower);
-        const _hasRealAccountIntent = /\b(mcp|connector|whoami|identity|my\s+account|mera\s+account|mere\s+(?:account|repos?|workers?|scripts?|sites?|zones?|domains?|dns|records?|buckets?|namespaces?|vectorize|issues?|tasks?|projects?|pages?|designs?|invoices?|deploys?|deployments?|kv|d1|r2|databases?|tables?|channels?|emails?|inbox|drive|calendar|bugs?|errors?)|meri\s+(?:repos?|sites?|zones?|domains?|issues?|tasks?|projects?|pages?|designs?|invoices?|tables?|channels?|emails?|drive|calendar)|my\s+(?:repos?|workers?|scripts?|sites?|zones?|domains?|dns|records?|buckets?|namespaces?|vectorize|issues?|tasks?|projects?|pages?|designs?|invoices?|deploys?|deployments?|kv|d1|r2|databases?|tables?|channels?|emails?|inbox|drive|calendar|bugs?|errors?)|connected|am\s+i\s+connected|is\s+\w+\s+connected|authorize|authorise|access\s+kar|check\s+connection|developer\s+docs|api\s+reference)\b/i.test(_preMsgLower);
+        const _hasRealAccountIntent = /\b(mcp|connector|whoami|identity|(?:my|mera)\s+(?:[a-z0-9._-]+\s+)?account|mere\s+(?:[a-z0-9._-]+\s+)?(?:account|repos?|repositories|workers?|scripts?|sites?|zones?|domains?|dns|records?|buckets?|namespaces?|vectorize|issues?|tasks?|projects?|pages?|designs?|invoices?|deploys?|deployments?|kv|d1|r2|databases?|tables?|channels?|emails?|inbox|drive|calendar|bugs?|errors?)|meri\s+(?:[a-z0-9._-]+\s+)?(?:repos?|repositories|sites?|zones?|domains?|issues?|tasks?|projects?|pages?|designs?|invoices?|tables?|channels?|emails?|drive|calendar)|my\s+(?:[a-z0-9._-]+\s+)?(?:account|repos?|repositories|workers?|scripts?|sites?|zones?|domains?|dns|records?|buckets?|namespaces?|vectorize|issues?|tasks?|projects?|pages?|designs?|invoices?|deploys?|deployments?|kv|d1|r2|databases?|tables?|channels?|emails?|inbox|drive|calendar|bugs?|errors?)|connected|am\s+i\s+connected|is\s+\w+\s+connected|authorize|authorise|access\s+kar|check\s+connection|developer\s+docs|api\s+reference)\b/i.test(_preMsgLower);
         const _needsMcpLookup = !_preSkipRouters && !_preIsPureCode && !_preIsWebSearchReq && (_isAuthVerifyMsg || _hasRealAccountIntent);
         if (_needsMcpLookup && userId && userId !== "anonymous" && typeof loadMcpToolsForUser === "function" && typeof matchMcpFromMessage === "function" && typeof callMcpTool === "function") {
           const _mcpPatterns = [
@@ -11580,20 +11580,17 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
       console.error("PHASE_B_DAY39 mcp oauth probe", e && e.message);
     }
   }
-  // PHASE_B_DAY46 — hard force: "cloudflare whoami" style must never stay on web_search
-  if (!isMemoryUtterance && (thinking.action === "general_chat" || thinking.action === "web_search") && /\b(cloudflare|github|vercel|netlify|supabase|linear|notion)\b/i.test(String(message||"")) && /\b(whoami|my identity|connected identity|my account|mera account|is \w+ connected|am i connected|check connection)\b/i.test(String(message||""))) {
-    const m = String(message || "").toLowerCase();
-    let id = "cloudflare";
-    if (m.includes("github")) id = "github";
-    else if (m.includes("vercel")) id = "vercel";
-    else if (m.includes("netlify")) id = "netlify";
-    else if (m.includes("supabase")) id = "supabase";
-    else if (m.includes("linear")) id = "linear";
-    else if (m.includes("notion")) id = "notion";
-    else if (m.includes("cloudflare")) id = "cloudflare";
+  // PHASE_B_DAY46 — hard force: "cloudflare whoami" / "mere cloudflare workers list karo" must never fall through to web_search or app_discover
+  const _nsMsg = String(message || "");
+  const _nsIsWebSearch = /\b(web\s*search|google\s*search|online\s*search|latest\s+news|news\s+about|pricing|fees|tutorial|guide|explain|what\s+is|how\s+does|vs\.?|versus|compare|comparison)\b/i.test(_nsMsg);
+  const _nsConnectorMatch = _nsMsg.toLowerCase().match(/\b(cloudflare|github|vercel|netlify|supabase|linear|notion)\b/);
+  const _nsIsAccountResource = /\b(whoami|my\s+identity|connected\s+identity|(?:my|mera|meri|mere)\s+(?:[a-z0-9._-]+\s+)?(?:account|workers?|scripts?|d1|kv|r2|buckets?|namespaces?|pages|zones?|domains?|dns|records?|vectorize|repos?|repositories|projects?|sites?|issues?|tasks?|designs?|databases?)|is\s+\w+\s+connected|am\s+i\s+connected|check\s+connection)\b/i.test(_nsMsg);
+  if (!isMemoryUtterance && !_nsIsWebSearch && (thinking.action === "general_chat" || thinking.action === "web_search") && _nsConnectorMatch && _nsIsAccountResource) {
+    const id = _nsConnectorMatch[1];
+    const cfResource = id === "cloudflare" && /\b(workers?|scripts?|d1|kv|r2|buckets?|namespaces?|pages|zones?|domains?|dns|records?|vectorize|account|whoami)\b/i.test(_nsMsg);
     thinking.action = "execute_mcp";
-    thinking.args = { connector: id, tool: "whoami" };
-    thinking.reasoning = (thinking.reasoning || "") + " | DAY46 hard force MCP whoami: " + id;
+    thinking.args = { connector: id, tool: cfResource ? "execute" : "whoami" };
+    thinking.reasoning = (thinking.reasoning || "") + " | DAY46 hard force MCP: " + id + "." + thinking.args.tool;
     thinking.confidence = Math.max(thinking.confidence || 0, 0.96);
   }
   if (allowMcpAutoProbe && (thinking.action === "general_chat" || thinking.action === "web_search") && thinking.mcp_tools && thinking.mcp_tools.length && typeof matchMcpFromMessage === "function") {
