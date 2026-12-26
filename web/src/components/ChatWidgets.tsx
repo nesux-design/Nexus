@@ -1,18 +1,22 @@
 import { useEffect, useState } from "react";
 import {
-  Brain, ChevronDown, ChevronRight, Database, Download, ExternalLink, Globe,
-  Image as ImageIcon, Loader2, Lock, MapPin, MessageSquare, Plug, RotateCw,
-  Scale, ShieldCheck, Sparkles, Wrench, CheckCircle2, XCircle
+  AlertTriangle, Brain, Check, ChevronDown, ChevronRight, Copy, Database, Download, ExternalLink, Globe,
+  Image as ImageIcon, Loader2, Lock, MapPin, MessageSquare, Play, Plug, RotateCw,
+  Scale, ShieldAlert, ShieldCheck, Sparkles, TerminalSquare, Wrench, CheckCircle2, XCircle
 } from "lucide-react";
 import { ConnectorLogo } from "./ConnectorLogo";
 import type {
   ActionCardData, ClarifyQuestion, CouncilAgent, FlashcardItem,
-  QuizQuestion, SourceItem, ThinkingStep
+  QuizQuestion, SourceItem, TerminalStepTrace, ThinkingStep
 } from "../lib/types";
-import { formatBytes } from "../lib/api";
+import { copyText, formatBytes } from "../lib/api";
 
 function stepMeta(step: ThinkingStep) {
+  if (step.terminal) return { Icon: TerminalSquare, tone: "accent" };
   const txt = `${step.title || ""} ${step.detail || ""}`.toLowerCase();
+  if (/terminal|bash|shell|python|node|pytest|stdout|stderr|command/.test(txt)) {
+    return { Icon: TerminalSquare, tone: "accent" };
+  }
   if (/mcp|connect|oauth|authorize|plugin|netlify|github|cloudflare|slack|notion|linear|supabase|sentry|stripe|vercel|airtable|asana|figma|hubspot|atlassian|jira/.test(txt)) {
     return { Icon: Plug, tone: "accent" };
   }
@@ -37,32 +41,113 @@ function stepMeta(step: ThinkingStep) {
   return { Icon: Sparkles, tone: "muted" };
 }
 
+function TerminalRunBlock({ run, defaultOpen = true }: { run: TerminalStepTrace; defaultOpen?: boolean }) {
+  const [expanded, setExpanded] = useState(defaultOpen);
+  const [copied, setCopied] = useState(false);
+  const ok = run.exitCode === undefined || run.exitCode === 0;
+  const fullOut = [run.stdout, run.stderr].filter(Boolean).join("\n");
+
+  return (
+    <div className={`nx-trace-term${ok ? "" : " err"}`}>
+      <button type="button" className="nx-trace-term-head" onClick={() => setExpanded((v) => !v)}>
+        <code className="nx-trace-term-cmd">$ {run.command}</code>
+        <span className="nx-trace-term-meta">
+          {typeof run.exitCode === "number" && (
+            <span className={`nx-term-ec${ok ? " ok" : " err"}`}>{ok ? `exit 0` : `exit ${run.exitCode}`}</span>
+          )}
+          {typeof run.durationMs === "number" && <span>{run.durationMs}ms</span>}
+          {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+        </span>
+      </button>
+      {expanded && (
+        <div className="nx-trace-term-body">
+          {fullOut ? (
+            <>
+              <button
+                type="button"
+                className="nx-trace-term-copy"
+                title="Copy output"
+                onClick={async () => {
+                  await copyText(fullOut);
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1200);
+                }}
+              >
+                {copied ? <Check size={11} /> : <Copy size={11} />}
+              </button>
+              {run.stdout && <pre className="nx-trace-term-out">{run.stdout}</pre>}
+              {run.stderr && <pre className="nx-trace-term-err">{run.stderr}</pre>}
+            </>
+          ) : (
+            <div className="nx-trace-term-empty">(no output)</div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function TerminalApprovalCard({
+  command,
+  reason,
+  onApprove,
+  onCancel
+}: {
+  command: string;
+  reason: string;
+  onApprove: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="nx-term-approval" role="alertdialog" aria-label="Confirm terminal command">
+      <div className="nx-term-approval-head">
+        <ShieldAlert size={15} />
+        <span>Approve command before executing?</span>
+      </div>
+      <div style={{ fontSize: 12.2, opacity: 0.9 }}>
+        <AlertTriangle size={11} style={{ verticalAlign: "-1px", marginRight: 4 }} />
+        {reason}
+      </div>
+      <pre className="nx-term-approval-cmd">{command}</pre>
+      <div className="nx-term-approval-actions">
+        <button className="nx-btn primary sm" onClick={onApprove}>
+          <Play size={12} /> Approve &amp; Run
+        </button>
+        <button className="nx-btn sm" onClick={onCancel}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
 export function ThinkingTimeline({
   steps,
   defaultOpen = false,
+  showTerminalOutput = true,
   streaming = false,
   latencyMs,
   startedAt
 }: {
   steps: ThinkingStep[];
   defaultOpen?: boolean;
+  showTerminalOutput?: boolean;
   streaming?: boolean;
   latencyMs?: number;
   startedAt?: number;
 }) {
-  const [open, setOpen] = useState(defaultOpen || streaming);
+  const hasTerminal = steps.some((s) => Boolean(s.terminal));
+  const [open, setOpen] = useState(defaultOpen || streaming || (hasTerminal && showTerminalOutput));
   const [liveMs, setLiveMs] = useState(0);
 
   useEffect(() => {
     if (!streaming) {
-      if (!defaultOpen) setOpen(false);
+      if (!defaultOpen && !(hasTerminal && showTerminalOutput)) setOpen(false);
       return;
     }
     setOpen(true);
     const origin = startedAt || Date.now();
     const id = window.setInterval(() => setLiveMs(Date.now() - origin), 120);
     return () => window.clearInterval(id);
-  }, [streaming, defaultOpen, startedAt]);
+  }, [streaming, defaultOpen, startedAt, hasTerminal, showTerminalOutput]);
 
   if (!steps.length && !streaming) return null;
   const shownMs = streaming ? liveMs : (latencyMs || 0);
@@ -109,7 +194,8 @@ export function ThinkingTimeline({
                   </span>
                   <div className="nx-trace-body">
                     <div className="nx-trace-step-title">{s.title || `Step ${i + 1}`}</div>
-                    {s.detail && <div className="nx-trace-step-detail">{s.detail}</div>}
+                    {s.detail && !s.terminal && <div className="nx-trace-step-detail">{s.detail}</div>}
+                    {s.terminal && <TerminalRunBlock run={s.terminal} defaultOpen={showTerminalOutput} />}
                   </div>
                   <span className="nx-trace-status">
                     {st === "running" ? (

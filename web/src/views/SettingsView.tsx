@@ -2,13 +2,13 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Activity, Bell, Brain, Check, Code2, CreditCard, Download, Eye, EyeOff,
   Keyboard, Lock, Palette, Pause, Pencil, Pin, Play, Plus, RefreshCw, RotateCcw, Search, Shield,
-  SlidersHorizontal, Sparkles, Square, Trash2, User, UserCheck, Volume2, X
+  SlidersHorizontal, Sparkles, Square, TerminalSquare, Trash2, User, UserCheck, Volume2, X
 } from "lucide-react";
 import { api, copyText, downloadTextFile, getJson, loadCredentials, saveCredentials } from "../lib/api";
 import {
   type AccentId, type ChatWidthId, type DensityId, type MotionId,
   type NexusPrefs, type ProseFontId, type SearchModeId, type SearchRegionId,
-  type SurfaceStyleId, type ThemeId,
+  type SurfaceStyleId, type TerminalApprovalId, type TerminalRuntimeId, type ThemeId,
   buildChatsMarkdown, playCompletionChime, resetPrefs, speakWithPrefs
 } from "../lib/prefs";
 import type { AuthConfig, AuthUser, ClientCredentials, QuotaSummary, ToastFn } from "../lib/types";
@@ -23,6 +23,7 @@ type SettingsTab =
   | "voice"
   | "privacy"
   | "notifications"
+  | "terminal"
   | "developer"
   | "plans"
   | "diag"
@@ -55,6 +56,7 @@ const CATEGORIES: Array<{ id: SettingsTab; label: string; icon: any; keywords: s
   { id: "voice", label: "Voice & Speech", icon: Volume2, keywords: "voice speech tts speed pitch dictation auto read test audio" },
   { id: "privacy", label: "Data & Privacy", icon: Lock, keywords: "privacy incognito temporary training opt out export backup clear session delete chats reset" },
   { id: "notifications", label: "Notifications & Pulse", icon: Bell, keywords: "pulse notifications briefing digest hour mute boost telegram" },
+  { id: "terminal", label: "Terminal & Execution", icon: TerminalSquare, keywords: "terminal bash shell python pyodide node packages numpy pandas matplotlib sandbox runner cloud linux approval policy timeout" },
   { id: "developer", label: "Developer & Shortcuts", icon: Code2, keywords: "shortcuts keyboard curl api endpoint credentials user key admin token copy fenced" },
   { id: "plans", label: "Plans & Usage", icon: CreditCard, keywords: "billing plans quota rolling 5h weekly credits pricing" },
   { id: "diag", label: "Live Diagnostics", icon: Activity, keywords: "health self test diagnostics bindings latency json" },
@@ -197,6 +199,7 @@ export function SettingsView({
   // Pulse Settings (backend synced)
   const [pulseCfg, setPulseCfg] = useState({ enabled: true, deliveryHourIst: 7, maxCards: 4, muteTopics: "", boostTopics: "" });
   const [tgStatus, setTgStatus] = useState<any>(null);
+  const [termStatus, setTermStatus] = useState<any>(null);
   const [notifPerm, setNotifPerm] = useState<string>(() => (typeof Notification !== "undefined" ? Notification.permission : "unsupported"));
 
   // Diagnostics & Admin
@@ -207,6 +210,13 @@ export function SettingsView({
   const [grantAmt, setGrantAmt] = useState("100");
   const [revokeJti, setRevokeJti] = useState("");
   const [busy, setBusy] = useState(false);
+
+  const loadTerminalStatus = async () => {
+    try {
+      const d = await api({ action: "terminal_status" });
+      if (d?.success) setTermStatus(d);
+    } catch {}
+  };
 
   const loadMemoryVault = async () => {
     setVaultLoading(true);
@@ -222,6 +232,7 @@ export function SettingsView({
 
   useEffect(() => {
     setCustomInstr("");
+    void loadTerminalStatus();
     api({ action: "get_custom_instructions" })
       .then((d) => {
         const val = typeof d.customInstructions === "string" ? d.customInstructions : (typeof d.instructions === "string" ? d.instructions : "");
@@ -1079,6 +1090,108 @@ export function SettingsView({
                   <SettingRow title="Telegram Bot Webhook" desc={tgStatus?.webhookSecretConfigured ? "Webhook secret configured" : "Configure in Connect → Telegram Bot"}>
                     <span className={`nx-badge${tgStatus?.webhookSecretConfigured ? " ok" : ""}`}>{tgStatus?.webhookSecretConfigured ? "Ready" : "Unlinked"}</span>
                   </SettingRow>
+                </div>
+              </div>
+            )}
+
+            {tab === "terminal" && (
+              <div className="nx-col" style={{ gap: 14 }}>
+                <div className="nx-panel">
+                  <h3><TerminalSquare size={15} color="var(--accent)" /> Terminal &amp; Code Execution</h3>
+                  <SettingRow title="Enable Terminal in Chat" desc="Automatically run shell, Python 3.12, JS, and data plots directly inside chat replies">
+                    <Toggle checked={prefs.terminalEnabled !== false} onChange={(v) => updatePrefs({ terminalEnabled: v })} label="Enable terminal in chat" />
+                  </SettingRow>
+                  <SettingRow title="Default Runtime" desc="Auto uses Cloud Linux when SANDBOX_RUNNER_URL is connected, otherwise Local Sandbox">
+                    <div className="nx-row" style={{ gap: 6 }}>
+                      {([
+                        { id: "auto", label: "Auto" },
+                        { id: "browser", label: "Local Sandbox" },
+                        { id: "cloud", label: "Cloud Linux" }
+                      ] as Array<{ id: TerminalRuntimeId; label: string }>).map((opt) => (
+                        <button
+                          key={opt.id}
+                          className={`nx-chip${(prefs.terminalRuntime || "auto") === opt.id ? " active" : ""}`}
+                          onClick={() => updatePrefs({ terminalRuntime: opt.id })}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </SettingRow>
+                  <SettingRow title="Command Approval Policy" desc="Control when NEXUS asks confirmation before running terminal commands">
+                    <div className="nx-row" style={{ gap: 6 }}>
+                      {([
+                        { id: "auto_safe", label: "Auto-run safe" },
+                        { id: "always_ask", label: "Always ask" },
+                        { id: "autonomous", label: "Autonomous" }
+                      ] as Array<{ id: TerminalApprovalId; label: string }>).map((opt) => (
+                        <button
+                          key={opt.id}
+                          className={`nx-chip${(prefs.terminalApprovalPolicy || "auto_safe") === opt.id ? " active" : ""}`}
+                          onClick={() => updatePrefs({ terminalApprovalPolicy: opt.id })}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </SettingRow>
+                  <SettingRow title={`Max Agent Steps (${prefs.terminalMaxSteps || 8})`} desc="Maximum iterative commands NEXUS can chain per chat turn">
+                    <input className="nx-range" type="range" min={3} max={15} value={prefs.terminalMaxSteps || 8} onChange={(e) => updatePrefs({ terminalMaxSteps: Number(e.target.value) })} />
+                  </SettingRow>
+                  <SettingRow title={`Command Timeout (${prefs.terminalTimeoutSec || 30}s)`} desc="Hard time cap per executed shell or Python command">
+                    <input className="nx-range" type="range" min={15} max={120} step={15} value={prefs.terminalTimeoutSec || 30} onChange={(e) => updatePrefs({ terminalTimeoutSec: Number(e.target.value) })} />
+                  </SettingRow>
+                  <SettingRow title="Auto-load Python Packages" desc="Automatically install imported scientific packages (numpy, pandas, matplotlib, scipy, sympy, scikit-learn, pillow) in Local Sandbox">
+                    <Toggle checked={prefs.terminalAutoPackages !== false} onChange={(v) => updatePrefs({ terminalAutoPackages: v })} label="Auto-load packages" />
+                  </SettingRow>
+                  <SettingRow title="Expand Terminal Output in Thinking" desc="Show command stdout/stderr expanded inside the execution trace by default">
+                    <Toggle checked={prefs.terminalShowOutput !== false} onChange={(v) => updatePrefs({ terminalShowOutput: v })} label="Expand terminal output" />
+                  </SettingRow>
+                </div>
+
+                <div className="nx-panel">
+                  <div className="nx-row" style={{ justifyContent: "space-between" }}>
+                    <h3>Runtime Status &amp; Cloud Linux Runner</h3>
+                    <button className="nx-btn sm" onClick={() => { void loadTerminalStatus(); toast("Refreshed terminal status", "info"); }}>
+                      <RefreshCw size={13} /> Refresh
+                    </button>
+                  </div>
+                  <SettingRow title="Local Sandbox" desc="Persistent IndexedDB /workspace · POSIX-lite shell · JS · Python 3.12 (Pyodide WASM)">
+                    <span className="nx-badge ok">Active</span>
+                  </SettingRow>
+                  <SettingRow
+                    title="Cloud Linux Runner"
+                    desc={termStatus?.cloudRuntime?.configured ? `Connected to ${termStatus.cloudRuntime.host}` : "Not connected — set SANDBOX_RUNNER_URL & SANDBOX_RUNNER_TOKEN worker secrets for native git, npm, ffmpeg, gcc & raw networking"}
+                  >
+                    <span className={`nx-badge${termStatus?.cloudRuntime?.configured ? " ok" : ""}`}>
+                      {termStatus?.cloudRuntime?.configured ? "Connected" : "Unlinked"}
+                    </span>
+                  </SettingRow>
+                  <div className="nx-col" style={{ gap: 8, marginTop: 6 }}>
+                    <pre className="nx-pre" style={{ fontSize: 11.4 }}>{`# Modal ($30/mo compute credits, persistent Volume + full data/dev stack)\npip install modal && modal setup\nmodal secret create nexus-sandbox SANDBOX_RUNNER_TOKEN="$(openssl rand -hex 24)"\nmodal deploy sandbox-runner/modal_app.py\n\n# Docker / Oracle Always Free 12GB ARM VM\ndocker build -t nexus-runner sandbox-runner/\ndocker run -d -p 8787:8787 -e SANDBOX_RUNNER_TOKEN="<token>" -v nexus_data:/data nexus-runner`}</pre>
+                  </div>
+                </div>
+
+                <div className="nx-panel">
+                  <h3>Installed Package Catalog</h3>
+                  <div className="nx-grid-2" style={{ gap: 10 }}>
+                    <div className="nx-item-card" style={{ gap: 6 }}>
+                      <strong>Local Sandbox (Browser)</strong>
+                      <div className="nx-muted" style={{ fontSize: 11.8, lineHeight: 1.5 }}>
+                        <div><b>Shell:</b> {(termStatus?.packageCatalog?.localSandbox?.shell || ["ls", "cat", "grep", "find", "sed", "awk", "jq", "diff", "sha256sum"]).slice(0, 14).join(", ")}…</div>
+                        <div><b>Python Auto:</b> {(termStatus?.packageCatalog?.localSandbox?.pythonAutoPackages || ["numpy", "pandas", "matplotlib", "scipy", "sympy", "scikit-learn", "pillow", "beautifulsoup4", "sqlite3"]).join(", ")}</div>
+                        <div><b>JS:</b> ES2022 async/await + virtual <code>fs</code>/<code>path</code></div>
+                      </div>
+                    </div>
+                    <div className="nx-item-card" style={{ gap: 6 }}>
+                      <strong>Cloud Linux Container</strong>
+                      <div className="nx-muted" style={{ fontSize: 11.8, lineHeight: 1.5 }}>
+                        <div><b>CLI:</b> {(termStatus?.packageCatalog?.cloudLinux?.systemCli || ["bash", "git", "curl", "jq", "ripgrep", "fd", "sqlite3", "ffmpeg", "imagemagick", "gcc", "g++", "make"]).join(", ")}</div>
+                        <div><b>Node/TS:</b> {(termStatus?.packageCatalog?.cloudLinux?.nodeDev || ["node 22", "npm", "pnpm", "typescript", "tsx", "esbuild"]).join(", ")}</div>
+                        <div><b>Python:</b> {(termStatus?.packageCatalog?.cloudLinux?.pythonDataAndDocs || ["numpy", "pandas", "scipy", "matplotlib", "seaborn", "scikit-learn", "opencv", "pypdf", "python-docx", "openpyxl", "python-pptx", "reportlab", "requests", "pytest"]).join(", ")}</div>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
             )}

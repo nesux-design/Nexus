@@ -9,7 +9,7 @@ export type NavSection =
   | "connect"
   | "settings";
 
-export type ChatMode = "chat" | "big_brain" | "deeper_search" | "deep_research" | "council";
+export type ChatMode = "chat" | "big_brain" | "deeper_search" | "deep_research" | "council" | "terminal";
 export type ResponseStyle = "normal" | "concise" | "explanatory" | "formal" | "developer" | "study";
 export type EffortLevel = "low" | "medium" | "high" | "xhigh";
 
@@ -19,10 +19,20 @@ export interface SourceItem {
   snippet?: string;
 }
 
+export interface TerminalStepTrace {
+  command: string;
+  stdout?: string;
+  stderr?: string;
+  exitCode?: number;
+  durationMs?: number;
+  runtime?: "browser" | "cloud";
+}
+
 export interface ThinkingStep {
   title?: string;
   detail?: string;
   status?: string;
+  terminal?: TerminalStepTrace;
 }
 
 export interface CouncilAgent {
@@ -149,6 +159,15 @@ export interface ChatMessage {
   memoriesUsed?: number;
   memoryPreview?: string[];
   enginesUsed?: string[];
+  terminalApproval?: {
+    command: string;
+    reason: string;
+    goal: string;
+    history: Array<{ command: string; stdout: string; stderr: string; exitCode: number }>;
+    runtime: "browser" | "cloud";
+  };
+  terminalImages?: Array<{ name: string; dataUrl: string }>;
+  terminalFiles?: Array<{ name: string; path: string; size: number; content?: string }>;
 }
 
 export interface ConversationSummary {

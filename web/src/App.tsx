@@ -25,6 +25,7 @@ import { ApexLabView } from "./views/ApexLabView";
 import { TerminalView } from "./views/TerminalView";
 import { ConnectView } from "./views/ConnectView";
 import { SettingsView } from "./views/SettingsView";
+import { attachIframeRuntimeBridge } from "./lib/terminalBridge";
 
 const LS_GUEST = "nx_guest_mode";
 
@@ -106,8 +107,13 @@ export function App() {
   const profileWrapRef = useRef<HTMLDivElement | null>(null);
   const authUserRef = useRef<AuthUser | null>(null);
   authUserRef.current = authUser;
+  const termIframeRef = useRef<HTMLIFrameElement | null>(null);
   const prefsSyncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [syncingChats, setSyncingChats] = useState(false);
+
+  useEffect(() => {
+    return attachIframeRuntimeBridge(termIframeRef, undefined, prefs.terminalTimeoutSec || 60);
+  }, [prefs.terminalTimeoutSec]);
 
   const chatScope = authUser?.id || "guest";
   const [chats, setChats] = useState<LocalChatRecord[]>(() => loadLocalChats<LocalChatRecord>("guest"));
@@ -733,6 +739,14 @@ export function App() {
           onClose={() => { setShowAuthModal(false); setOauthError(null); }}
         />
       )}
+
+      <iframe
+        ref={termIframeRef}
+        src="/terminal-runtime"
+        sandbox="allow-scripts"
+        title="NEXUS isolated terminal runtime"
+        style={{ display: "none" }}
+      />
 
       <div className="nx-toast-stack" aria-live="polite">
         {toasts.map((t) => (

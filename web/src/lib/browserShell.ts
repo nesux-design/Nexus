@@ -69,6 +69,7 @@ export interface RuntimeBridgeRequest {
   files: Record<string, string>;
   printReturn?: boolean;
   pipPackage?: string;
+  autoPackages?: boolean;
 }
 
 export interface RuntimeBridgeResult {
@@ -76,6 +77,7 @@ export interface RuntimeBridgeResult {
   stderr: string;
   exitCode: number;
   fsOps: FsOp[];
+  images?: Array<{ name: string; dataUrl: string }>;
 }
 
 export interface ShellResult {
@@ -85,24 +87,25 @@ export interface ShellResult {
   cwd: string;
   clear?: boolean;
   durationMs: number;
+  images?: Array<{ name: string; dataUrl: string }>;
 }
 
 const DB_NAME = "nx_terminal_fs_v1";
 const STORE_NAME = "files";
 
 const DEFAULT_FILES: Record<string, string> = {
-  "/workspace/README.md": `# NEXUS Free Browser Terminal
+  "/workspace/README.md": `# NEXUS Workspace
 
-Zero-cost, unlimited local shell running right in your browser (IndexedDB persistent).
+Persistent POSIX-lite shell and Python 3.12 runtime (IndexedDB backed).
 
-Try:
+Examples:
 - \`ls -la\`
-- \`python3 hello.py\`  *(loads real CPython 3.12 WebAssembly on first run)*
+- \`python3 hello.py\`  *(Pyodide CPython 3.12 with auto-loaded numpy, pandas, matplotlib, scipy, sympy, scikit-learn)*
 - \`node -e "console.log([1,2,3,4].reduce((a,b)=>a+b,0))"\`
 - \`jq '.items[].name' demo.json\`
 - \`grep -n "Laptop" sales.csv\`
 
-Switch to **Cloud Linux** anytime for \`git\`, \`npm\`, \`pip\`, \`ffmpeg\`, and unrestricted networking.
+Connect **Cloud Linux** in Settings → Terminal for \`git\`, \`npm\`, \`pnpm\`, \`ffmpeg\`, \`gcc\`, and native Linux packages.
 `,
   "/workspace/hello.py": `import csv
 
@@ -117,11 +120,11 @@ print(f"\\nTotal Revenue: Rs {total:,}")
 `,
   "/workspace/demo.json": JSON.stringify({
     app: "NEXUS AI",
-    mode: "hybrid-terminal",
+    runtime: "hybrid-terminal",
     items: [
-      { id: 1, name: "Browser Shell", cost: "free" },
-      { id: 2, name: "Pyodide Python 3.12", cost: "free" },
-      { id: 3, name: "Cloud Linux Runner", cost: "$30/mo free credits (Modal)" }
+      { id: 1, name: "Local Shell", runtime: "browser" },
+      { id: 2, name: "Python 3.12 WASM", runtime: "pyodide" },
+      { id: 3, name: "Cloud Linux Runner", runtime: "container" }
     ]
   }, null, 2) + "\n",
   "/workspace/sales.csv": `product,qty,price
@@ -577,6 +580,8 @@ export class BrowserShell {
     PWD: "/workspace"
   };
   history: string[] = [];
+  autoPackages = true;
+  private lastImages: Array<{ name: string; dataUrl: string }> = [];
   private runtimeRunner: ((req: RuntimeBridgeRequest) => Promise<RuntimeBridgeResult>) | null = null;
 
   setRuntimeRunner(fn: (req: RuntimeBridgeRequest) => Promise<RuntimeBridgeResult>): void {
@@ -603,8 +608,9 @@ export class BrowserShell {
   async exec(input: string): Promise<ShellResult> {
     await this.init();
     const started = Date.now();
+    this.lastImages = [];
     const raw = String(input || "").trim();
-    if (!raw) return { stdout: "", stderr: "", exitCode: 0, cwd: this.cwd, durationMs: 0 };
+    if (!raw) return { stdout: "", stderr: "", exitCode: 0, cwd: this.cwd, durationMs: 0, images: [] };
     this.history.push(raw);
     if (this.history.length > 200) this.history.shift();
 
@@ -612,7 +618,7 @@ export class BrowserShell {
     const hd = this.extractHeredoc(raw);
     if (hd.stdin !== null && !hd.command.includes("\n")) {
       const r = await this.execPipeline(hd.command.trim(), hd.stdin);
-      return { ...r, cwd: this.cwd, durationMs: Date.now() - started };
+      return { ...r, cwd: this.cwd, durationMs: Date.now() - started, images: this.lastImages.slice() };
     }
 
     const steps = splitChain(hd.stdin !== null ? hd.command : raw);
@@ -631,7 +637,7 @@ export class BrowserShell {
       if (r.clear) shouldClear = true;
     }
     this.env.PWD = this.cwd;
-    return { stdout, stderr, exitCode, cwd: this.cwd, clear: shouldClear, durationMs: Date.now() - started };
+    return { stdout, stderr, exitCode, cwd: this.cwd, clear: shouldClear, durationMs: Date.now() - started, images: this.lastImages.slice() };
   }
 
   private async execPipeline(segment: string, initialStdin: string): Promise<{ stdout: string; stderr: string; exitCode: number; clear?: boolean }> {
@@ -1210,9 +1216,11 @@ For git clone, npm install, ffmpeg, docker, or raw TCP: toggle Cloud Linux in th
           cwd: this.cwd,
           stdin,
           filename,
-          files: this.fs.snapshot()
+          files: this.fs.snapshot(),
+          autoPackages: this.autoPackages
         });
         this.fs.applyOps(r.fsOps);
+        if (r.images?.length) this.lastImages.push(...r.images);
         return { stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode };
       }
 

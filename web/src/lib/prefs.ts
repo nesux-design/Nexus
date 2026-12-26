@@ -7,6 +7,8 @@ export type MotionId = "normal" | "snappy" | "reduced";
 export type SurfaceStyleId = "glass" | "crisp";
 export type SearchModeId = "fusion" | "fast" | "deep";
 export type SearchRegionId = "in" | "global";
+export type TerminalRuntimeId = "auto" | "browser" | "cloud";
+export type TerminalApprovalId = "auto_safe" | "always_ask" | "autonomous";
 
 export interface NexusPrefs {
   // Appearance & Design
@@ -53,6 +55,14 @@ export interface NexusPrefs {
   // Developer
   copyCodeFenced: boolean;
   artifactAutoRun: boolean;
+  // Terminal & Code Execution
+  terminalEnabled: boolean;
+  terminalRuntime: TerminalRuntimeId;
+  terminalApprovalPolicy: TerminalApprovalId;
+  terminalTimeoutSec: number;
+  terminalMaxSteps: number;
+  terminalAutoPackages: boolean;
+  terminalShowOutput: boolean;
 }
 
 const LS_PREFS = "nx_prefs_v1";
@@ -100,7 +110,15 @@ export const DEFAULT_PREFS: NexusPrefs = {
   trainingOptOut: true,
 
   copyCodeFenced: false,
-  artifactAutoRun: true
+  artifactAutoRun: true,
+
+  terminalEnabled: true,
+  terminalRuntime: "auto",
+  terminalApprovalPolicy: "auto_safe",
+  terminalTimeoutSec: 30,
+  terminalMaxSteps: 8,
+  terminalAutoPackages: true,
+  terminalShowOutput: true
 };
 
 export function loadPrefs(): NexusPrefs {

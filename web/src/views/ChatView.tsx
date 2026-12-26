@@ -3,23 +3,28 @@ import {
   ArrowDown, ArrowUp, BookOpen, Check, Copy, Database, Download, ExternalLink, Pencil,
   EyeOff, FileSpreadsheet, FileText, Globe, Headphones, Image as ImageIcon,
   Layers, Mic, Paperclip, PanelRightOpen, Plus, QrCode, RefreshCw, Scale, Search,
-  ShieldCheck, SlidersHorizontal, Sparkles, Square, ThumbsDown, ThumbsUp,
+  ShieldCheck, SlidersHorizontal, Sparkles, Square, TerminalSquare, ThumbsDown, ThumbsUp,
   Volume2, Wand2, X, Brain
 } from "lucide-react";
 import {
-  api, copyText, downloadMediaUrl, extractImageFromPayload,
+  api, copyText, downloadMediaUrl, downloadTextFile, extractImageFromPayload,
   fileToBase64, formatNexusModel, streamChatSSE, uid
 } from "../lib/api";
 import { type NexusPrefs, playCompletionChime, speakWithPrefs } from "../lib/prefs";
 import type {
   ArtifactPayload, ChatMessage, ChatMode, EffortLevel,
-  ResponseStyle, ToastFn
+  ResponseStyle, ThinkingStep, ToastFn
 } from "../lib/types";
+import {
+  execTerminalCommand, resolvePreferredTerminalRuntime,
+  sharedBrowserShell, shouldAutoRunTerminalInChat
+} from "../lib/terminalBridge";
 import { Markdown } from "../components/Markdown";
 import { ConnectorLogo } from "../components/ConnectorLogo";
 import {
   ActionCardWidget, ClarifyWidget, CouncilGrid, DiffBlock,
-  FileDownloadCard, FlashcardsWidget, McpAuthCard, QuizWidget, SourcesStrip, ThinkingTimeline
+  FileDownloadCard, FlashcardsWidget, McpAuthCard, QuizWidget, SourcesStrip,
+  TerminalApprovalCard, ThinkingTimeline
 } from "../components/ChatWidgets";
 
 interface Props {
@@ -61,6 +66,7 @@ const SLASH_CMDS = [
   { cmd: "/brain ", label: "Big Brain (xhigh)", desc: "Draft → Critique → Refine deep reasoning" },
   { cmd: "/deeper ", label: "Deeper Search", desc: "Web + Hacker News + StackOverflow pulse" },
   { cmd: "/research ", label: "Deep Research", desc: "Executive multi-source cited report" },
+  { cmd: "/terminal ", label: "Terminal & Code Run", desc: "Execute shell, Python 3.12 (numpy/pandas/matplotlib), or JS right in chat" },
   { cmd: "Mere monthly budget ke liye downloadable excel file bana do: Rent 18000, Food 7000, Travel 3000", label: "Excel Budget (.xlsx)", desc: "Auto-builds numeric spreadsheet with =SUM" },
   { cmd: "Is topic pe 2-host hinglish podcast bana do: ", label: "2-Host Podcast", desc: "Aarav & Meera NEXUS Voice audio overview" },
   { cmd: "Create flashcards for ", label: "Interactive Flashcards", desc: "Flip cards + optional SM-2 save" },
@@ -74,6 +80,7 @@ const AT_MENTIONS = [
   { cmd: "web search karke batao: ", label: "@web", desc: "Live web search with verified sources" },
   { cmd: "/deeper ", label: "@deep", desc: "Web + Hacker News + StackOverflow pulse" },
   { cmd: "/research ", label: "@research", desc: "Multi-source executive research report" },
+  { cmd: "/terminal ", label: "@terminal", desc: "Run shell, Python 3.12, plots & Node commands" },
   { cmd: "/brain ", label: "@think", desc: "Draft → Critique → Refine deep reasoning" },
   { cmd: "/council ", label: "@council", desc: "4-Agent Specialist debate + consensus" },
   { cmd: "/image ", label: "@img", desc: "Generate AI artwork directly in chat" },
@@ -164,7 +171,8 @@ const MODE_LABELS: Record<ChatMode, string> = {
   big_brain: "Think",
   deeper_search: "Deeper Search",
   deep_research: "Research",
-  council: "Council"
+  council: "Council",
+  terminal: "Terminal"
 };
 
 export function ChatView({
@@ -257,6 +265,205 @@ export function ChatView({
     setMessages((prev) => prev.map((m) => (m.streaming ? { ...m, streaming: false } : m)));
   };
 
+  const runTerminalAgentInChat = async (
+    aiId: string,
+    goal: string,
+    initialHistory: Array<{ command: string; stdout: string; stderr: string; exitCode: number }> = [],
+    approvedCmd?: { command: string; runtime: "browser" | "cloud" }
+  ) => {
+    const t0 = streamStartRef.current[aiId] || Date.now();
+    streamStartRef.current[aiId] = t0;
+    const maxSteps = Math.min(Math.max(Number(prefs.terminalMaxSteps) || 8, 2), 15);
+    const rt = approvedCmd?.runtime || await resolvePreferredTerminalRuntime(prefs.terminalRuntime || "auto");
+    let cwd = "/workspace";
+    const history = initialHistory.slice();
+    const collectedImages: Array<{ name: string; dataUrl: string }> = [];
+    const beforeFiles = new Map<string, string>();
+    if (rt === "browser") {
+      await sharedBrowserShell.init();
+      for (const [k, v] of sharedBrowserShell.fs.files.entries()) beforeFiles.set(k, v);
+    }
+
+    const pushStep = (step: ThinkingStep) => {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === aiId ? { ...m, streaming: true, thinkingSteps: [...(m.thinkingSteps || []), step] } : m
+        )
+      );
+    };
+
+    try {
+      setLoading(true);
+      if (approvedCmd) {
+        const res = await execTerminalCommand(approvedCmd.command, {
+          runtime: rt,
+          cwd,
+          sessionId,
+          approveDangerous: true,
+          autoPackages: prefs.terminalAutoPackages !== false,
+          timeoutSec: prefs.terminalTimeoutSec || 30
+        });
+        cwd = res.cwd;
+        if (res.images?.length) collectedImages.push(...res.images);
+        pushStep({
+          title: `Ran ${approvedCmd.command.split(/\s+/)[0]}`,
+          status: res.exitCode === 0 ? "done" : "error",
+          terminal: { command: approvedCmd.command, stdout: res.stdout, stderr: res.stderr, exitCode: res.exitCode, durationMs: res.durationMs, runtime: rt }
+        });
+        history.push({ command: approvedCmd.command, stdout: res.stdout, stderr: res.stderr, exitCode: res.exitCode });
+      }
+
+      let finalText = "";
+      for (let stepNum = history.length + 1; stepNum <= maxSteps; stepNum++) {
+        if (abortRef.current?.signal.aborted) {
+          finalText = finalText || "Execution stopped.";
+          break;
+        }
+        const fileList = rt === "browser"
+          ? sharedBrowserShell.fs.listWorkspaceEntries("/workspace").map((f) => f.path)
+          : [];
+        const plan = await api({
+          action: "terminal_plan",
+          goal,
+          runtime: rt,
+          cwd,
+          fileList,
+          history,
+          autoPackages: prefs.terminalAutoPackages !== false
+        });
+        if (!plan?.success) {
+          finalText = `Terminal planner error: ${plan?.error || "failed"}`;
+          break;
+        }
+        if (plan.done || !plan.command) {
+          finalText = plan.message || "Completed.";
+          break;
+        }
+        if (plan.blocked) {
+          pushStep({ title: "Command blocked", detail: plan.riskReason || plan.command, status: "blocked" });
+          finalText = `Blocked command for safety: \`${plan.command}\` (${plan.riskReason}).`;
+          break;
+        }
+        const needsConfirm =
+          prefs.terminalApprovalPolicy === "always_ask" ||
+          (prefs.terminalApprovalPolicy !== "autonomous" && plan.needsApproval);
+        if (needsConfirm) {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === aiId
+                ? {
+                    ...m,
+                    streaming: false,
+                    intent: "terminal_exec",
+                    model: rt === "cloud" ? "NEXUS Cloud Linux" : "NEXUS Local Sandbox",
+                    content: plan.thought ? `${plan.thought}\n\nWaiting for your confirmation to execute this command.` : "Waiting for your confirmation to execute this command.",
+                    terminalApproval: {
+                      command: plan.command,
+                      reason: plan.riskReason || (prefs.terminalApprovalPolicy === "always_ask" ? "Always ask policy enabled in Settings → Terminal" : "Command requires confirmation"),
+                      goal,
+                      history,
+                      runtime: rt
+                    }
+                  }
+                : m
+            )
+          );
+          setLoading(false);
+          return;
+        }
+
+        const res = await execTerminalCommand(plan.command, {
+          runtime: rt,
+          cwd,
+          sessionId,
+          approveDangerous: prefs.terminalApprovalPolicy === "autonomous",
+          autoPackages: prefs.terminalAutoPackages !== false,
+          timeoutSec: prefs.terminalTimeoutSec || 30
+        });
+        cwd = res.cwd;
+        if (res.images?.length) collectedImages.push(...res.images);
+        pushStep({
+          title: plan.thought ? plan.thought.slice(0, 64) : `Step ${stepNum}: ${plan.command.split(/\s+/)[0]}`,
+          status: res.exitCode === 0 ? "done" : "error",
+          terminal: {
+            command: plan.command,
+            stdout: res.stdout,
+            stderr: res.stderr,
+            exitCode: res.exitCode,
+            durationMs: res.durationMs,
+            runtime: rt
+          }
+        });
+        history.push({ command: plan.command, stdout: res.stdout, stderr: res.stderr, exitCode: res.exitCode });
+        if (res.needsApproval) {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === aiId
+                ? {
+                    ...m,
+                    streaming: false,
+                    intent: "terminal_exec",
+                    content: "Waiting for your confirmation to execute this command.",
+                    terminalApproval: { command: plan.command, reason: res.reason || "Approval required", goal, history: history.slice(0, -1), runtime: rt }
+                  }
+                : m
+            )
+          );
+          setLoading(false);
+          return;
+        }
+      }
+
+      if (!finalText) {
+        finalText = history.length
+          ? `Executed ${history.length} step${history.length === 1 ? "" : "s"} in ${rt === "cloud" ? "Cloud Linux" : "Local Sandbox"}. Expand the trace above to inspect full output.`
+          : "No commands were run.";
+      }
+
+      const changedFiles: Array<{ name: string; path: string; size: number; content: string }> = [];
+      if (rt === "browser") {
+        for (const [k, v] of sharedBrowserShell.fs.files.entries()) {
+          if (k.startsWith("/workspace/") && beforeFiles.get(k) !== v) {
+            changedFiles.push({ name: k.split("/").pop() || k, path: k, size: v.length, content: v });
+          }
+        }
+      }
+
+      const elapsed = Date.now() - t0;
+      delete streamStartRef.current[aiId];
+      setMessages((prev) => {
+        const merged = prev.map((m) =>
+          m.id === aiId
+            ? {
+                ...m,
+                content: finalText,
+                streaming: false,
+                intent: "terminal_exec",
+                model: rt === "cloud" ? "NEXUS Cloud Linux" : "NEXUS Local Sandbox",
+                latencyMs: elapsed,
+                terminalApproval: undefined,
+                terminalImages: collectedImages.length ? collectedImages : m.terminalImages,
+                terminalFiles: changedFiles.length ? changedFiles : m.terminalFiles
+              }
+            : m
+        );
+        if (!temporary) onChatSaved(deriveSmartTitle(goal, finalText), conversationId, merged);
+        return merged;
+      });
+      if (prefs.completionChime) playCompletionChime();
+    } catch (err: any) {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === aiId ? { ...m, content: `Terminal error: ${err?.message || "Execution failed"}`, streaming: false } : m
+        )
+      );
+      toast(err?.message || "Terminal execution failed", "err");
+    } finally {
+      setLoading(false);
+      abortRef.current = null;
+    }
+  };
+
   const sendMessage = async (rawText?: string, forceMode?: ChatMode) => {
     const activeAttachment = !rawText ? attachment : null;
     let text = (rawText ?? input).trim();
@@ -272,6 +479,7 @@ export function ChatView({
     else if (text.startsWith("/brain ")) { activeMode = "big_brain"; text = text.slice(7).trim(); }
     else if (text.startsWith("/deeper ")) { activeMode = "deeper_search"; text = text.slice(8).trim(); }
     else if (text.startsWith("/research ")) { activeMode = "deep_research"; text = text.slice(10).trim(); }
+    else if (text.startsWith("/terminal ")) { activeMode = "terminal"; text = text.slice(10).trim(); }
 
     if (!rawText) {
       setInput("");
@@ -303,6 +511,17 @@ export function ChatView({
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     const t0 = Date.now();
+    streamStartRef.current[aiId] = t0;
+
+    // Integrated Antigravity / Codex / Code Interpreter Terminal Agent inside Chat
+    if (
+      !activeAttachment &&
+      prefs.terminalEnabled !== false &&
+      (activeMode === "terminal" || (activeMode === "chat" && shouldAutoRunTerminalInChat(text)))
+    ) {
+      await runTerminalAgentInChat(aiId, text);
+      return;
+    }
 
     // Direct inline file analysis (CSV/code/TXT/PDF) — zero KV dependency, exact math!
     if (activeAttachment?.kind === "file") {
@@ -799,7 +1018,8 @@ export function ChatView({
               { id: "big_brain" as ChatMode, label: "Think (Big Brain)", desc: "Draft → Critique → Refine deep reasoning", Icon: Brain },
               { id: "deeper_search" as ChatMode, label: "Deeper Search", desc: "Live web + Hacker News + developer pulse", Icon: Search },
               { id: "deep_research" as ChatMode, label: "Deep Research", desc: "Multi-source cited executive report", Icon: Globe },
-              { id: "council" as ChatMode, label: "4-Agent Council", desc: "3 specialists debate + consensus synthesis", Icon: Scale }
+              { id: "council" as ChatMode, label: "4-Agent Council", desc: "3 specialists debate + consensus synthesis", Icon: Scale },
+              { id: "terminal" as ChatMode, label: "Terminal & Python", desc: "Run shell, Python 3.12, plots & scripts in chat", Icon: TerminalSquare }
             ].map(({ id, label, desc, Icon }) => (
               <button
                 key={id}
@@ -1109,6 +1329,7 @@ export function ChatView({
                   <ThinkingTimeline
                     steps={m.thinkingSteps || []}
                     defaultOpen={prefs.expandThinking}
+                    showTerminalOutput={prefs.terminalShowOutput !== false}
                     streaming={Boolean(m.streaming)}
                     latencyMs={m.latencyMs}
                     startedAt={streamStartRef.current[m.id]}
@@ -1149,6 +1370,54 @@ export function ChatView({
                 {m.flashcards && <FlashcardsWidget cards={m.flashcards} />}
                 {m.quiz && <QuizWidget questions={m.quiz} />}
                 {m.diff && <DiffBlock diff={m.diff} stats={m.diffStats} />}
+
+                {m.terminalApproval && (
+                  <TerminalApprovalCard
+                    command={m.terminalApproval.command}
+                    reason={m.terminalApproval.reason}
+                    onApprove={() => {
+                      const ap = m.terminalApproval!;
+                      setMessages((prev) => prev.map((x) => (x.id === m.id ? { ...x, terminalApproval: undefined, streaming: true } : x)));
+                      void runTerminalAgentInChat(m.id, ap.goal, ap.history, { command: ap.command, runtime: ap.runtime });
+                    }}
+                    onCancel={() => {
+                      setMessages((prev) => prev.map((x) => (x.id === m.id ? { ...x, terminalApproval: undefined, content: "Command cancelled." } : x)));
+                      toast("Command cancelled", "info");
+                    }}
+                  />
+                )}
+
+                {m.terminalImages && m.terminalImages.length > 0 && (
+                  <div className="nx-col" style={{ gap: 8 }}>
+                    {m.terminalImages.map((img, ii) => (
+                      <div key={ii} className="nx-col" style={{ gap: 6, alignItems: "flex-start" }}>
+                        <img
+                          src={img.dataUrl}
+                          alt={img.name}
+                          style={{ maxWidth: 520, width: "100%", borderRadius: 12, border: "1px solid var(--border)", background: "#fff", display: "block" }}
+                        />
+                        <button className="nx-btn sm" onClick={() => void downloadMediaUrl(img.dataUrl, img.name)}>
+                          <Download size={12} /> Download {img.name}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {m.terminalFiles && m.terminalFiles.length > 0 && (
+                  <div className="nx-row" style={{ gap: 6, flexWrap: "wrap" }}>
+                    {m.terminalFiles.map((tf) => (
+                      <button
+                        key={tf.path}
+                        className="nx-chip"
+                        title={`Download ${tf.path}`}
+                        onClick={() => downloadTextFile(tf.name, tf.content || "")}
+                      >
+                        <Download size={11} /> {tf.name} ({tf.size}B)
+                      </button>
+                    ))}
+                  </div>
+                )}
 
                 {m.imageUrl && (
                   <div className="nx-col" style={{ gap: 8, alignItems: "flex-start" }}>

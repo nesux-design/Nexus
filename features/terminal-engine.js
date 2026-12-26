@@ -1,11 +1,12 @@
 /**
- * NEXUS Hybrid Free Terminal Engine
+ * NEXUS Integrated Terminal & Code Execution Engine
  * - Deterministic command risk classifier (safe / dangerous / blocked)
- * - Isolated opaque-origin /terminal-runtime HTML (JS + lazy Pyodide CPython WASM)
- * - Worker action handlers for terminal_status, terminal_exec, terminal_files, terminal_plan
+ * - Isolated opaque-origin /terminal-runtime HTML (JS + Pyodide CPython 3.12 WASM + auto-imports + matplotlib PNG capture)
+ * - Full package catalog for Local Sandbox (WASM) and Cloud Linux container (sandbox-runner/)
+ * - Worker action handlers: terminal_status, terminal_exec, terminal_files, terminal_plan
  *
  * Security invariants:
- * - /app CSP stays untouched; Pyodide/JS eval runs ONLY inside sandbox="allow-scripts" iframe at /terminal-runtime.
+ * - /app CSP stays untouched; JS eval & Pyodide WASM run ONLY inside sandbox="allow-scripts" iframe at /terminal-runtime.
  * - Cloud runner URLs must be public HTTPS, redirect: "manual", constant-time Bearer token on runner side.
  * - Zero KV.list(), zero secret leakage in responses.
  */
@@ -35,6 +36,20 @@ const DANGEROUS_PATTERNS = [
   { re: /\bdrop\s+(table|database)\b|\btruncate\s+table\b/i, reason: "Destructive SQL operation" }
 ];
 
+export const SANDBOX_PACKAGE_CATALOG = {
+  localSandbox: {
+    shell: ["ls", "cd", "pwd", "cat", "echo", "printf", "touch", "mkdir", "rm", "cp", "mv", "tee", "head", "tail", "wc", "grep", "find", "sort", "uniq", "cut", "tr", "sed", "awk", "jq", "diff", "stat", "tree", "base64", "sha256sum", "date", "env", "export", "which", "uname"],
+    pythonStdlib: ["csv", "json", "math", "statistics", "re", "sqlite3", "datetime", "collections", "itertools", "pathlib", "hashlib", "urllib.parse"],
+    pythonAutoPackages: ["numpy", "pandas", "matplotlib", "scipy", "sympy", "scikit-learn", "pillow", "beautifulsoup4", "lxml", "networkx", "pytz", "micropip"],
+    javascript: ["ES2022 async/await", "fs (virtual /workspace)", "path", "crypto/JSON/Array"]
+  },
+  cloudLinux: {
+    systemCli: ["bash", "git", "curl", "wget", "jq", "ripgrep (rg)", "fd", "tree", "zip", "unzip", "sqlite3", "ffmpeg", "imagemagick", "gcc", "g++", "make"],
+    nodeDev: ["node 22", "npm", "pnpm", "typescript (tsc)", "tsx", "esbuild"],
+    pythonDataAndDocs: ["numpy", "pandas", "scipy", "matplotlib", "seaborn", "scikit-learn", "sympy", "pillow", "opencv-python-headless", "pypdf", "python-docx", "openpyxl", "python-pptx", "reportlab", "beautifulsoup4", "lxml", "requests", "httpx", "pytest"]
+  }
+};
+
 export function classifyTerminalCommand(command) {
   const cmd = String(command || "").trim();
   if (!cmd) return { risk: "safe", reason: "", category: "empty" };
@@ -45,6 +60,23 @@ export function classifyTerminalCommand(command) {
     if (rule.re.test(cmd)) return { risk: "dangerous", reason: rule.reason, category: "confirm" };
   }
   return { risk: "safe", reason: "", category: "standard" };
+}
+
+/** Detect when a Chat prompt wants real terminal / shell / Python / Node execution (never hijacks web search or MCP). */
+export function shouldAutoRunTerminalInChat(message) {
+  const m = String(message || "").trim();
+  if (!m || m.length > 4000) return false;
+  if (/^\/terminal(\s|$)/i.test(m)) return true;
+  const ml = m.toLowerCase();
+  if (/\b(web\s*search|google\s*search|online\s*search|latest\s+news|news\s+about|cbse|ncert|icse)\b/.test(ml)) return false;
+  if (/\b(cloudflare|github|netlify|vercel|supabase|linear|notion|slack|discord|stripe|sentry|asana|canva|figma|hubspot|zoom|telegram)\b/.test(ml) && /\b(mcp|connector|repos?|workers?|sites?|pages|issues?|tasks?|channels?|connect|authorize)\b/.test(ml)) {
+    return false;
+  }
+  const hasExplicitTerminal = /\b(terminal|bash|shell|command\s*line|cli)\b/.test(ml) && /\b(run|execute|chala|chalao|open|use|test|check|list|ls|cat|grep|jq|mkdir|echo|python3?|node|pip|script|file|access|hai|kya|do\s+you\s+have)\b/.test(ml);
+  const hasRunScript = /\b(run|execute|chala|chalao|test)\b/.test(ml) && /\b(python3?|node(?:\.js)?|script|code|command|cmd|ls|pwd|cat|grep|jq|awk|sed|find|csv|json|pandas|numpy|matplotlib|chart|plot|sqlite)\b/.test(ml);
+  const hasCodeAction = /\b(pip\s+install|ls\s+-[la]+|mkdir\s+-p|cat\s+>|jq\s+['".]|python3?\s+-c|node\s+-e)\b/.test(ml);
+  const hasDataPlot = /\b(plot|chart|graph)\b/.test(ml) && /\b(python|matplotlib|csv|pandas|numpy|data|sales|histogram|bar\s+chart|line\s+chart)\b/.test(ml);
+  return hasExplicitTerminal || hasRunScript || hasCodeAction || hasDataPlot;
 }
 
 function isPublicHttpsUrl(u) {
@@ -92,24 +124,24 @@ export function handleTerminalStatus(env, corsHeaders = {}) {
   const ep = resolveRunnerEndpoints(env);
   return jsonRes({
     success: true,
-    mode: "hybrid",
-    browserRuntime: {
+    mode: ep.configured ? "cloud+local" : "local",
+    localSandbox: {
       available: true,
-      shell: "posix-lite + virtual-fs (IndexedDB)",
-      python: "Pyodide CPython 3.12 WASM (lazy-loaded on first run)",
-      javascript: "Sandboxed JS engine (opaque iframe)",
-      cost: "free"
+      shell: "POSIX-lite + persistent IndexedDB /workspace",
+      python: "CPython 3.12 (Pyodide WASM with auto-import packages + matplotlib PNG)",
+      javascript: "Sandboxed JS engine with virtual fs & path"
     },
     cloudRuntime: {
       configured: ep.configured,
       host: ep.host,
       hasToken: Boolean(env?.SANDBOX_RUNNER_TOKEN),
-      recommendedFreeHosts: [
-        { name: "Modal Starter", freeTier: "$30/mo renewable compute credits", file: "sandbox-runner/modal_app.py" },
-        { name: "Oracle Cloud Always Free", freeTier: "2 AMD micro + 2 OCPU/12GB ARM VM", file: "sandbox-runner/Dockerfile" },
-        { name: "Android Termux / PC", freeTier: "Unlimited local via cloudflared tunnel", file: "sandbox-runner/termux-start.sh" }
+      setupFiles: [
+        { name: "Modal Starter", detail: "Persistent Volume, Python/Node/ffmpeg/git", file: "sandbox-runner/modal_app.py" },
+        { name: "Docker / Oracle VM", detail: "Full Ubuntu Linux container", file: "sandbox-runner/Dockerfile" },
+        { name: "Local Termux / PC", detail: "Self-hosted via Cloudflare Tunnel", file: "sandbox-runner/termux-start.sh" }
       ]
     },
+    packageCatalog: SANDBOX_PACKAGE_CATALOG,
     safetyModel: "auto_safe_confirm_dangerous",
     schemaVersion: 2
   }, 200, corsHeaders);
@@ -157,7 +189,7 @@ export async function handleTerminalExec(env, auth, body, corsHeaders = {}) {
       fallback: "browser",
       code: "CLOUD_RUNNER_NOT_CONFIGURED",
       risk: cls.risk,
-      error: "Cloud Linux runner is not configured. Use the built-in free Browser Terminal or deploy sandbox-runner/ and set SANDBOX_RUNNER_URL."
+      error: "Cloud Linux runner is not connected. Execute in Local Sandbox or deploy sandbox-runner/ and set SANDBOX_RUNNER_URL."
     }, 503, corsHeaders);
   }
   try {
@@ -231,7 +263,7 @@ export async function handleTerminalFiles(env, auth, body, corsHeaders = {}) {
       success: false,
       cloudConfigured: false,
       code: "CLOUD_RUNNER_NOT_CONFIGURED",
-      error: "Cloud runner not configured. Browser files live in local IndexedDB."
+      error: "Cloud runner not connected. Local Sandbox files live in IndexedDB."
     }, 503, corsHeaders);
   }
   try {
@@ -282,35 +314,37 @@ export async function handleTerminalPlan(body, runLLM, corsHeaders = {}) {
   const runtime = body?.runtime === "cloud" ? "cloud" : "browser";
   const cwd = String(body?.cwd || "/workspace");
   const fileList = Array.isArray(body?.fileList) ? body.fileList.slice(0, 60) : [];
-  const history = Array.isArray(body?.history) ? body.history.slice(-8) : [];
+  const history = Array.isArray(body?.history) ? body.history.slice(-10) : [];
+  const autoPackages = body?.autoPackages !== false;
 
   const envDesc = runtime === "cloud"
-    ? "Real Ubuntu Linux bash container (bash, python3, pip, node, npm, git, curl, jq, ffmpeg). Keep commands concise, non-interactive (add -y where appropriate), and inside the workspace."
-    : "Built-in Browser POSIX-lite shell with persistent IndexedDB filesystem at /workspace. Supported commands: ls, cd, pwd, cat (including heredoc cat > file << 'EOF' ... EOF), echo, printf, touch, mkdir -p, rm, cp, mv, tee, head, tail, wc, grep, find, sort, uniq, cut, tr, sed, awk, jq, diff, stat, tree, base64, sha256sum, date, env, export, node (real JS with fs.readFileSync/writeFileSync/readdirSync), python3 (real Pyodide CPython 3.12 WASM sharing /workspace!). No apt-get, docker, ffmpeg, or raw TCP sockets in browser mode — use pure Python/Node/shell only.";
+    ? "Ubuntu Linux container (bash, python3, pip, node 22, npm, pnpm, tsx, tsc, esbuild, git, curl, wget, jq, rg, fd, tree, sqlite3, ffmpeg, imagemagick, gcc/g++, make; Python: numpy, pandas, scipy, matplotlib, seaborn, scikit-learn, sympy, pillow, opencv, pypdf, python-docx, openpyxl, python-pptx, reportlab, bs4, lxml, requests, httpx, pytest). Keep commands non-interactive."
+    : `Integrated Local Sandbox at /workspace (persistent IndexedDB). Commands: ls, cd, pwd, cat (with heredocs cat > file << 'EOF' ... EOF), echo, printf, touch, mkdir -p, rm, cp, mv, tee, head, tail, wc, grep, find, sort, uniq, cut, tr, sed, awk, jq, diff, stat, tree, base64, sha256sum, date, env, export, node (JS with fs/path), python3 (real CPython 3.12 Pyodide WASM${autoPackages ? " with auto-loaded numpy/pandas/matplotlib/scipy/sympy/scikit-learn/pillow/bs4/lxml/sqlite3" : ""}), pip install <pure-py-pkg>. Matplotlib charts are automatically captured as inline PNGs when plotted or saved to /workspace/*.png. Native Linux binaries (apt, git, ffmpeg, gcc) require Cloud Linux.`;
 
   const histText = history.length
-    ? history.map((h, i) => `Step ${i + 1}:\n$ ${h.command}\nexit=${h.exitCode}\nstdout: ${String(h.stdout || "").slice(0, 1200)}\nstderr: ${String(h.stderr || "").slice(0, 600)}`).join("\n\n")
+    ? history.map((h, i) => `Step ${i + 1}:\n$ ${h.command}\nexit=${h.exitCode}\nstdout: ${String(h.stdout || "").slice(0, 1500)}\nstderr: ${String(h.stderr || "").slice(0, 700)}`).join("\n\n")
     : "(No commands executed yet)";
 
-  const prompt = `You are NEXUS Terminal Agent. Accomplish the user's goal by running shell commands one step at a time.
+  const prompt = `You are NEXUS Terminal Agent — an autonomous engineering runtime like ChatGPT Code Interpreter / Codex / Antigravity.
 
-Runtime: ${runtime}
+Runtime: ${runtime === "cloud" ? "Cloud Linux Container" : "Local Sandbox"}
 Environment: ${envDesc}
 Current cwd: ${cwd}
 Workspace files: ${fileList.length ? fileList.join(", ") : "(empty)"}
 
-User goal: "${goal.slice(0, 1500)}"
+User request: "${goal.slice(0, 1800)}"
 
 Execution history so far:
 ${histText}
 
 Rules:
-- Emit ONE concrete command per turn to advance or verify the goal.
-- Prefer heredocs (\`cat > file.py << 'EOF'\\n...\\nEOF\`) when writing multi-line files.
-- After inspecting real stdout/stderr, if the goal is completely satisfied, set "done": true, "command": null, and give a crisp summary in "message" (in the same language as the user — English/Hindi/Hinglish).
-- Never invent output that hasn't been executed.
+- Emit ONE concrete shell command per turn to perform, verify, or debug the task.
+- Use heredocs (\`cat > script.py << 'EOF'\\n...\\nEOF\`) when creating multi-line scripts or files.
+- If a command exits non-zero, read stderr carefully and fix it in the next command.
+- Only when real tool output confirms the task is complete (or honestly impossible in this runtime), set "done": true, "command": null, and write a crisp, well-structured Markdown answer in "message" matching the user's exact language (English, Hindi, or Hinglish).
+- Never invent output that hasn't been executed, and NEVER say you lack terminal access.
 - Return ONLY a valid JSON object:
-{"done":false,"thought":"brief reason for this step","command":"exact shell command or null","message":"final summary if done, else short progress note"}`;
+{"done":false,"thought":"brief step rationale","command":"exact shell command or null","message":"final Markdown answer if done, else short progress note"}`;
 
   let parsed = null;
   try {
@@ -334,14 +368,14 @@ Rules:
     riskReason: cls.reason,
     needsApproval: cls.risk === "dangerous",
     blocked: cls.risk === "blocked",
-    message: String(parsed.message || "").slice(0, 4000),
+    message: String(parsed.message || "").slice(0, 6000),
     schemaVersion: 2
   }, 200, corsHeaders);
 }
 
 /**
  * Isolated opaque-origin HTML served at GET /terminal-runtime.
- * CSP: sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' https://cdn.jsdelivr.net; connect-src https://cdn.jsdelivr.net;
+ * CSP: sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' https://cdn.jsdelivr.net; connect-src https://cdn.jsdelivr.net https://pypi.org https://files.pythonhosted.org; worker-src blob:
  * Zero access to /app cookies, localStorage, or NEXUS API tokens.
  */
 export function renderTerminalRuntimeHtml() {
@@ -468,7 +502,7 @@ export function renderTerminalRuntimeHtml() {
           }
         };
       }
-      throw new Error("Browser JS runtime supports built-in 'fs' and 'path' only (missing: " + mod + "). Switch to Cloud Linux for full npm packages.");
+      throw new Error("Local Sandbox JS supports built-in 'fs' and 'path' only (missing: " + mod + "). Connect Cloud Linux for full npm packages.");
     };
 
     try {
@@ -487,7 +521,8 @@ export function renderTerminalRuntimeHtml() {
       stdout: out.join("\\n") + (out.length ? "\\n" : ""),
       stderr: err.join("\\n") + (err.length ? "\\n" : ""),
       exitCode: exitCode,
-      fsOps: fsOps
+      fsOps: fsOps,
+      images: []
     });
   }
 
@@ -497,7 +532,7 @@ export function renderTerminalRuntimeHtml() {
       s.src = src;
       s.crossOrigin = "anonymous";
       s.onload = resolve;
-      s.onerror = function () { reject(new Error("Failed to load Pyodide from CDN. Check internet connection or switch to Cloud Linux.")); };
+      s.onerror = function () { reject(new Error("Failed to load Python runtime from CDN. Check connectivity or switch to Cloud Linux.")); };
       document.head.appendChild(s);
     });
   }
@@ -505,10 +540,9 @@ export function renderTerminalRuntimeHtml() {
   async function ensurePyodide(id) {
     if (!pyodidePromise) {
       pyodidePromise = (async function () {
-        post({ type: "nx_rt_progress", id: id, text: "Loading Python 3.12 WebAssembly runtime (first run only)..." });
+        post({ type: "nx_rt_progress", id: id, text: "Initializing Python 3.12 runtime…" });
         await loadScript(PYODIDE_URL);
         var py = await globalThis.loadPyodide({ indexURL: PYODIDE_INDEX });
-        post({ type: "nx_rt_progress", id: id, text: "Python 3.12 ready." });
         return py;
       })().catch(function (e) {
         pyodidePromise = null;
@@ -527,7 +561,7 @@ export function renderTerminalRuntimeHtml() {
     }
   }
 
-  function walkFs(FS, root, map) {
+  function walkFs(FS, root, textMap, pngList) {
     var entries;
     try { entries = FS.readdir(root); } catch (e) { return; }
     for (var i = 0; i < entries.length; i++) {
@@ -537,9 +571,19 @@ export function renderTerminalRuntimeHtml() {
       var st;
       try { st = FS.stat(full); } catch (e) { continue; }
       if (FS.isDir(st.mode)) {
-        walkFs(FS, full, map);
+        walkFs(FS, full, textMap, pngList);
+      } else if (/\\.(png|jpg|jpeg|webp)$/i.test(name)) {
+        try {
+          var bytes = FS.readFile(full);
+          if (bytes && bytes.length <= 3 * 1024 * 1024) {
+            var bin = "";
+            for (var j = 0; j < bytes.length; j++) bin += String.fromCharCode(bytes[j]);
+            var mime = /\\.jpg|\\.jpeg$/i.test(name) ? "image/jpeg" : /\\.webp$/i.test(name) ? "image/webp" : "image/png";
+            pngList.push({ name: name, path: full, dataUrl: "data:" + mime + ";base64," + btoa(bin) });
+          }
+        } catch (e) {}
       } else {
-        try { map[full] = FS.readFile(full, { encoding: "utf8" }); } catch (e) {}
+        try { textMap[full] = FS.readFile(full, { encoding: "utf8" }); } catch (e) {}
       }
     }
   }
@@ -549,33 +593,43 @@ export function renderTerminalRuntimeHtml() {
     var stderr = "";
     var exitCode = 0;
     var fsOps = [];
+    var images = [];
     try {
       var py = await ensurePyodide(msg.id);
       if (msg.pipPackage) {
-        post({ type: "nx_rt_progress", id: msg.id, text: "Installing " + msg.pipPackage + " via micropip..." });
+        post({ type: "nx_rt_progress", id: msg.id, text: "Installing " + msg.pipPackage + "…" });
         await py.loadPackage("micropip");
         var micropip = py.pyimport("micropip");
         await micropip.install(msg.pipPackage);
-        post({ type: "nx_rt_result", id: msg.id, stdout: "Successfully installed " + msg.pipPackage + "\\n", stderr: "", exitCode: 0, fsOps: [] });
+        post({ type: "nx_rt_result", id: msg.id, stdout: "Successfully installed " + msg.pipPackage + "\\n", stderr: "", exitCode: 0, fsOps: [], images: [] });
         return;
+      }
+      var codeStr = String(msg.code || "");
+      if (msg.autoPackages !== false) {
+        try {
+          post({ type: "nx_rt_progress", id: msg.id, text: "Checking Python packages…" });
+          await py.loadPackagesFromImports(codeStr);
+        } catch (pkgErr) {}
       }
       var FS = py.FS;
       ensureDir(FS, "/workspace");
       ensureDir(FS, "/home/user");
       var before = Object.assign({}, msg.files || {});
       Object.keys(before).forEach(function (fp) {
+        if (/\\.(png|jpg|jpeg|webp)$/i.test(fp)) return;
         var dir = fp.slice(0, fp.lastIndexOf("/")) || "/";
         ensureDir(FS, dir);
         try { FS.writeFile(fp, before[fp], { encoding: "utf8" }); } catch (e) {}
       });
       var cwd = msg.cwd || "/workspace";
       ensureDir(FS, cwd);
-      py.globals.set("__nx_code__", String(msg.code || ""));
+      py.globals.set("__nx_code__", codeStr);
       py.globals.set("__nx_cwd__", cwd);
       py.globals.set("__nx_args__", py.toPy(msg.args || []));
       py.globals.set("__nx_stdin__", String(msg.stdin || ""));
       var resJson = await py.runPythonAsync(
-        "import io, os, sys, json, traceback\\n" +
+        "import io, os, sys, json, traceback, base64\\n" +
+        "os.environ['MPLBACKEND'] = 'Agg'\\n" +
         "os.chdir(__nx_cwd__)\\n" +
         "sys.argv = ['python3'] + list(__nx_args__)\\n" +
         "_in = io.StringIO(__nx_stdin__)\\n" +
@@ -584,8 +638,16 @@ export function renderTerminalRuntimeHtml() {
         "_old_in, _old_out, _old_err = sys.stdin, sys.stdout, sys.stderr\\n" +
         "sys.stdin, sys.stdout, sys.stderr = _in, _out, _err\\n" +
         "_ec = 0\\n" +
+        "_figs = []\\n" +
         "try:\\n" +
         "    exec(compile(__nx_code__, '<nexus-terminal>', 'exec'), {'__name__': '__main__'})\\n" +
+        "    if 'matplotlib.pyplot' in sys.modules:\\n" +
+        "        _plt = sys.modules['matplotlib.pyplot']\\n" +
+        "        for _idx, _fn in enumerate(_plt.get_fignums()):\\n" +
+        "            _buf = io.BytesIO()\\n" +
+        "            _plt.figure(_fn).savefig(_buf, format='png', bbox_inches='tight', dpi=150)\\n" +
+        "            _figs.append({'name': f'chart_{_idx+1}.png', 'dataUrl': 'data:image/png;base64,' + base64.b64encode(_buf.getvalue()).decode('ascii')})\\n" +
+        "        _plt.close('all')\\n" +
         "except SystemExit as _se:\\n" +
         "    _ec = int(_se.code) if isinstance(_se.code, int) else (0 if _se.code is None else 1)\\n" +
         "except Exception:\\n" +
@@ -593,20 +655,27 @@ export function renderTerminalRuntimeHtml() {
         "    _ec = 1\\n" +
         "finally:\\n" +
         "    sys.stdin, sys.stdout, sys.stderr = _old_in, _old_out, _old_err\\n" +
-        "json.dumps({'stdout': _out.getvalue(), 'stderr': _err.getvalue(), 'exitCode': _ec})"
+        "json.dumps({'stdout': _out.getvalue(), 'stderr': _err.getvalue(), 'exitCode': _ec, 'figs': _figs})"
       );
       var parsed = JSON.parse(resJson);
       stdout = parsed.stdout || "";
       stderr = parsed.stderr || "";
       exitCode = parsed.exitCode || 0;
+      if (Array.isArray(parsed.figs)) {
+        parsed.figs.forEach(function (fg) { images.push(fg); });
+      }
 
       var after = {};
-      walkFs(FS, "/workspace", after);
+      var diskPngs = [];
+      walkFs(FS, "/workspace", after, diskPngs);
+      diskPngs.forEach(function (dp) {
+        if (!images.some(function (im) { return im.name === dp.name; })) images.push(dp);
+      });
       Object.keys(after).forEach(function (fp) {
         if (before[fp] !== after[fp]) fsOps.push({ op: "write", path: fp, content: after[fp] });
       });
       Object.keys(before).forEach(function (fp) {
-        if (fp.indexOf("/workspace/") === 0 && !Object.prototype.hasOwnProperty.call(after, fp)) {
+        if (fp.indexOf("/workspace/") === 0 && !/\\.(png|jpg|jpeg|webp)$/i.test(fp) && !Object.prototype.hasOwnProperty.call(after, fp)) {
           fsOps.push({ op: "delete", path: fp });
         }
       });
@@ -614,7 +683,7 @@ export function renderTerminalRuntimeHtml() {
       stderr = (e && e.message) ? e.message : String(e);
       exitCode = 1;
     }
-    post({ type: "nx_rt_result", id: msg.id, stdout: stdout, stderr: stderr, exitCode: exitCode, fsOps: fsOps });
+    post({ type: "nx_rt_result", id: msg.id, stdout: stdout, stderr: stderr, exitCode: exitCode, fsOps: fsOps, images: images });
   }
 
   window.addEventListener("message", function (ev) {

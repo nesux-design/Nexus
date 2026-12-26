@@ -5,12 +5,14 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import {
+  SANDBOX_PACKAGE_CATALOG,
   classifyTerminalCommand,
   handleTerminalExec,
   handleTerminalPlan,
   handleTerminalStatus,
   renderTerminalRuntimeHtml,
-  resolveRunnerEndpoints
+  resolveRunnerEndpoints,
+  shouldAutoRunTerminalInChat
 } from "../features/terminal-engine.js";
 
 test("classifyTerminalCommand accurately separates safe, dangerous, and blocked commands", () => {
@@ -31,6 +33,19 @@ test("classifyTerminalCommand accurately separates safe, dangerous, and blocked 
   assert.equal(classifyTerminalCommand("echo x > /etc/passwd").risk, "blocked");
 });
 
+test("shouldAutoRunTerminalInChat routes real terminal/code/plot prompts without hijacking web search or MCP", () => {
+  assert.equal(shouldAutoRunTerminalInChat("Terminal mein ls -la chalao"), true);
+  assert.equal(shouldAutoRunTerminalInChat("Run python3 to analyze sales.csv"), true);
+  assert.equal(shouldAutoRunTerminalInChat("kya tumhare paas terminal access hai?"), true);
+  assert.equal(shouldAutoRunTerminalInChat("/terminal check workspace files"), true);
+  assert.equal(shouldAutoRunTerminalInChat("plot a bar chart from sales.csv with matplotlib"), true);
+  assert.equal(shouldAutoRunTerminalInChat("node -e \"console.log(42)\""), true);
+
+  assert.equal(shouldAutoRunTerminalInChat("Latest Cloudflare Workers news web search karke batao"), false);
+  assert.equal(shouldAutoRunTerminalInChat("List my GitHub repos using github mcp"), false);
+  assert.equal(shouldAutoRunTerminalInChat("mere cloudflare workers list karo"), false);
+});
+
 test("resolveRunnerEndpoints requires public HTTPS and derives /terminal and /files cleanly", () => {
   assert.equal(resolveRunnerEndpoints({}).configured, false);
   assert.equal(resolveRunnerEndpoints({ SANDBOX_RUNNER_URL: "http://example.com/execute" }).configured, false);
@@ -44,16 +59,19 @@ test("resolveRunnerEndpoints requires public HTTPS and derives /terminal and /fi
   assert.equal(ep.filesUrl, "https://my-runner.modal.run/files");
 });
 
-test("handleTerminalStatus reports hybrid mode without leaking secrets", async () => {
+test("handleTerminalStatus reports localSandbox, cloudRuntime, and full packageCatalog without leaking secrets", async () => {
   const res = handleTerminalStatus({ SANDBOX_RUNNER_URL: "https://demo.modal.run", SANDBOX_RUNNER_TOKEN: "super-secret-xyz" });
   assert.equal(res.status, 200);
   const txt = await res.text();
   assert.ok(!txt.includes("super-secret-xyz"));
   const data = JSON.parse(txt);
-  assert.equal(data.mode, "hybrid");
-  assert.equal(data.browserRuntime.available, true);
+  assert.equal(data.mode, "cloud+local");
+  assert.equal(data.localSandbox.available, true);
   assert.equal(data.cloudRuntime.configured, true);
   assert.equal(data.cloudRuntime.hasToken, true);
+  assert.ok(data.packageCatalog.localSandbox.pythonAutoPackages.includes("pandas"));
+  assert.ok(data.packageCatalog.cloudLinux.pythonDataAndDocs.includes("openpyxl"));
+  assert.ok(SANDBOX_PACKAGE_CATALOG.cloudLinux.systemCli.includes("ffmpeg"));
 });
 
 test("handleTerminalExec enforces safety approval, blocklist, and unset fallback", async () => {
@@ -85,9 +103,11 @@ test("handleTerminalPlan classifies AI-proposed commands and flags dangerous one
   assert.equal(data.needsApproval, true);
 });
 
-test("renderTerminalRuntimeHtml ships isolated Pyodide + JS bridge", () => {
+test("renderTerminalRuntimeHtml ships isolated Pyodide auto-packages, matplotlib PNG capture & JS bridge", () => {
   const html = renderTerminalRuntimeHtml();
   assert.ok(html.includes("pyodide.js"));
+  assert.ok(html.includes("loadPackagesFromImports"));
+  assert.ok(html.includes("matplotlib.pyplot"));
   assert.ok(html.includes("nx_rt_run_js"));
   assert.ok(html.includes("nx_rt_run_py"));
   assert.ok(!/NEXUS_INTERNAL_AUTH_SECRET|SANDBOX_RUNNER_TOKEN/.test(html));

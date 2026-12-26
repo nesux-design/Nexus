@@ -1,10 +1,10 @@
 """
-NEXUS Free Cloud Linux Terminal & Sandbox Runner on Modal ($30/mo renewable free credits!)
+NEXUS Cloud Linux Terminal & Sandbox Runner on Modal (Persistent Volume + full data/dev stack)
 
-Deploy in 3 commands:
+Deploy:
   pip install modal
   modal setup
-  modal secret create nexus-sandbox SANDBOX_RUNNER_TOKEN=<your-strong-random-token>
+  modal secret create nexus-sandbox SANDBOX_RUNNER_TOKEN="$(openssl rand -hex 24)"
   modal deploy sandbox-runner/modal_app.py
 
 Then set in Cloudflare Worker (nexus-a1) Secrets:
@@ -26,8 +26,18 @@ vol = modal.Volume.from_name("nexus-sandbox-data", create_if_missing=True)
 
 image = (
     modal.Image.debian_slim(python_version="3.12")
-    .apt_install("bash", "curl", "ffmpeg", "git", "jq")
-    .pip_install("fastapi[standard]", "numpy", "pandas", "pillow", "requests")
+    .apt_install(
+        "bash", "build-essential", "curl", "fd-find", "ffmpeg", "git",
+        "imagemagick", "jq", "nodejs", "npm", "ripgrep", "sqlite3",
+        "tree", "unzip", "wget", "zip",
+    )
+    .run_commands("ln -sf /usr/bin/fdfind /usr/local/bin/fd", "npm install -g typescript tsx esbuild")
+    .pip_install(
+        "fastapi[standard]", "numpy", "pandas", "scipy", "matplotlib",
+        "seaborn", "scikit-learn", "sympy", "pillow", "opencv-python-headless",
+        "pypdf", "python-docx", "openpyxl", "python-pptx", "reportlab",
+        "beautifulsoup4", "lxml", "requests", "httpx", "pytest",
+    )
 )
 
 DATA_ROOT = Path("/data")
@@ -202,12 +212,16 @@ def api():
                 fp = Path(tmp) / "main.py"
                 fp.write_text(code, encoding="utf-8")
                 cmd = ["python3", str(fp)]
+            elif lang in ("node", "js", "javascript"):
+                fp = Path(tmp) / "main.mjs"
+                fp.write_text(code, encoding="utf-8")
+                cmd = ["node", str(fp)]
             elif lang in ("bash", "sh", "shell"):
                 fp = Path(tmp) / "main.sh"
                 fp.write_text(code, encoding="utf-8")
                 cmd = ["bash", str(fp)]
             else:
-                return {"success": False, "error": f"Unsupported language in Modal Python image: {lang}", "exitCode": 1}
+                return {"success": False, "error": f"Unsupported language: {lang}", "exitCode": 1}
             try:
                 p = subprocess.run(cmd, cwd=tmp, input=str(body.get("stdin") or ""), env=clean_env(tmp), capture_output=True, text=True, timeout=timeout_s)
                 stdout, stderr, rc = p.stdout[:80000], p.stderr[:20000], p.returncode

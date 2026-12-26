@@ -4,14 +4,9 @@ import {
   Laptop, Loader2, Play, Plus, RefreshCw, RotateCcw, Send, ShieldAlert, Square,
   TerminalSquare, Trash2, X
 } from "lucide-react";
-import { api, downloadTextFile, uid } from "../lib/api";
-import {
-  BrowserShell,
-  type FsEntry,
-  type RuntimeBridgeRequest,
-  type RuntimeBridgeResult,
-  classifyTerminalCommand
-} from "../lib/browserShell";
+import { api, downloadMediaUrl, downloadTextFile, uid } from "../lib/api";
+import { type FsEntry, classifyTerminalCommand } from "../lib/browserShell";
+import { sharedBrowserShell } from "../lib/terminalBridge";
 import type { ToastFn } from "../lib/types";
 
 interface Props {
@@ -31,6 +26,7 @@ interface LogEntry {
   runtime?: "browser" | "cloud";
   text?: string;
   thought?: string;
+  images?: Array<{ name: string; dataUrl: string }>;
 }
 
 interface PendingApproval {
@@ -52,7 +48,6 @@ interface CloudInfo {
   configured: boolean;
   host: string | null;
   hasToken: boolean;
-  recommendedFreeHosts?: Array<{ name: string; freeTier: string; file: string }>;
 }
 
 const STARTER_CHIPS = [
@@ -63,17 +58,12 @@ const STARTER_CHIPS = [
 ];
 
 const AGENT_CHIPS = [
-  "Analyze sales.csv with Python and write report.md",
+  "Analyze sales.csv with pandas, plot a bar chart, and summarize",
   "Create a fib.py script and run it for n=12",
-  "Read demo.json and list all free items"
+  "Read demo.json and list all configured runtimes"
 ];
 
 export function TerminalView({ sessionId, toast }: Props) {
-  const shellRef = useRef<BrowserShell | null>(null);
-  if (!shellRef.current) shellRef.current = new BrowserShell();
-
-  const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const pendingRpc = useRef<Map<string, { resolve: (r: RuntimeBridgeResult) => void; reject: (e: Error) => void }>>(new Map());
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef(false);
 
@@ -92,13 +82,12 @@ export function TerminalView({ sessionId, toast }: Props) {
   const [files, setFiles] = useState<FsEntry[]>([]);
   const [editingFile, setEditingFile] = useState<{ path: string; content: string } | null>(null);
   const [showCloudModal, setShowCloudModal] = useState(false);
-  const [rtStatus, setRtStatus] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const refreshFiles = useCallback(async (mode = runtime) => {
     if (mode === "browser") {
-      await shellRef.current!.init();
-      setFiles(shellRef.current!.fs.listWorkspaceEntries("/workspace"));
+      await sharedBrowserShell.init();
+      setFiles(sharedBrowserShell.fs.listWorkspaceEntries("/workspace"));
       return;
     }
     try {
@@ -110,16 +99,15 @@ export function TerminalView({ sessionId, toast }: Props) {
   const loadStatus = useCallback(async () => {
     try {
       const d = await api({ action: "terminal_status" });
-      if (d?.cloudRuntime) {
-        setCloudInfo(d.cloudRuntime);
-      }
+      if (d?.cloudRuntime) setCloudInfo(d.cloudRuntime);
     } catch {}
   }, []);
 
   useEffect(() => {
     void loadStatus();
-    void shellRef.current!.init().then(() => {
-      setFiles(shellRef.current!.fs.listWorkspaceEntries("/workspace"));
+    void sharedBrowserShell.init().then(() => {
+      setCwd(sharedBrowserShell.cwd || "/workspace");
+      setFiles(sharedBrowserShell.fs.listWorkspaceEntries("/workspace"));
     });
   }, [loadStatus]);
 
@@ -127,63 +115,11 @@ export function TerminalView({ sessionId, toast }: Props) {
     void refreshFiles(runtime);
   }, [runtime, refreshFiles]);
 
-  // Isolated opaque-origin iframe RPC bridge (JS + lazy Pyodide CPython 3.12 WASM)
-  useEffect(() => {
-    const onMessage = (ev: MessageEvent) => {
-      if (!iframeRef.current || ev.source !== iframeRef.current.contentWindow) return;
-      const msg = ev.data;
-      if (!msg || typeof msg !== "object") return;
-      if (msg.type === "nx_rt_progress" && msg.text) {
-        setRtStatus(String(msg.text));
-        return;
-      }
-      if (msg.type === "nx_rt_result" && msg.id && pendingRpc.current.has(msg.id)) {
-        const p = pendingRpc.current.get(msg.id)!;
-        pendingRpc.current.delete(msg.id);
-        setRtStatus(null);
-        p.resolve({
-          stdout: String(msg.stdout || ""),
-          stderr: String(msg.stderr || ""),
-          exitCode: Number(msg.exitCode ?? 0),
-          fsOps: Array.isArray(msg.fsOps) ? msg.fsOps : []
-        });
-      }
-    };
-    window.addEventListener("message", onMessage);
-
-    shellRef.current!.setRuntimeRunner((req: RuntimeBridgeRequest) => {
-      return new Promise<RuntimeBridgeResult>((resolve, reject) => {
-        const win = iframeRef.current?.contentWindow;
-        if (!win) return reject(new Error("Runtime iframe unavailable"));
-        const id = uid("rt");
-        pendingRpc.current.set(id, { resolve, reject });
-        const timer = setTimeout(() => {
-          if (pendingRpc.current.has(id)) {
-            pendingRpc.current.delete(id);
-            setRtStatus(null);
-            resolve({ stdout: "", stderr: "Runtime timed out (60s).\n", exitCode: 124, fsOps: [] });
-          }
-        }, 60000);
-        const origResolve = pendingRpc.current.get(id)!.resolve;
-        pendingRpc.current.set(id, {
-          resolve: (r) => { clearTimeout(timer); origResolve(r); },
-          reject: (e) => { clearTimeout(timer); reject(e); }
-        });
-        win.postMessage({ ...req, id }, "*");
-      });
-    });
-
-    return () => {
-      window.removeEventListener("message", onMessage);
-      pendingRpc.current.clear();
-    };
-  }, []);
-
   useEffect(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [logs, approval, rtStatus, agentStep]);
+  }, [logs, approval, agentStep]);
 
   const executeSingleCommand = useCallback(async (
     command: string,
@@ -200,21 +136,20 @@ export function TerminalView({ sessionId, toast }: Props) {
     }
 
     if (mode === "browser") {
-      const r = await shellRef.current!.exec(command);
+      const r = await sharedBrowserShell.exec(command);
       setCwd(r.cwd);
       if (r.clear) {
         setLogs([]);
       } else {
         setLogs((prev) => [
           ...prev,
-          { id: uid("l"), kind: "cmd", command, cwd, stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode, durationMs: r.durationMs, runtime: "browser" }
+          { id: uid("l"), kind: "cmd", command, cwd, stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode, durationMs: r.durationMs, runtime: "browser", images: r.images }
         ]);
       }
       await refreshFiles("browser");
       return r;
     }
 
-    // Cloud Linux Runner
     const d = await api({
       action: "terminal_exec",
       command,
@@ -226,9 +161,9 @@ export function TerminalView({ sessionId, toast }: Props) {
       return { stdout: "", stderr: d.error || "Approval required", exitCode: 0, cwd, needsApproval: true, reason: d.reason || d.error };
     }
     if (d?.code === "CLOUD_RUNNER_NOT_CONFIGURED") {
-      setLogs((prev) => [...prev, { id: uid("l"), kind: "error", command, cwd, stderr: d.error || "Cloud Linux runner not configured yet.", exitCode: 1, runtime: "cloud" }]);
+      setLogs((prev) => [...prev, { id: uid("l"), kind: "error", command, cwd, stderr: d.error || "Cloud Linux runner not connected.", exitCode: 1, runtime: "cloud" }]);
       setShowCloudModal(true);
-      return { stdout: "", stderr: d.error || "Cloud runner not configured", exitCode: 1, cwd };
+      return { stdout: "", stderr: d.error || "Cloud runner not connected", exitCode: 1, cwd };
     }
     const nextCwd = d?.cwd || cwd;
     setCwd(nextCwd);
@@ -265,18 +200,18 @@ export function TerminalView({ sessionId, toast }: Props) {
     abortRef.current = false;
     setRunning(true);
     const history = initialHistory.slice();
-    const maxSteps = 6;
+    const maxSteps = 8;
     if (initialHistory.length === 0) {
-      setLogs((prev) => [...prev, { id: uid("l"), kind: "agent", text: `Goal: ${cleanGoal}`, runtime }]);
+      setLogs((prev) => [...prev, { id: uid("l"), kind: "agent", text: cleanGoal, runtime }]);
     }
 
     try {
       for (let step = history.length + 1; step <= maxSteps; step++) {
         if (abortRef.current) {
-          setLogs((prev) => [...prev, { id: uid("l"), kind: "info", text: "AI agent stopped." }]);
+          setLogs((prev) => [...prev, { id: uid("l"), kind: "info", text: "Stopped." }]);
           break;
         }
-        setAgentStep(`Planning step ${step}/${maxSteps}...`);
+        setAgentStep(`Planning step ${step}/${maxSteps}…`);
         const fileList = files.map((f) => f.path);
         const plan = await api({
           action: "terminal_plan",
@@ -291,39 +226,33 @@ export function TerminalView({ sessionId, toast }: Props) {
           break;
         }
         if (plan.done || !plan.command) {
-          setLogs((prev) => [...prev, { id: uid("l"), kind: "agent", text: plan.message || "Task completed.", thought: plan.thought }]);
+          setLogs((prev) => [...prev, { id: uid("l"), kind: "agent", text: plan.message || "Completed.", thought: plan.thought }]);
           break;
         }
         if (plan.thought) {
           setLogs((prev) => [...prev, { id: uid("l"), kind: "info", text: `Step ${step}: ${plan.thought}` }]);
         }
         if (plan.blocked) {
-          setLogs((prev) => [...prev, { id: uid("l"), kind: "error", command: plan.command, stderr: `AI command blocked: ${plan.riskReason}` }]);
+          setLogs((prev) => [...prev, { id: uid("l"), kind: "error", command: plan.command, stderr: `Blocked: ${plan.riskReason}` }]);
           break;
         }
         if (plan.needsApproval) {
           setApproval({
             command: plan.command,
-            reason: plan.riskReason || "Dangerous command requires approval",
+            reason: plan.riskReason || "Confirmation required",
             source: "agent",
             agentGoal: cleanGoal,
             agentHistory: history
           });
-          toast("Approval needed before running command", "info");
           break;
         }
-        setAgentStep(`Running step ${step}/${maxSteps}...`);
+        setAgentStep(`Running step ${step}/${maxSteps}…`);
         const res = await executeSingleCommand(plan.command);
-        history.push({
-          command: plan.command,
-          stdout: res.stdout,
-          stderr: res.stderr,
-          exitCode: res.exitCode
-        });
+        history.push({ command: plan.command, stdout: res.stdout, stderr: res.stderr, exitCode: res.exitCode });
         if (res.needsApproval) {
           setApproval({
             command: plan.command,
-            reason: res.reason || "Dangerous command requires approval",
+            reason: res.reason || "Confirmation required",
             source: "agent",
             agentGoal: cleanGoal,
             agentHistory: history.slice(0, -1)
@@ -335,7 +264,7 @@ export function TerminalView({ sessionId, toast }: Props) {
       setAgentStep(null);
       setRunning(false);
     }
-  }, [cwd, executeSingleCommand, files, runtime, toast]);
+  }, [cwd, executeSingleCommand, files, runtime]);
 
   const handleApprove = async () => {
     if (!approval) return;
@@ -358,8 +287,7 @@ export function TerminalView({ sessionId, toast }: Props) {
   const handleOpenFile = async (f: FsEntry) => {
     if (f.type === "dir") return;
     if (runtime === "browser") {
-      const content = shellRef.current!.fs.readFile(f.path) ?? "";
-      setEditingFile({ path: f.path, content });
+      setEditingFile({ path: f.path, content: sharedBrowserShell.fs.readFile(f.path) ?? "" });
       return;
     }
     const d = await api({ action: "terminal_files", op: "read", path: f.path, sessionId });
@@ -370,7 +298,7 @@ export function TerminalView({ sessionId, toast }: Props) {
   const handleSaveFile = async () => {
     if (!editingFile) return;
     if (runtime === "browser") {
-      shellRef.current!.fs.writeFile(editingFile.path, editingFile.content);
+      sharedBrowserShell.fs.writeFile(editingFile.path, editingFile.content);
       toast(`Saved ${editingFile.path.split("/").pop()}`, "ok");
       await refreshFiles("browser");
       return;
@@ -379,14 +307,12 @@ export function TerminalView({ sessionId, toast }: Props) {
     if (d?.success) {
       toast(`Saved ${editingFile.path.split("/").pop()}`, "ok");
       await refreshFiles("cloud");
-    } else {
-      toast(d?.error || "Save failed", "err");
-    }
+    } else toast(d?.error || "Save failed", "err");
   };
 
   const handleDeleteFile = async (p: string) => {
     if (runtime === "browser") {
-      const r = shellRef.current!.fs.deletePath(p, true);
+      const r = sharedBrowserShell.fs.deletePath(p, true);
       if (!r.ok) toast(r.error || "Delete failed", "err");
       if (editingFile?.path === p) setEditingFile(null);
       await refreshFiles("browser");
@@ -399,14 +325,14 @@ export function TerminalView({ sessionId, toast }: Props) {
     } else toast(d?.error || "Delete failed", "err");
   };
 
-  const copyText = (id: string, txt: string) => {
+  const copyOut = (id: string, txt: string) => {
     navigator.clipboard?.writeText(txt).catch(() => {});
     setCopiedId(id);
     setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1500);
   };
 
   const onCmdKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    const h = shellRef.current!.history;
+    const h = sharedBrowserShell.history;
     if (e.key === "Enter") {
       e.preventDefault();
       void handleRunManual();
@@ -428,16 +354,6 @@ export function TerminalView({ sessionId, toast }: Props) {
 
   return (
     <div className="nx-term-root">
-      {/* Hidden opaque-origin sandbox iframe running JS + lazy Pyodide CPython 3.12 WASM */}
-      <iframe
-        ref={iframeRef}
-        src="/terminal-runtime"
-        sandbox="allow-scripts"
-        title="NEXUS isolated terminal runtime"
-        style={{ display: "none" }}
-      />
-
-      {/* Toolbar */}
       <div className="nx-term-bar">
         <div className="nx-term-bar-left">
           <div className="nx-term-seg" role="tablist" aria-label="Terminal runtime">
@@ -445,7 +361,7 @@ export function TerminalView({ sessionId, toast }: Props) {
               className={`nx-term-seg-btn${runtime === "browser" ? " active" : ""}`}
               onClick={() => setRuntime("browser")}
             >
-              <Laptop size={13} /> Browser <span className="nx-term-free">Free</span>
+              <Laptop size={13} /> Local Sandbox
             </button>
             <button
               className={`nx-term-seg-btn${runtime === "cloud" ? " active" : ""}`}
@@ -458,14 +374,12 @@ export function TerminalView({ sessionId, toast }: Props) {
               <span className={`nx-term-dot${cloudInfo.configured ? " ok" : ""}`} />
             </button>
           </div>
-          <span className="nx-term-cwd" title={cwd}>
-            {cwd}
-          </span>
+          <span className="nx-term-cwd" title={cwd}>{cwd}</span>
         </div>
 
         <div className="nx-term-bar-right">
-          <button className="nx-chip" onClick={() => setShowCloudModal(true)} title="Free Cloud Linux setup guide">
-            <Cloud size={12} /> {cloudInfo.configured ? "Runner" : "Setup Cloud"}
+          <button className="nx-chip" onClick={() => setShowCloudModal(true)} title="Cloud Linux runner configuration">
+            <Cloud size={12} /> {cloudInfo.configured ? "Runner" : "Connect Linux"}
           </button>
           <button className={`nx-icon-btn${showFiles ? " active" : ""}`} onClick={() => setShowFiles((v) => !v)} title="Toggle workspace files">
             <Folder size={15} />
@@ -473,12 +387,12 @@ export function TerminalView({ sessionId, toast }: Props) {
           {runtime === "browser" && (
             <button
               className="nx-icon-btn"
-              title="Reset sample files"
+              title="Reset sample workspace"
               onClick={async () => {
-                await shellRef.current!.fs.resetToDefaults();
+                await sharedBrowserShell.fs.resetToDefaults();
                 setCwd("/workspace");
                 await refreshFiles("browser");
-                toast("Workspace reset to default files", "ok");
+                toast("Workspace reset", "ok");
               }}
             >
               <RotateCcw size={14} />
@@ -490,7 +404,6 @@ export function TerminalView({ sessionId, toast }: Props) {
         </div>
       </div>
 
-      {/* AI Terminal Agent Bar */}
       <form
         className="nx-term-agent-bar"
         onSubmit={(e) => {
@@ -508,42 +421,37 @@ export function TerminalView({ sessionId, toast }: Props) {
           onChange={(e) => setAgentGoal(e.target.value)}
           placeholder={
             runtime === "browser"
-              ? "Ask AI to run commands (e.g. Analyze sales.csv with Python and save report.md)..."
-              : "Ask AI to run Linux commands (git, npm, pip, ffmpeg, python3, bash)..."
+              ? "Run task with AI (e.g. Analyze sales.csv with pandas & plot chart)…"
+              : "Run Linux task with AI (git, npm, pip, ffmpeg, pytest, gcc)…"
           }
           disabled={running}
         />
         {running ? (
-          <button
-            type="button"
-            className="nx-btn nx-btn-danger"
-            onClick={() => { abortRef.current = true; setAgentStep("Stopping..."); }}
-          >
+          <button type="button" className="nx-btn sm danger" onClick={() => { abortRef.current = true; setAgentStep("Stopping…"); }}>
             <Square size={12} /> Stop
           </button>
         ) : (
-          <button type="submit" className="nx-btn nx-btn-primary" disabled={!agentGoal.trim()}>
-            <Send size={13} /> Run AI
+          <button type="submit" className="nx-btn sm primary" disabled={!agentGoal.trim()}>
+            <Send size={13} /> Run
           </button>
         )}
       </form>
 
-      {/* Main Split: Console + Files */}
       <div className="nx-term-body">
         <div className="nx-term-console-col">
           <div className="nx-term-scroll" ref={scrollRef}>
             {logs.length === 0 && (
               <div className="nx-term-empty">
                 <div className="nx-term-empty-head">
-                  <TerminalSquare size={20} />
-                  <span>NEXUS {runtime === "browser" ? "Browser Terminal" : "Cloud Linux Terminal"}</span>
+                  <TerminalSquare size={19} />
+                  <span>{runtime === "browser" ? "Local Sandbox" : "Cloud Linux"}</span>
                 </div>
-                <p className="nx-muted" style={{ margin: 0, fontSize: 12.6, lineHeight: 1.55, maxWidth: 520 }}>
+                <p className="nx-muted" style={{ margin: 0, fontSize: 12.6, lineHeight: 1.55, maxWidth: 540 }}>
                   {runtime === "browser"
-                    ? "₹0 forever, unlimited commands, persistent /workspace. Runs 35+ Unix commands, sandboxed JS (node), and real CPython 3.12 (Pyodide WASM)."
+                    ? "Persistent /workspace synced with Chat. Supports 35+ Unix commands, sandboxed Node/JS, and CPython 3.12 with auto-loaded numpy, pandas, matplotlib (inline PNG charts), scipy, sympy, scikit-learn, pillow & sqlite3."
                     : cloudInfo.configured
-                      ? `Connected to ${cloudInfo.host}. Full Linux bash, git, npm, pip, and ffmpeg ready.`
-                      : "Cloud Linux runner not configured yet. Deploy sandbox-runner/ free on Modal ($30/mo credits), Oracle Always Free, or Termux."}
+                      ? `Connected to ${cloudInfo.host}. Full Ubuntu container with bash, git, node 22, pnpm, typescript, python3, ffmpeg, imagemagick, gcc, opencv & doc libraries.`
+                      : "No Cloud Linux runner connected. Configure SANDBOX_RUNNER_URL & SANDBOX_RUNNER_TOKEN for native git, npm, ffmpeg, gcc, and unrestricted networking."}
                 </p>
                 <div className="nx-term-chips">
                   {STARTER_CHIPS.map((c) => (
@@ -566,24 +474,19 @@ export function TerminalView({ sessionId, toast }: Props) {
               <div key={entry.id} className={`nx-term-entry ${entry.kind}`}>
                 {entry.command && (
                   <div className="nx-term-cmd-line">
-                    <span className="nx-term-prompt">user@nexus</span>
-                    <span className="nx-term-colon">:</span>
+                    <span className="nx-term-prompt-full"><span className="nx-term-prompt">user@nexus</span><span className="nx-term-colon">:</span></span>
                     <span className="nx-term-path">{entry.cwd || cwd}</span>
                     <span className="nx-term-dollar">$</span>
                     <code className="nx-term-cmd-txt">{entry.command}</code>
                     <span className="nx-term-meta">
                       {typeof entry.exitCode === "number" && (
                         <span className={`nx-term-ec${entry.exitCode === 0 ? " ok" : " err"}`}>
-                          {entry.exitCode === 0 ? "✓ 0" : `✗ ${entry.exitCode}`}
+                          {entry.exitCode === 0 ? "exit 0" : `exit ${entry.exitCode}`}
                         </span>
                       )}
                       {typeof entry.durationMs === "number" && <span>{entry.durationMs}ms</span>}
                       {(entry.stdout || entry.stderr) && (
-                        <button
-                          className="nx-term-copy"
-                          title="Copy output"
-                          onClick={() => copyText(entry.id, [entry.stdout, entry.stderr].filter(Boolean).join("\n"))}
-                        >
+                        <button className="nx-term-copy" title="Copy output" onClick={() => copyOut(entry.id, [entry.stdout, entry.stderr].filter(Boolean).join("\n"))}>
                           {copiedId === entry.id ? <Check size={11} /> : <Copy size={11} />}
                         </button>
                       )}
@@ -602,18 +505,30 @@ export function TerminalView({ sessionId, toast }: Props) {
                 {entry.kind === "info" && <div className="nx-term-info">{entry.text}</div>}
                 {entry.stdout && <pre className="nx-term-out">{entry.stdout}</pre>}
                 {entry.stderr && <pre className="nx-term-err">{entry.stderr}</pre>}
+                {entry.images && entry.images.length > 0 && (
+                  <div className="nx-col" style={{ gap: 8, marginTop: 6 }}>
+                    {entry.images.map((im, ii) => (
+                      <div key={ii} className="nx-col" style={{ gap: 6, alignItems: "flex-start" }}>
+                        <img src={im.dataUrl} alt={im.name} style={{ maxWidth: 480, width: "100%", borderRadius: 10, background: "#fff", border: "1px solid rgba(255,255,255,0.14)" }} />
+                        <button className="nx-btn sm" onClick={() => void downloadMediaUrl(im.dataUrl, im.name)}>
+                          <Download size={12} /> {im.name}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             ))}
 
-            {(rtStatus || agentStep) && (
+            {agentStep && (
               <div className="nx-term-status">
                 <Loader2 size={13} className="nx-spin" />
-                <span>{rtStatus || agentStep}</span>
+                <span>{agentStep}</span>
               </div>
             )}
 
             {approval && (
-              <div className="nx-term-approval" role="alertdialog" aria-label="Confirm dangerous command">
+              <div className="nx-term-approval" role="alertdialog" aria-label="Confirm terminal command">
                 <div className="nx-term-approval-head">
                   <ShieldAlert size={16} />
                   <span>Confirm command before running</span>
@@ -624,10 +539,10 @@ export function TerminalView({ sessionId, toast }: Props) {
                 </div>
                 <pre className="nx-term-approval-cmd">{approval.command}</pre>
                 <div className="nx-term-approval-actions">
-                  <button className="nx-btn nx-btn-primary" onClick={() => void handleApprove()}>
-                    <Play size={12} /> Approve & Run
+                  <button className="nx-btn primary sm" onClick={() => void handleApprove()}>
+                    <Play size={12} /> Approve &amp; Run
                   </button>
-                  <button className="nx-btn" onClick={() => { setApproval(null); toast("Command cancelled", "info"); }}>
+                  <button className="nx-btn sm" onClick={() => { setApproval(null); toast("Command cancelled", "info"); }}>
                     Cancel
                   </button>
                 </div>
@@ -635,10 +550,8 @@ export function TerminalView({ sessionId, toast }: Props) {
             )}
           </div>
 
-          {/* Direct Command Input */}
           <div className="nx-term-input-row">
-            <span className="nx-term-prompt">user@nexus</span>
-            <span className="nx-term-colon">:</span>
+            <span className="nx-term-prompt-full"><span className="nx-term-prompt">user@nexus</span><span className="nx-term-colon">:</span></span>
             <span className="nx-term-path">{cwd}</span>
             <span className="nx-term-dollar">$</span>
             <input
@@ -646,7 +559,7 @@ export function TerminalView({ sessionId, toast }: Props) {
               value={cmdInput}
               onChange={(e) => setCmdInput(e.target.value)}
               onKeyDown={onCmdKeyDown}
-              placeholder="Type a shell command (ls, cat, jq, python3, node, help)..."
+              placeholder="Enter command…"
               autoComplete="off"
               autoCorrect="off"
               autoCapitalize="off"
@@ -659,7 +572,6 @@ export function TerminalView({ sessionId, toast }: Props) {
           </div>
         </div>
 
-        {/* Workspace Files Drawer */}
         {showFiles && (
           <aside className="nx-term-files">
             <div className="nx-term-files-head">
@@ -667,11 +579,7 @@ export function TerminalView({ sessionId, toast }: Props) {
                 <FolderOpen size={14} /> /workspace
               </div>
               <div style={{ display: "flex", gap: 4 }}>
-                <button
-                  className="nx-icon-btn"
-                  title="New file"
-                  onClick={() => setEditingFile({ path: "/workspace/script.py", content: "print('Hello from NEXUS!')\n" })}
-                >
+                <button className="nx-icon-btn" title="New file" onClick={() => setEditingFile({ path: "/workspace/script.py", content: "print('Hello from NEXUS!')\n" })}>
                   <Plus size={13} />
                 </button>
                 <button className="nx-icon-btn" title="Refresh files" onClick={() => void refreshFiles()}>
@@ -683,26 +591,15 @@ export function TerminalView({ sessionId, toast }: Props) {
             {editingFile ? (
               <div className="nx-term-editor">
                 <div className="nx-term-editor-top">
-                  <input
-                    className="nx-term-editor-name"
-                    value={editingFile.path}
-                    onChange={(e) => setEditingFile({ ...editingFile, path: e.target.value })}
-                  />
-                  <button className="nx-icon-btn" onClick={() => setEditingFile(null)} title="Close editor">
-                    <X size={13} />
-                  </button>
+                  <input className="nx-term-editor-name" value={editingFile.path} onChange={(e) => setEditingFile({ ...editingFile, path: e.target.value })} />
+                  <button className="nx-icon-btn" onClick={() => setEditingFile(null)} title="Close editor"><X size={13} /></button>
                 </div>
-                <textarea
-                  className="nx-term-editor-area"
-                  value={editingFile.content}
-                  onChange={(e) => setEditingFile({ ...editingFile, content: e.target.value })}
-                  spellCheck={false}
-                />
+                <textarea className="nx-term-editor-area" value={editingFile.content} onChange={(e) => setEditingFile({ ...editingFile, content: e.target.value })} spellCheck={false} />
                 <div className="nx-term-editor-actions">
-                  <button className="nx-btn nx-btn-primary" onClick={() => void handleSaveFile()}>Save</button>
+                  <button className="nx-btn primary sm" onClick={() => void handleSaveFile()}>Save</button>
                   {/\.(py|js|mjs)$/i.test(editingFile.path) && (
                     <button
-                      className="nx-btn"
+                      className="nx-btn sm"
                       onClick={async () => {
                         await handleSaveFile();
                         const runner = editingFile.path.endsWith(".py") ? "python3" : "node";
@@ -712,10 +609,7 @@ export function TerminalView({ sessionId, toast }: Props) {
                       <Play size={12} /> Run
                     </button>
                   )}
-                  <button
-                    className="nx-btn"
-                    onClick={() => downloadTextFile(editingFile.path.split("/").pop() || "file.txt", editingFile.content)}
-                  >
+                  <button className="nx-btn sm" onClick={() => downloadTextFile(editingFile.path.split("/").pop() || "file.txt", editingFile.content)}>
                     <Download size={12} />
                   </button>
                 </div>
@@ -741,39 +635,38 @@ export function TerminalView({ sessionId, toast }: Props) {
         )}
       </div>
 
-      {/* Free Cloud Linux Runner Setup Modal */}
       {showCloudModal && (
         <div className="nx-modal-bg" onClick={() => setShowCloudModal(false)}>
-          <div className="nx-modal" style={{ maxWidth: 560, padding: 20 }} onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Free Cloud Linux Setup">
+          <div className="nx-modal" style={{ maxWidth: 560, padding: 20 }} onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Cloud Linux Runner">
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 650, fontSize: 15 }}>
-                <Cloud size={17} /> Connect Free Cloud Linux Runner
+                <Cloud size={17} /> Connect Cloud Linux Runner
               </div>
               <button className="nx-icon-btn" onClick={() => setShowCloudModal(false)}><X size={15} /></button>
             </div>
             <p className="nx-muted" style={{ margin: "0 0 12px", fontSize: 12.6, lineHeight: 1.55 }}>
-              Status: {cloudInfo.configured ? <strong style={{ color: "var(--ok)" }}>Connected ({cloudInfo.host})</strong> : <strong style={{ color: "var(--warn)" }}>Browser-only (₹0 Free)</strong>}.
-              For <code>git</code>, <code>npm</code>, <code>pip</code> native wheels, <code>ffmpeg</code>, or Docker, deploy <code>sandbox-runner/</code> from the repo on any free host below and set <code>SANDBOX_RUNNER_URL</code> + <code>SANDBOX_RUNNER_TOKEN</code> in Cloudflare Worker secrets:
+              Status: {cloudInfo.configured ? <strong style={{ color: "var(--ok)" }}>Connected ({cloudInfo.host})</strong> : <strong style={{ color: "var(--warn)" }}>Local Sandbox active</strong>}.
+              Deploy <code>sandbox-runner/</code> for native Ubuntu Linux (<code>git</code>, <code>node 22</code>, <code>pnpm</code>, <code>typescript</code>, <code>ffmpeg</code>, <code>imagemagick</code>, <code>gcc</code>, <code>opencv</code>, <code>pypdf</code>, <code>openpyxl</code>, <code>pytest</code>), then set Worker secrets <code>SANDBOX_RUNNER_URL</code> &amp; <code>SANDBOX_RUNNER_TOKEN</code>:
             </p>
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               <div className="nx-term-host-card">
-                <div className="nx-term-host-title">1. Modal Starter — $30/mo renewable free credits</div>
+                <div className="nx-term-host-title">1. Modal (persistent Volume + full package stack)</div>
                 <pre className="nx-term-host-code">{`pip install modal && modal setup\nmodal secret create nexus-sandbox SANDBOX_RUNNER_TOKEN="$(openssl rand -hex 24)"\nmodal deploy sandbox-runner/modal_app.py`}</pre>
               </div>
               <div className="nx-term-host-card">
-                <div className="nx-term-host-title">2. Oracle Cloud Always Free (2 OCPU / 12 GB ARM VM)</div>
+                <div className="nx-term-host-title">2. Docker / Oracle Always Free ARM VM</div>
                 <pre className="nx-term-host-code">{`docker build -t nexus-runner sandbox-runner/\ndocker run -d -p 8787:8787 -e SANDBOX_RUNNER_TOKEN="<token>" -v nexus_data:/data nexus-runner`}</pre>
               </div>
               <div className="nx-term-host-card">
-                <div className="nx-term-host-title">3. Android Termux / Personal PC (₹0, unlimited)</div>
+                <div className="nx-term-host-title">3. Local Linux / macOS / Termux</div>
                 <pre className="nx-term-host-code">{`bash sandbox-runner/termux-start.sh\ncloudflared tunnel --url http://127.0.0.1:8787`}</pre>
               </div>
             </div>
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 14 }}>
-              <button className="nx-btn" onClick={() => { void loadStatus(); toast("Refreshed runner status", "info"); }}>
+              <button className="nx-btn sm" onClick={() => { void loadStatus(); toast("Refreshed status", "info"); }}>
                 <RefreshCw size={13} /> Recheck
               </button>
-              <button className="nx-btn nx-btn-primary" onClick={() => setShowCloudModal(false)}>Done</button>
+              <button className="nx-btn primary sm" onClick={() => setShowCloudModal(false)}>Done</button>
             </div>
           </div>
         </div>

@@ -3160,5 +3160,92 @@ html[data-theme="light"] .nx-term-console-col {
   }
   .nx-term-cwd { display: none; }
 }
+@media (max-width: 560px) {
+  .nx-term-prompt-full { display: none; }
+}
+
+/* ── Inline Terminal Command Blocks inside ThinkingTimeline ── */
+.nx-trace-term {
+  margin-top: 6px;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  background: #0d1016;
+  overflow: hidden;
+  font-family: var(--font-mono);
+}
+.nx-trace-term.err { border-color: rgba(248, 81, 73, 0.5); }
+.nx-trace-term-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border: none;
+  background: rgba(255, 255, 255, 0.04);
+  color: #e6edf3;
+  cursor: pointer;
+  text-align: left;
+}
+.nx-trace-term-head:hover { background: rgba(255, 255, 255, 0.08); }
+.nx-trace-term-cmd {
+  font-size: 11.4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1;
+  color: #f0f6fc;
+}
+.nx-trace-term-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.6px;
+  color: #8b949e;
+  flex-shrink: 0;
+}
+.nx-trace-term-body {
+  position: relative;
+  padding: 8px 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  max-height: 260px;
+  overflow: auto;
+}
+.nx-trace-term-copy {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(13, 16, 22, 0.88);
+  color: #c9d1d9;
+  border-radius: 6px;
+  padding: 3px 5px;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+.nx-trace-term-copy:hover { color: #fff; border-color: var(--accent); }
+.nx-trace-term-out {
+  margin: 0;
+  font-size: 11.4px;
+  line-height: 1.48;
+  color: #d6dde6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.nx-trace-term-err {
+  margin: 4px 0 0;
+  font-size: 11.4px;
+  line-height: 1.48;
+  color: #ffa198;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.nx-trace-term-empty {
+  font-size: 11px;
+  color: #8b949e;
+  font-style: italic;
+}
 
 
