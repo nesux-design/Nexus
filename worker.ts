@@ -231,6 +231,9 @@ import {
   webSearchExaPro,
   webSearchExaApi,
   webSearchTavilyApi,
+  webSearchBraveApi,
+  webSearchSerperApi,
+  webSearchJinaApi,
   webFetchExa,
   webFetchUrlPro,
   probeSearchEngines,
@@ -3618,6 +3621,15 @@ async function performWebSearchUncached(query, opts = {}) {
   if (hasTavilyKey) {
     tasks.push(webSearchTavilyApi(searchQuery, env.TAVILY_API_KEY, { deep: searchMode === "deep", numResults: exaCount, timeoutMs: 6000 }));
   }
+  if (env && env.BRAVE_API_KEY) {
+    tasks.push(webSearchBraveApi(searchQuery, env.BRAVE_API_KEY, { numResults: exaCount, timeoutMs: 6000 }));
+  }
+  if (env && env.SERPER_API_KEY) {
+    tasks.push(webSearchSerperApi(searchQuery, env.SERPER_API_KEY, { numResults: exaCount, region, timeoutMs: 6000 }));
+  }
+  if (env && env.JINA_API_KEY) {
+    tasks.push(webSearchJinaApi(searchQuery, env.JINA_API_KEY, { numResults: exaCount, timeoutMs: 6500 }));
+  }
 
   if (cls.isNews) {
     tasks.push(webSearchBingNews(newsQuery, UA).then((r) => (r ? { ...r, engine: "bing_news" } : null)));
@@ -3666,7 +3678,7 @@ async function performWebSearchUncached(query, opts = {}) {
 
   if (searchMode === "deep" && fused && fused.sources && fused.sources[0] && fused.sources[0].url && !/wikipedia\.org$/i.test(fused.sources[0].domain || "")) {
     try {
-      const topFetch = await webFetchUrlPro([fused.sources[0].url], { maxCharacters: 4500, timeoutMs: 5000 });
+      const topFetch = await webFetchUrlPro([fused.sources[0].url], { maxCharacters: 4500, timeoutMs: 5000, apiKey: (env && env.JINA_API_KEY) || undefined });
       if (topFetch && topFetch.content && topFetch.content.length > 120) {
         const readerLabel = topFetch.engine === "direct_fetch" ? "Direct Page Reader" : (topFetch.engine === "jina_reader" ? "Jina Reader" : "Exa Page Reader");
         engineResults.push({
@@ -7944,7 +7956,7 @@ const answerPrompt = typeof buildMcpAnswerPrompt === "function"
         try {
           const _domLabel = _urlInfo.urls.map((u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return u; } }).join(", ");
           ultra.thinking("Reading webpage: " + _domLabel);
-          const _fetched = await webFetchUrlPro(_urlInfo.urls, { maxCharacters: 6500, timeoutMs: 7000 });
+          const _fetched = await webFetchUrlPro(_urlInfo.urls, { maxCharacters: 6500, timeoutMs: 7000, apiKey: (env2 && env2.JINA_API_KEY) || undefined });
           if (_fetched && _fetched.content && _fetched.content.length > 60) {
             streamEnginesUsed = [_fetched.engine === "direct_fetch" ? "Direct Page Reader" : (_fetched.engine === "jina_reader" ? "Jina Reader" : "Exa Page Reader")];
             streamSources = normalizeWebSources([{ title: _fetched.title || _domLabel, url: _fetched.url || _urlInfo.urls[0], snippet: _fetched.content.slice(0, 260) }]);

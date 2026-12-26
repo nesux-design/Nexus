@@ -431,7 +431,8 @@ export async function webFetchJina(url, opts = {}) {
     const res = await fetch(`${JINA_READER_BASE}${clean}`, {
       headers: {
         "Accept": "text/plain",
-        "User-Agent": DEFAULT_UA
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        ...(opts.apiKey ? { "Authorization": `Bearer ${opts.apiKey}` } : {})
       },
       signal: t.signal
     });
@@ -590,6 +591,112 @@ export async function webSearchTavilyApi(query, apiKey, opts = {}) {
   } finally { t.clear(); }
 }
 
+/** Optional authenticated Brave Search REST API (2,000 free queries/mo; activates when BRAVE_API_KEY is set). */
+export async function webSearchBraveApi(query, apiKey, opts = {}) {
+  const key = String(apiKey || "").trim();
+  const q = String(query || "").trim();
+  if (!key || !q) return null;
+  const t = makeTimeoutSignal(opts.timeoutMs || 6500);
+  try {
+    const params = new URLSearchParams({ q, count: String(Math.min(Math.max(Number(opts.numResults) || 6, 3), 10)) });
+    const res = await fetch(`https://api.search.brave.com/res/v1/web/search?${params}`, {
+      headers: { "Accept": "application/json", "X-Subscription-Token": key },
+      signal: t.signal
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const results = Array.isArray(data?.web?.results) ? data.web.results : [];
+    const sources = results.map((r) => {
+      const url = canonicalizeSearchUrl(r?.url);
+      if (!url) return null;
+      return {
+        title: decodeEntities(String(r?.title || extractDomain(url))).slice(0, 200),
+        url,
+        snippet: decodeEntities(String(r?.description || "")).replace(/\s+/g, " ").trim().slice(0, 420),
+        pubDate: r?.page_age ? String(r.page_age).slice(0, 16) : undefined,
+        engine: "brave"
+      };
+    }).filter(Boolean);
+    if (!sources.length) return null;
+    return { source: "Brave Search", engine: "brave", content: sources.map((s) => `${s.title} (${s.url}): ${s.snippet}`).join("\n\n").slice(0, 12000), sources };
+  } catch {
+    return null;
+  } finally { t.clear(); }
+}
+
+/** Optional authenticated Serper.dev Google Search API (2,500 free credits; activates when SERPER_API_KEY is set). */
+export async function webSearchSerperApi(query, apiKey, opts = {}) {
+  const key = String(apiKey || "").trim();
+  const q = String(query || "").trim();
+  if (!key || !q) return null;
+  const t = makeTimeoutSignal(opts.timeoutMs || 6500);
+  try {
+    const res = await fetch("https://google.serper.dev/search", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-API-KEY": key },
+      body: JSON.stringify({
+        q,
+        num: Math.min(Math.max(Number(opts.numResults) || 6, 3), 10),
+        gl: opts.region === "global" ? "us" : "in"
+      }),
+      signal: t.signal
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const results = Array.isArray(data?.organic) ? data.organic : [];
+    const sources = results.map((r) => {
+      const url = canonicalizeSearchUrl(r?.link);
+      if (!url) return null;
+      return {
+        title: String(r?.title || extractDomain(url)).slice(0, 200),
+        url,
+        snippet: String(r?.snippet || "").replace(/\s+/g, " ").trim().slice(0, 420),
+        pubDate: r?.date ? String(r.date).slice(0, 24) : undefined,
+        engine: "serper"
+      };
+    }).filter(Boolean);
+    if (!sources.length) return null;
+    return { source: "Serper Google Search", engine: "serper", content: sources.map((s) => `${s.title} (${s.url}): ${s.snippet}`).join("\n\n").slice(0, 12000), sources };
+  } catch {
+    return null;
+  } finally { t.clear(); }
+}
+
+/** Optional authenticated Jina Search API (s.jina.ai requires Bearer key; activates when JINA_API_KEY is set). */
+export async function webSearchJinaApi(query, apiKey, opts = {}) {
+  const key = String(apiKey || "").trim();
+  const q = String(query || "").trim();
+  if (!key || !q) return null;
+  const t = makeTimeoutSignal(opts.timeoutMs || 7000);
+  try {
+    const res = await fetch(`https://s.jina.ai/?q=${encodeURIComponent(q)}`, {
+      headers: {
+        "Accept": "application/json",
+        "Authorization": `Bearer ${key}`,
+        "X-Retain-Images": "none"
+      },
+      signal: t.signal
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const results = Array.isArray(data?.data) ? data.data : [];
+    const sources = results.slice(0, Math.min(Number(opts.numResults) || 6, 10)).map((r) => {
+      const url = canonicalizeSearchUrl(r?.url);
+      if (!url) return null;
+      return {
+        title: String(r?.title || extractDomain(url)).slice(0, 200),
+        url,
+        snippet: String(r?.description || r?.content || "").replace(/\s+/g, " ").trim().slice(0, 420),
+        engine: "jina"
+      };
+    }).filter(Boolean);
+    if (!sources.length) return null;
+    return { source: "Jina Search", engine: "jina", content: sources.map((s) => `${s.title} (${s.url}): ${s.snippet}`).join("\n\n").slice(0, 12000), sources };
+  } catch {
+    return null;
+  } finally { t.clear(); }
+}
+
 /** Races Exa web_fetch_exa + Jina Reader + SSRF-safe direct HTML fetch for ultra-fast, high-uptime reading. */
 export async function webFetchUrlPro(urls, opts = {}) {
   const list = (Array.isArray(urls) ? urls : [urls])
@@ -613,60 +720,72 @@ export async function webFetchUrlPro(urls, opts = {}) {
   }
 }
 
-/** Safe read-only diagnostic probe for Cloudflare Worker egress verification. */
+/** Safe read-only diagnostic probe for Cloudflare Worker egress verification (exact HTTP status + head). */
 export async function probeSearchEngines() {
-  const timeCall = async (name, fn) => {
+  const CHROME_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+  const timeFetch = async (name, url, init, timeoutMs = 5500) => {
     const t0 = Date.now();
+    const t = makeTimeoutSignal(timeoutMs);
     try {
-      const out = await fn();
-      return { name, ok: !!out, ms: Date.now() - t0, detail: out };
+      const r = await fetch(url, { ...init, signal: t.signal });
+      const txt = await r.text();
+      return {
+        name,
+        ok: r.ok,
+        status: r.status,
+        ms: Date.now() - t0,
+        len: txt.length,
+        head: txt.replace(/\s+/g, " ").slice(0, 140)
+      };
     } catch (e) {
-      return { name, ok: false, ms: Date.now() - t0, error: (e && e.message) || String(e) };
-    }
+      return { name, ok: false, status: 0, ms: Date.now() - t0, error: (e && e.message) || String(e) };
+    } finally { t.clear(); }
   };
   const probes = await Promise.all([
-    timeCall("exa_search", async () => {
-      const t = makeTimeoutSignal(6000);
-      try {
-        const r = await fetch(EXA_MCP_ENDPOINT, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "Accept": "application/json, text/event-stream", "User-Agent": DEFAULT_UA },
-          body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "web_search_exa", arguments: { query: "Class 9 Hindi Ganga chapter 5 summary", numResults: 3 } } }),
-          signal: t.signal
-        });
-        const txt = await r.text();
-        return { status: r.status, len: txt.length, parsedCount: parseExaSearchPayload(parseMcpJsonRpc(txt, 2))?.sources?.length || 0, head: txt.slice(0, 120) };
-      } finally { t.clear(); }
+    timeFetch("exa_search_chrome", EXA_MCP_ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Accept": "application/json, text/event-stream", "User-Agent": CHROME_UA },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "web_search_exa", arguments: { query: "Class 9 Hindi Ganga chapter 5 summary", numResults: 3 } } })
     }),
-    timeCall("exa_fetch", async () => {
-      const t = makeTimeoutSignal(6000);
-      try {
-        const r = await fetch(EXA_MCP_ENDPOINT, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "Accept": "application/json, text/event-stream", "User-Agent": DEFAULT_UA },
-          body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "web_fetch_exa", arguments: { urls: ["https://open-meteo.com/"], maxCharacters: 1500 } } }),
-          signal: t.signal
-        });
-        const txt = await r.text();
-        return { status: r.status, len: txt.length, parsedChars: parseExaFetchPayload(parseMcpJsonRpc(txt, 2), ["https://open-meteo.com/"])?.charCount || 0, head: txt.slice(0, 120) };
-      } finally { t.clear(); }
+    timeFetch("exa_fetch_chrome", EXA_MCP_ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Accept": "application/json, text/event-stream", "User-Agent": CHROME_UA },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "web_fetch_exa", arguments: { urls: ["https://open-meteo.com/"], maxCharacters: 1500 } } })
     }),
-    timeCall("jina_reader", async () => {
-      const out = await webFetchJina("https://open-meteo.com/", { maxCharacters: 1500, timeoutMs: 5500 });
-      return out ? { chars: out.charCount, title: out.title } : null;
+    timeFetch("jina_reader_chrome", "https://r.jina.ai/https://open-meteo.com/", {
+      headers: { "Accept": "text/plain", "User-Agent": CHROME_UA }
     }),
-    timeCall("hn_algolia", async () => {
-      const out = await webSearchHnAlgolia("Cloudflare Workers", { limit: 3, timeoutMs: 4500 });
-      return out ? { count: out.sources.length } : null;
+    timeFetch("jina_search_chrome", "https://s.jina.ai/?q=" + encodeURIComponent("Class 9 Hindi Ganga chapter 5"), {
+      headers: { "Accept": "text/plain", "User-Agent": CHROME_UA }
     }),
-    timeCall("stackoverflow", async () => {
-      const out = await webSearchStackOverflow("Cloudflare Workers D1", { limit: 3, timeoutMs: 4500 });
-      return out ? { count: out.sources.length } : null;
+    timeFetch("ddg_lite_post_chrome", "https://lite.duckduckgo.com/lite/", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", "User-Agent": CHROME_UA, "Accept": "text/html" },
+      body: new URLSearchParams({ q: "Class 9 Hindi Ganga chapter 5 summary" })
     }),
-    timeCall("google_news_rss", async () => {
-      const out = await webSearchGoogleNewsRss("AI news", { region: "in", lang: "en", timeoutMs: 4500 });
-      return out ? { count: out.sources.length } : null;
-    })
+    timeFetch("ddg_html_post_chrome", "https://html.duckduckgo.com/html/", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", "User-Agent": CHROME_UA, "Accept": "text/html" },
+      body: new URLSearchParams({ q: "Class 9 Hindi Ganga chapter 5 summary" })
+    }),
+    timeFetch("direct_fetch_open_meteo", "https://open-meteo.com/", {
+      headers: { "User-Agent": CHROME_UA, "Accept": "text/html,application/xhtml+xml", "Accept-Language": "en-IN,en;q=0.9" }
+    }),
+    timeFetch("hn_algolia_chrome", "https://hn.algolia.com/api/v1/search?query=Cloudflare+Workers&tags=story&hitsPerPage=3", {
+      headers: { "User-Agent": CHROME_UA, "Accept": "application/json" }
+    }, 4500),
+    timeFetch("stackoverflow_chrome", "https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&site=stackoverflow&pagesize=3&q=Cloudflare+Workers+D1", {
+      headers: { "User-Agent": CHROME_UA, "Accept": "application/json" }
+    }, 4500),
+    timeFetch("google_news_rss_chrome", "https://news.google.com/rss/search?q=AI+news&hl=en-IN&gl=IN&ceid=IN:en", {
+      headers: { "User-Agent": CHROME_UA, "Accept": "application/rss+xml, application/xml, text/xml" }
+    }, 4500),
+    timeFetch("bing_news_rss_chrome", "https://www.bing.com/news/search?q=AI+news&format=RSS", {
+      headers: { "User-Agent": CHROME_UA, "Accept": "application/rss+xml, application/xml, text/xml" }
+    }, 4500),
+    timeFetch("wikipedia_en", "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=Open-Meteo&format=json", {
+      headers: { "User-Agent": "NexusAI/9.0 (research; +https://nexus-a1.apikeyakhilka.workers.dev)", "Accept": "application/json" }
+    }, 4500)
   ]);
   return probes;
 }
