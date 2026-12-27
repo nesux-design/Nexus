@@ -3842,14 +3842,8 @@ async function performWebSearchUncached(query, opts = {}) {
   if (hasTavilyKey) {
     tasks.push(searchWithRotatingKey("tavily", webSearchTavilyApi, searchQuery, { deep: searchMode === "deep", numResults: exaCount, timeoutMs: 6000 }));
   }
-  if (DIRECT_API_KEYS.brave.length) {
-    tasks.push(searchWithRotatingKey("brave", webSearchBraveApi, searchQuery, { numResults: exaCount, timeoutMs: 6000 }));
-  }
   if (DIRECT_API_KEYS.serper.length) {
     tasks.push(searchWithRotatingKey("serper", webSearchSerperApi, searchQuery, { numResults: exaCount, region, timeoutMs: 6000 }));
-  }
-  if (DIRECT_API_KEYS.jina.length) {
-    tasks.push(searchWithRotatingKey("jina", webSearchJinaApi, searchQuery, { numResults: exaCount, timeoutMs: 6500 }));
   }
   if (DIRECT_API_KEYS.tinyfish.length) {
     tasks.push(searchWithRotatingKey("tinyfish", webSearchTinyFishApi, searchQuery, {
@@ -3861,6 +3855,12 @@ async function performWebSearchUncached(query, opts = {}) {
       numResults: exaCount,
       timeoutMs: 6500
     }));
+  }
+  if (DIRECT_API_KEYS.jina.length) {
+    tasks.push(searchWithRotatingKey("jina", webSearchJinaApi, searchQuery, { numResults: exaCount, timeoutMs: 6500 }));
+  }
+  if (DIRECT_API_KEYS.brave.length) {
+    tasks.push(searchWithRotatingKey("brave", webSearchBraveApi, searchQuery, { numResults: exaCount, timeoutMs: 6000 }));
   }
 
   if (cls.isNews) {
