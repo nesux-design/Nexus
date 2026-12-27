@@ -220,6 +220,7 @@ import {
 } from "./features/terminal-engine.js";
 import {
   getMemorySettings,
+  withMemoryWriteLock,
   checkSensitiveMemory,
   inferMemoryCategory,
   selectActiveMemories,
@@ -2301,60 +2302,62 @@ var MemorySystem = /* @__PURE__ */ __name2(class {
   }
   async saveExplicitMemory(fact, opts) {
     if (!this.kv || !fact) return { success: false, error: "No KV or empty fact" };
-    try {
-      const settings = await getMemorySettings(this.env, this.userId);
-      if (settings.enabled === false) {
-        return { success: false, error: "Memory is disabled in your settings", code: "MEMORY_DISABLED" };
+    return await withMemoryWriteLock(this.userId, async () => {
+      try {
+        const settings = await getMemorySettings(this.env, this.userId);
+        if (settings.enabled === false) {
+          return { success: false, error: "Memory is disabled in your settings", code: "MEMORY_DISABLED" };
+        }
+        const cleanFact = String(fact).trim().substring(0, 500);
+        if (!cleanFact) return { success: false, error: "Empty fact" };
+        const guard = checkSensitiveMemory(cleanFact, settings);
+        if (guard.blocked) {
+          return { success: false, error: guard.reason, code: "SENSITIVE_MEMORY_BLOCKED", category: guard.category, hardBlock: guard.hardBlock };
+        }
+        const key = "explicit_memory:" + this.userId;
+        const existing = await this.kv.get(key, { type: "json" }) || [];
+        let userRow = { plan: "free", isPremium: false };
+        try { userRow = await getUser(this.env, this.userId); } catch (_) {}
+        const maxMem = getExplicitMemoryLimit(this.userId, userRow);
+        const now = (/* @__PURE__ */ new Date()).toISOString();
+        const slotKey = extractMemorySlot(cleanFact);
+        const norm = cleanFact.toLowerCase().replace(/\s+/g, " ");
+        const isExistingExact = existing.some((m) => m && String(m.fact || "").trim().toLowerCase().replace(/\s+/g, " ") === norm);
+        const isExistingSlot = !!slotKey && existing.some((m) => m && (m.slotKey || extractMemorySlot(m.fact)) === slotKey);
+        if (!isExistingExact && !isExistingSlot && maxMem !== Infinity && existing.length >= maxMem) {
+          return { success: false, error: "Explicit memory limit reached for your plan", code: "MEMORY_LIMIT", limit: maxMem, used: existing.length, plan: userRow.plan || "free" };
+        }
+        const keep = maxMem === Infinity ? 5000 : maxMem;
+        const merged = mergeOrUpdateMemory(existing, {
+          id: crypto.randomUUID(),
+          fact: cleanFact,
+          slotKey,
+          category: (opts && opts.category) || inferMemoryCategory(cleanFact),
+          pinned: opts && opts.pinned !== undefined ? !!opts.pinned : false,
+          paused: !!(opts && opts.paused),
+          source: (opts && opts.source) || "explicit",
+          savedAt: now,
+          updatedAt: now
+        }, keep);
+        await this.kv.put(key, JSON.stringify(merged.list));
+        if (this.vector && (!merged.deduplicated || merged.updated)) {
+          this.saveToVector(merged.memory.fact, { type: "explicit_memory", kind: "memory", memoryId: merged.memory.id, category: merged.memory.category }).catch(() => {});
+        }
+        return {
+          success: true,
+          deduplicated: !!merged.deduplicated,
+          updated: !!merged.updated,
+          replacedFact: merged.replacedFact || null,
+          memory: merged.memory,
+          total: merged.list.length,
+          limit: maxMem,
+          plan: userRow.plan || "free"
+        };
+      } catch (e) {
+        console.error("saveExplicitMemory error:", e.message);
+        return { success: false, error: e.message };
       }
-      const cleanFact = String(fact).trim().substring(0, 500);
-      if (!cleanFact) return { success: false, error: "Empty fact" };
-      const guard = checkSensitiveMemory(cleanFact, settings);
-      if (guard.blocked) {
-        return { success: false, error: guard.reason, code: "SENSITIVE_MEMORY_BLOCKED", category: guard.category, hardBlock: guard.hardBlock };
-      }
-      const key = "explicit_memory:" + this.userId;
-      const existing = await this.kv.get(key, { type: "json" }) || [];
-      let userRow = { plan: "free", isPremium: false };
-      try { userRow = await getUser(this.env, this.userId); } catch (_) {}
-      const maxMem = getExplicitMemoryLimit(this.userId, userRow);
-      const now = (/* @__PURE__ */ new Date()).toISOString();
-      const slotKey = extractMemorySlot(cleanFact);
-      const norm = cleanFact.toLowerCase().replace(/\s+/g, " ");
-      const isExistingExact = existing.some((m) => m && String(m.fact || "").trim().toLowerCase().replace(/\s+/g, " ") === norm);
-      const isExistingSlot = !!slotKey && existing.some((m) => m && (m.slotKey || extractMemorySlot(m.fact)) === slotKey);
-      if (!isExistingExact && !isExistingSlot && maxMem !== Infinity && existing.length >= maxMem) {
-        return { success: false, error: "Explicit memory limit reached for your plan", code: "MEMORY_LIMIT", limit: maxMem, used: existing.length, plan: userRow.plan || "free" };
-      }
-      const keep = maxMem === Infinity ? 5000 : maxMem;
-      const merged = mergeOrUpdateMemory(existing, {
-        id: crypto.randomUUID(),
-        fact: cleanFact,
-        slotKey,
-        category: (opts && opts.category) || inferMemoryCategory(cleanFact),
-        pinned: opts && opts.pinned !== undefined ? !!opts.pinned : false,
-        paused: !!(opts && opts.paused),
-        source: (opts && opts.source) || "explicit",
-        savedAt: now,
-        updatedAt: now
-      }, keep);
-      await this.kv.put(key, JSON.stringify(merged.list));
-      if (this.vector && (!merged.deduplicated || merged.updated)) {
-        this.saveToVector(merged.memory.fact, { type: "explicit_memory", kind: "memory", memoryId: merged.memory.id, category: merged.memory.category }).catch(() => {});
-      }
-      return {
-        success: true,
-        deduplicated: !!merged.deduplicated,
-        updated: !!merged.updated,
-        replacedFact: merged.replacedFact || null,
-        memory: merged.memory,
-        total: merged.list.length,
-        limit: maxMem,
-        plan: userRow.plan || "free"
-      };
-    } catch (e) {
-      console.error("saveExplicitMemory error:", e.message);
-      return { success: false, error: e.message };
-    }
+    });
   }
   async listExplicitMemories() {
     if (!this.kv) return [];
@@ -2367,15 +2370,17 @@ var MemorySystem = /* @__PURE__ */ __name2(class {
   }
   async forgetExplicitMemory(memoryId) {
     if (!this.kv) return { success: false, error: "No KV" };
-    try {
-      const key = "explicit_memory:" + this.userId;
-      const existing = await this.kv.get(key, { type: "json" }) || [];
-      const updated = existing.filter((m) => m.id !== memoryId);
-      await this.kv.put(key, JSON.stringify(updated));
-      return { success: true, removed: existing.length - updated.length };
-    } catch (e) {
-      return { success: false, error: e.message };
-    }
+    return await withMemoryWriteLock(this.userId, async () => {
+      try {
+        const key = "explicit_memory:" + this.userId;
+        const existing = await this.kv.get(key, { type: "json" }) || [];
+        const updated = existing.filter((m) => m.id !== memoryId);
+        await this.kv.put(key, JSON.stringify(updated));
+        return { success: true, removed: existing.length - updated.length };
+      } catch (e) {
+        return { success: false, error: e.message };
+      }
+    });
   }
   async getExplicitMemoriesText(query = "", vectorHits = []) {
     const memories = await this.listExplicitMemories();

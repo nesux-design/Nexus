@@ -19,7 +19,7 @@ import {
 import {
   checkSensitiveMemory, handleMemorySettingsUpdate, handleMemoryUpdate, handleMemoryPin,
   handleMemoryPause, handleMemorySearch, handleMemoryClear, selectActiveMemories,
-  executeDreamCycle, handleDreamReview,
+  executeDreamCycle, handleDreamReview, withMemoryWriteLock,
   saveSkillV2, handleSkillHistory, handleSkillDiff, handleSkillRollback, handleSkillExport, matchUserSkillV2,
   DOMAIN_AGENT_PACKS, handleAgentPackRun, handleAgentPackInstall
 } from "../features/claude-memory-skills.js";
@@ -276,6 +276,28 @@ test("#9 Memory Control Center + Sensitive-Topic Guard", async () => {
   const clr = await (await handleMemoryClear(env, auth, { confirm: true, keepPinned: true })).json();
   assert.equal(clr.removed, 1);
   assert.equal(clr.remaining, 1);
+});
+
+test("memory mutations serialize per account so simultaneous pin/pause changes survive", async () => {
+  const env = makeMockEnv();
+  const auth = { userId: "memory-race-user" };
+  await env.KV.put("explicit_memory:memory-race-user", JSON.stringify([
+    { id: "pin-me", fact: "Use a careful memory write queue", pinned: false, paused: false },
+    { id: "pause-me", fact: "Keep terminal logs available", pinned: false, paused: false }
+  ]));
+  await Promise.all([
+    handleMemoryPin(env, auth, { memoryId: "pin-me", pinned: true }),
+    handleMemoryPause(env, auth, { memoryId: "pause-me", paused: true })
+  ]);
+  const memories = await env.KV.get("explicit_memory:memory-race-user", { type: "json" });
+  assert.equal(memories.find((m) => m.id === "pin-me").pinned, true);
+  assert.equal(memories.find((m) => m.id === "pause-me").paused, true);
+  const order = [];
+  await Promise.all([
+    withMemoryWriteLock(auth.userId, async () => { order.push("first-start"); await new Promise((resolve) => setTimeout(resolve, 5)); order.push("first-end"); }),
+    withMemoryWriteLock(auth.userId, async () => { order.push("second"); })
+  ]);
+  assert.deepEqual(order, ["first-start", "first-end", "second"]);
 });
 
 test("#7 Dreaming Background Memory Engine (Dedup, Guard & Review Mode)", async () => {

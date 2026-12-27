@@ -149,6 +149,16 @@ test("handleTerminalPlan summarizes real command output and exit codes", async (
   assert.match(capturedPrompt, /missing vite/);
 });
 
+test("terminal summary preserves an unknown exit code instead of treating null as success", async () => {
+  let capturedPrompt = "";
+  const res = await handleTerminalPlan(
+    { goal: "Inspect a command", runtime: "cloud", summarize: true, history: [{ command: "custom-tool", stdout: "result unavailable", stderr: "", exitCode: null }] },
+    async (prompt) => { capturedPrompt = prompt; return { result: "The command result is incomplete." }; }
+  );
+  assert.equal(res.status, 200);
+  assert.match(capturedPrompt, /"exitCode":null/);
+});
+
 test("terminal summary falls back to actual output when the model summary fails", async () => {
   const res = await handleTerminalPlan(
     { goal: "Check a command", runtime: "browser", summarize: true, history: [{ command: "node check.mjs", stdout: "check failed", stderr: "", exitCode: 1 }] },

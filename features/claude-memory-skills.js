@@ -42,6 +42,26 @@ const DEFAULT_MEMORY_SETTINGS = {
 function memKey(userId) { return `explicit_memory:${userId}`; }
 function memSettingsKey(userId) { return `memory_settings:${userId}`; }
 
+// Cloudflare isolates may process concurrent requests for the same account.
+// KV has no compare-and-swap, so serialize memory read/modify/write mutations
+// per user inside the current isolate to avoid losing a sibling update.
+const memoryWriteQueues = new Map();
+export async function withMemoryWriteLock(userId, operation) {
+  const key = String(userId || "");
+  if (!key) throw new Error("A user id is required for a memory write");
+  const previous = memoryWriteQueues.get(key) || Promise.resolve();
+  let release;
+  const current = new Promise((resolve) => { release = resolve; });
+  memoryWriteQueues.set(key, current);
+  await previous.catch(() => {});
+  try {
+    return await operation();
+  } finally {
+    release();
+    if (memoryWriteQueues.get(key) === current) memoryWriteQueues.delete(key);
+  }
+}
+
 export async function getMemorySettings(env, userId) {
   const saved = await env.KV.get(memSettingsKey(userId), { type: "json" }).catch(() => null);
   return { ...DEFAULT_MEMORY_SETTINGS, ...(saved && typeof saved === "object" ? saved : {}) };
@@ -341,28 +361,30 @@ Return {"facts":[]} if nothing durable was stated. Max 2 facts.`;
     const cands = Array.isArray(parsed.facts) ? parsed.facts.slice(0, 2) : [];
     if (!cands.length) return { saved: 0 };
 
-    let list = existing.slice();
-    let saved = 0;
-    const maxMem = Number(opts.maxMem) || 200;
-    for (const c of cands) {
-      const fact = sanitizeText(c?.fact || c, 320);
-      if (!fact || fact.length < 6) continue;
-      const guard = checkSensitiveMemory(fact, settings);
-      if (guard.blocked) continue;
-      const merged = mergeOrUpdateMemory(list, {
-        fact,
-        category: sanitizeText(c?.category || inferMemoryCategory(fact), 32),
-        source: "auto"
-      }, maxMem);
-      if (!merged.deduplicated || merged.updated) {
-        list = merged.list;
-        saved++;
+    return await withMemoryWriteLock(userId, async () => {
+      const currentSettings = await getMemorySettings(env, userId);
+      if (!currentSettings.enabled || !currentSettings.autoSave) return { saved: 0, skipped: "disabled" };
+      let list = (await env.KV.get(memKey(userId), { type: "json" }).catch(() => [])) || [];
+      let saved = 0;
+      const maxMem = Number(opts.maxMem) || 200;
+      for (const c of cands) {
+        const fact = sanitizeText(c?.fact || c, 320);
+        if (!fact || fact.length < 6) continue;
+        const guard = checkSensitiveMemory(fact, currentSettings);
+        if (guard.blocked) continue;
+        const merged = mergeOrUpdateMemory(list, {
+          fact,
+          category: sanitizeText(c?.category || inferMemoryCategory(fact), 32),
+          source: "auto"
+        }, maxMem);
+        if (!merged.deduplicated || merged.updated) {
+          list = merged.list;
+          saved++;
+        }
       }
-    }
-    if (saved > 0) {
-      await env.KV.put(memKey(userId), JSON.stringify(list));
-    }
-    return { saved };
+      if (saved > 0) await env.KV.put(memKey(userId), JSON.stringify(list));
+      return { saved };
+    });
   } catch {
     return { saved: 0 };
   }
@@ -376,50 +398,54 @@ export async function handleMemorySettingsGet(env, auth) {
 
 export async function handleMemorySettingsUpdate(env, auth, body) {
   if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
-  const prev = await getMemorySettings(env, auth.userId);
-  const next = {
-    enabled: body.enabled !== undefined ? !!body.enabled : prev.enabled,
-    autoSave: body.autoSave !== undefined ? !!body.autoSave : prev.autoSave,
-    dreamingEnabled: body.dreamingEnabled !== undefined ? !!body.dreamingEnabled : prev.dreamingEnabled,
-    dreamingMode: ["auto", "review"].includes(String(body.dreamingMode || prev.dreamingMode)) ? String(body.dreamingMode || prev.dreamingMode) : prev.dreamingMode,
-    dreamIntervalHours: Math.min(Math.max(Number(body.dreamIntervalHours ?? prev.dreamIntervalHours ?? 12), 1), 168),
-    allowSensitive: body.allowSensitive !== undefined ? !!body.allowSensitive : prev.allowSensitive,
-    blockedCategories: Array.isArray(body.blockedCategories)
-      ? body.blockedCategories.slice(0, 12).map((c) => sanitizeText(c, 32))
-      : prev.blockedCategories,
-    updatedAt: nowIso()
-  };
-  await env.KV.put(memSettingsKey(auth.userId), JSON.stringify(next));
-  return jsonRes({ success: true, action: "memory_settings_update", settings: next, schemaVersion: 2 });
+  return await withMemoryWriteLock(auth.userId, async () => {
+    const prev = await getMemorySettings(env, auth.userId);
+    const next = {
+      enabled: body.enabled !== undefined ? !!body.enabled : prev.enabled,
+      autoSave: body.autoSave !== undefined ? !!body.autoSave : prev.autoSave,
+      dreamingEnabled: body.dreamingEnabled !== undefined ? !!body.dreamingEnabled : prev.dreamingEnabled,
+      dreamingMode: ["auto", "review"].includes(String(body.dreamingMode || prev.dreamingMode)) ? String(body.dreamingMode || prev.dreamingMode) : prev.dreamingMode,
+      dreamIntervalHours: Math.min(Math.max(Number(body.dreamIntervalHours ?? prev.dreamIntervalHours ?? 12), 1), 168),
+      allowSensitive: body.allowSensitive !== undefined ? !!body.allowSensitive : prev.allowSensitive,
+      blockedCategories: Array.isArray(body.blockedCategories)
+        ? body.blockedCategories.slice(0, 12).map((c) => sanitizeText(c, 32))
+        : prev.blockedCategories,
+      updatedAt: nowIso()
+    };
+    await env.KV.put(memSettingsKey(auth.userId), JSON.stringify(next));
+    return jsonRes({ success: true, action: "memory_settings_update", settings: next, schemaVersion: 2 });
+  });
 }
 
 export async function handleMemoryUpdate(env, auth, body) {
   if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
   const id = String(body.memoryId || body.id || "").trim();
   if (!id) return errRes("MEMORY_ID_REQUIRED", "memoryId is required", 400);
-  const settings = await getMemorySettings(env, auth.userId);
-  const list = (await env.KV.get(memKey(auth.userId), { type: "json" }).catch(() => [])) || [];
-  const idx = list.findIndex((m) => m && m.id === id);
-  if (idx < 0) return errRes("MEMORY_NOT_FOUND", "Memory not found", 404);
+  return await withMemoryWriteLock(auth.userId, async () => {
+    const settings = await getMemorySettings(env, auth.userId);
+    const list = (await env.KV.get(memKey(auth.userId), { type: "json" }).catch(() => [])) || [];
+    const idx = list.findIndex((m) => m && m.id === id);
+    if (idx < 0) return errRes("MEMORY_NOT_FOUND", "Memory not found", 404);
 
-  const updated = { ...list[idx] };
-  if (body.fact !== undefined) {
-    const newFact = sanitizeText(body.fact, 500);
-    if (!newFact) return errRes("FACT_REQUIRED", "fact cannot be empty", 400);
-    const guard = checkSensitiveMemory(newFact, settings);
-    if (guard.blocked) return errRes("SENSITIVE_MEMORY_BLOCKED", guard.reason, 422, { category: guard.category, hardBlock: guard.hardBlock });
-    if (newFact !== updated.fact) updated.previousFact = updated.fact;
-    updated.fact = newFact;
-    updated.slotKey = extractMemorySlot(newFact);
-    if (body.category === undefined) updated.category = inferMemoryCategory(newFact);
-  }
-  if (body.category !== undefined) updated.category = sanitizeText(body.category, 32);
-  if (body.pinned !== undefined) updated.pinned = !!body.pinned;
-  if (body.paused !== undefined) updated.paused = !!body.paused;
-  updated.updatedAt = nowIso();
-  list[idx] = updated;
-  await env.KV.put(memKey(auth.userId), JSON.stringify(list));
-  return jsonRes({ success: true, action: "memory_update", memory: updated, schemaVersion: 2 });
+    const updated = { ...list[idx] };
+    if (body.fact !== undefined) {
+      const newFact = sanitizeText(body.fact, 500);
+      if (!newFact) return errRes("FACT_REQUIRED", "fact cannot be empty", 400);
+      const guard = checkSensitiveMemory(newFact, settings);
+      if (guard.blocked) return errRes("SENSITIVE_MEMORY_BLOCKED", guard.reason, 422, { category: guard.category, hardBlock: guard.hardBlock });
+      if (newFact !== updated.fact) updated.previousFact = updated.fact;
+      updated.fact = newFact;
+      updated.slotKey = extractMemorySlot(newFact);
+      if (body.category === undefined) updated.category = inferMemoryCategory(newFact);
+    }
+    if (body.category !== undefined) updated.category = sanitizeText(body.category, 32);
+    if (body.pinned !== undefined) updated.pinned = !!body.pinned;
+    if (body.paused !== undefined) updated.paused = !!body.paused;
+    updated.updatedAt = nowIso();
+    list[idx] = updated;
+    await env.KV.put(memKey(auth.userId), JSON.stringify(list));
+    return jsonRes({ success: true, action: "memory_update", memory: updated, schemaVersion: 2 });
+  });
 }
 
 export async function handleMemoryPin(env, auth, body) {
@@ -448,11 +474,13 @@ export async function handleMemorySearch(env, auth, body) {
 export async function handleMemoryClear(env, auth, body) {
   if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
   if (body.confirm !== true) return errRes("CONFIRM_REQUIRED", "Pass confirm: true to clear memories", 400);
-  const keepPinned = body.keepPinned === true;
-  const list = (await env.KV.get(memKey(auth.userId), { type: "json" }).catch(() => [])) || [];
-  const next = keepPinned ? list.filter((m) => m && m.pinned) : [];
-  await env.KV.put(memKey(auth.userId), JSON.stringify(next));
-  return jsonRes({ success: true, action: "memory_clear", removed: list.length - next.length, remaining: next.length, schemaVersion: 2 });
+  return await withMemoryWriteLock(auth.userId, async () => {
+    const keepPinned = body.keepPinned === true;
+    const list = (await env.KV.get(memKey(auth.userId), { type: "json" }).catch(() => [])) || [];
+    const next = keepPinned ? list.filter((m) => m && m.pinned) : [];
+    await env.KV.put(memKey(auth.userId), JSON.stringify(next));
+    return jsonRes({ success: true, action: "memory_clear", removed: list.length - next.length, remaining: next.length, schemaVersion: 2 });
+  });
 }
 
 export async function handleMemoryExport(env, auth) {
@@ -510,6 +538,7 @@ export async function executeDreamCycle(env, userId, deps, opts = {}) {
     }
   }
 
+  const memorySnapshotAt = Date.now();
   const existing = (await env.KV.get(memKey(userId), { type: "json" }).catch(() => [])) || [];
   if (!snippets.length && existing.length < 2) {
     return { skipped: true, reason: "not_enough_activity" };
@@ -597,10 +626,23 @@ Max 5 newMemories, 4 patterns, 4 optimizations. Skip duplicates of existing memo
   }
 
   if (mode !== "review" && (added.length || updatedList.length || mergedCount > 0)) {
-    await env.KV.put(memKey(userId), JSON.stringify(working.slice(-200)));
+    await withMemoryWriteLock(userId, async () => {
+      const latest = (await env.KV.get(memKey(userId), { type: "json" }).catch(() => [])) || [];
+      let next = Array.isArray(latest) ? latest : [];
+      for (const proposal of [...updatedList, ...added]) {
+        const slotKey = proposal.slotKey || extractMemorySlot(proposal.fact);
+        const currentSlot = slotKey ? next.find((m) => (m?.slotKey || extractMemorySlot(m?.fact)) === slotKey) : null;
+        const currentUpdatedAt = Date.parse(currentSlot?.updatedAt || currentSlot?.savedAt || "") || 0;
+        if (currentSlot && currentUpdatedAt > memorySnapshotAt) continue;
+        next = mergeOrUpdateMemory(next, proposal, 200).list;
+      }
+      await env.KV.put(memKey(userId), JSON.stringify(next.slice(-200)));
+    });
   } else if (mode === "review" && pending.length) {
-    const prevPend = await readIndex(env.KV, dreamPendingKey(userId));
-    await env.KV.put(dreamPendingKey(userId), JSON.stringify([...pending, ...prevPend].slice(0, 30)));
+    await withMemoryWriteLock(userId, async () => {
+      const prevPend = await readIndex(env.KV, dreamPendingKey(userId));
+      await env.KV.put(dreamPendingKey(userId), JSON.stringify([...pending, ...prevPend].slice(0, 30)));
+    });
   }
 
   const report = {
@@ -667,18 +709,20 @@ export async function handleDreamReview(env, auth, body) {
   if (!id || !["approve", "dismiss"].includes(decision)) {
     return errRes("INVALID_REVIEW", "candidateId and decision ('approve'|'dismiss') required", 400);
   }
-  const pending = await readIndex(env.KV, dreamPendingKey(auth.userId));
-  const item = pending.find((p) => p && p.id === id);
-  if (!item) return errRes("CANDIDATE_NOT_FOUND", "Pending dreamed memory not found", 404);
-  const nextPending = pending.filter((p) => p && p.id !== id);
-  await env.KV.put(dreamPendingKey(auth.userId), JSON.stringify(nextPending));
+  return await withMemoryWriteLock(auth.userId, async () => {
+    const pending = await readIndex(env.KV, dreamPendingKey(auth.userId));
+    const item = pending.find((p) => p && p.id === id);
+    if (!item) return errRes("CANDIDATE_NOT_FOUND", "Pending dreamed memory not found", 404);
+    const nextPending = pending.filter((p) => p && p.id !== id);
+    await env.KV.put(dreamPendingKey(auth.userId), JSON.stringify(nextPending));
 
-  if (decision === "approve") {
-    const existing = (await env.KV.get(memKey(auth.userId), { type: "json" }).catch(() => [])) || [];
-    const merged = mergeOrUpdateMemory(existing, { ...item, source: "dreaming" }, 200);
-    await env.KV.put(memKey(auth.userId), JSON.stringify(merged.list));
-  }
-  return jsonRes({ success: true, action: "dream_review", decision, id, remainingPending: nextPending.length, schemaVersion: 2 });
+    if (decision === "approve") {
+      const existing = (await env.KV.get(memKey(auth.userId), { type: "json" }).catch(() => [])) || [];
+      const merged = mergeOrUpdateMemory(existing, { ...item, source: "dreaming" }, 200);
+      await env.KV.put(memKey(auth.userId), JSON.stringify(merged.list));
+    }
+    return jsonRes({ success: true, action: "dream_review", decision, id, remainingPending: nextPending.length, schemaVersion: 2 });
+  });
 }
 
 export async function runDueDreaming(env, deps) {

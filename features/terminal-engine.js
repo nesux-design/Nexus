@@ -377,7 +377,7 @@ export async function handleTerminalPlan(body, runLLM, corsHeaders = {}) {
     const evidence = history.map((h, i) => ({
       step: i + 1,
       command: String(h?.command || "").slice(0, 300),
-      exitCode: Number.isFinite(Number(h?.exitCode)) ? Number(h.exitCode) : null,
+      exitCode: h?.exitCode !== null && h?.exitCode !== undefined && Number.isFinite(Number(h.exitCode)) ? Number(h.exitCode) : null,
       stdout: String(h?.stdout || "").slice(0, 2200),
       stderr: String(h?.stderr || "").slice(0, 1000)
     }));

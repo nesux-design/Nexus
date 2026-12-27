@@ -8,7 +8,7 @@
     "dev": "wrangler dev",
     "tail": "wrangler tail",
     "test": "node scripts/verify-ai-upgrade.mjs",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "npm --prefix web run build && node scripts/check-worker-syntax.mjs"
   },
   "author": "Akhil Jaiswal",
   "license": "MIT",
