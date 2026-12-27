@@ -102,6 +102,20 @@ export function cleanErrorText(raw: string, status: number): string {
   return s.slice(0, 260);
 }
 
+export class NexusApiError extends Error {
+  code?: string;
+  status: number;
+  payload: any;
+
+  constructor(message: string, status: number, payload: any = {}) {
+    super(message);
+    this.name = "NexusApiError";
+    this.code = typeof payload?.code === "string" ? payload.code : undefined;
+    this.status = status;
+    this.payload = payload;
+  }
+}
+
 export async function api<T = any>(payload: Record<string, any>, signal?: AbortSignal): Promise<T> {
   try {
     const res = await fetch("/api", {
@@ -288,7 +302,7 @@ export async function streamChatSSE(
     const txt = await res.text().catch(() => "");
     let obj: any = { error: cleanErrorText(txt, res.status) };
     try { obj = JSON.parse(txt); } catch {}
-    throw new Error(obj.error || obj.message || `HTTP ${res.status}`);
+    throw new NexusApiError(obj.error || obj.message || `HTTP ${res.status}`, res.status, obj);
   }
 
   const ct = res.headers.get("Content-Type") || "";

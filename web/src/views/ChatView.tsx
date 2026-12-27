@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowDown, ArrowUp, BookOpen, Check, Copy, Database, Download, ExternalLink, Pencil,
-  EyeOff, FileSpreadsheet, FileText, Globe, Headphones, Image as ImageIcon,
+  Eye, EyeOff, FileSpreadsheet, FileText, Globe, Headphones, Image as ImageIcon,
   Layers, Mic, Paperclip, PanelRightOpen, Plus, QrCode, RefreshCw, Scale, Search,
   ShieldCheck, SlidersHorizontal, Sparkles, Square, TerminalSquare, ThumbsDown, ThumbsUp,
   Volume2, Wand2, X, Brain
 } from "lucide-react";
 import {
   api, copyText, downloadMediaUrl, downloadTextFile, extractImageFromPayload,
-  fileToBase64, formatNexusModel, streamChatSSE, uid
+  fileToBase64, formatNexusModel, NexusApiError, streamChatSSE, uid
 } from "../lib/api";
 import { type NexusPrefs, playCompletionChime, speakWithPrefs } from "../lib/prefs";
 import type {
@@ -23,7 +23,7 @@ import { Markdown } from "../components/Markdown";
 import { ConnectorLogo } from "../components/ConnectorLogo";
 import {
   ActionCardWidget, ClarifyWidget, CouncilGrid, DiffBlock,
-  FileDownloadCard, FlashcardsWidget, McpAuthCard, QuizWidget, SourcesStrip,
+  FileDownloadCard, FlashcardsWidget, McpAuthCard, PremiumUpgradeCard, QuizWidget, SourcesStrip,
   TerminalApprovalCard, ThinkingTimeline
 } from "../components/ChatWidgets";
 
@@ -46,6 +46,7 @@ interface Props {
   clearPendingPrompt: () => void;
   onOpenConnect?: () => void;
   mcpRefresh?: number;
+  onOpenPlans?: () => void;
   toast: ToastFn;
 }
 
@@ -166,6 +167,40 @@ function sanitizeAuthText(text: string, hasAuthCard: boolean): string {
   return cleaned || "Authorize this app to continue.";
 }
 
+function premiumOfferFrom(data: any): { reason: string; limitType?: string } | undefined {
+  const code = String(data?.code || "").toUpperCase();
+  if (!new Set(["USAGE_LIMIT", "CREDITS_EXHAUSTED", "IMAGE_LIMIT", "VOICE_LIMIT"]).has(code)) return undefined;
+  return {
+    reason: String(data?.error || data?.message || "You’ve reached the current usage limit for this feature."),
+    limitType: typeof data?.limitType === "string" ? data.limitType : undefined
+  };
+}
+
+async function listCloudWorkspacePaths(runSessionId: string): Promise<string[]> {
+  try {
+    const data = await api({ action: "terminal_files", op: "list", path: "/workspace", sessionId: runSessionId });
+    return Array.isArray(data?.files)
+      ? data.files.map((file: any) => String(file?.path || "")).filter(Boolean).slice(0, 250)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+async function readCloudHtmlArtifacts(runSessionId: string): Promise<Array<{ name: string; path: string; size: number; content: string }>> {
+  const paths = (await listCloudWorkspacePaths(runSessionId)).filter((path) => /\.html?$/i.test(path)).slice(0, 8);
+  const files = await Promise.all(paths.map(async (path) => {
+    try {
+      const data = await api({ action: "terminal_files", op: "read", path, sessionId: runSessionId });
+      if (typeof data?.content !== "string" || data.content.length > 512 * 1024) return null;
+      return { name: path.split("/").pop() || path, path, size: Number(data.size) || data.content.length, content: data.content };
+    } catch {
+      return null;
+    }
+  }));
+  return files.filter((file): file is { name: string; path: string; size: number; content: string } => Boolean(file));
+}
+
 const MODE_LABELS: Record<ChatMode, string> = {
   chat: "Auto",
   big_brain: "Think",
@@ -179,7 +214,7 @@ export function ChatView({
   messages, setMessages, sessionId, conversationId, setConversationId,
   temporary, setTemporary, projectId, onClearProject, onSendToStudio,
   prefs, onOpenArtifact, onChatSaved, onRefreshQuota,
-  pendingPrompt, clearPendingPrompt, onOpenConnect, mcpRefresh = 0, toast
+  pendingPrompt, clearPendingPrompt, onOpenConnect, onOpenPlans, mcpRefresh = 0, toast
 }: Props) {
   const [input, setInput] = useState("");
   const [mode, setMode] = useState<ChatMode>(prefs.defaultMode || "chat");
@@ -314,14 +349,15 @@ export function ChatView({
       }
 
       let finalText = "";
+      let reachedStepLimit = false;
       for (let stepNum = history.length + 1; stepNum <= maxSteps; stepNum++) {
         if (abortRef.current?.signal.aborted) {
-          finalText = finalText || "Execution stopped.";
+          finalText = finalText || "Execution stopped by request.";
           break;
         }
         const fileList = rt === "browser"
           ? sharedBrowserShell.fs.listWorkspaceEntries("/workspace").map((f) => f.path)
-          : [];
+          : await listCloudWorkspacePaths(sessionId);
         const plan = await api({
           action: "terminal_plan",
           goal,
@@ -412,12 +448,45 @@ export function ChatView({
           setLoading(false);
           return;
         }
+        if (stepNum === maxSteps) reachedStepLimit = true;
       }
 
       if (!finalText) {
         finalText = history.length
-          ? `Executed ${history.length} step${history.length === 1 ? "" : "s"} in ${rt === "cloud" ? "Cloud Linux" : "Local Sandbox"}. Expand the trace above to inspect full output.`
+          ? reachedStepLimit
+            ? `Reached the ${maxSteps}-command execution limit. The task may be unfinished; inspect the command results below.`
+            : `Ran ${history.length} command${history.length === 1 ? "" : "s"} in ${rt === "cloud" ? "Cloud Linux" : "Local Sandbox"}.`
           : "No commands were run.";
+      }
+
+      if (history.length) {
+        pushStep({ title: "Summarizing command results", status: "running" });
+        let summary: any = null;
+        try {
+          summary = await api({
+            action: "terminal_plan",
+            summarize: true,
+            goal,
+            runtime: rt,
+            history,
+            executionNote: finalText
+          });
+        } catch (summaryErr: any) {
+          const failed = history.filter((h) => h.exitCode !== 0);
+          const last = history[history.length - 1];
+          const output = String(last?.stdout || last?.stderr || "").trim().slice(0, 700);
+          summary = {
+            success: true,
+            message: `${history.length} command${history.length === 1 ? "" : "s"} ran. ${failed.length ? `${failed.length} failed; the last exit code was ${last?.exitCode ?? "unknown"}.` : "All commands exited successfully."}${output ? `\n\nLatest command output:\n\n\`${output.replace(/`/g, "'")}\`` : ""}${finalText ? `\n\nExecution note: ${finalText}` : ""}`
+          };
+          console.warn("Terminal summary endpoint unavailable", summaryErr?.message || summaryErr);
+        }
+        if (summary?.success && typeof summary.message === "string" && summary.message.trim()) {
+          finalText = summary.message.trim();
+          pushStep({ title: "Terminal results summarized", status: "done" });
+        } else {
+          pushStep({ title: "Terminal results summarized", detail: "Showing captured command output", status: "done" });
+        }
       }
 
       const changedFiles: Array<{ name: string; path: string; size: number; content: string }> = [];
@@ -427,6 +496,12 @@ export function ChatView({
             changedFiles.push({ name: k.split("/").pop() || k, path: k, size: v.length, content: v });
           }
         }
+      } else {
+        changedFiles.push(...await readCloudHtmlArtifacts(sessionId));
+      }
+      const htmlPreview = changedFiles.find((file) => /^index\.html?$/i.test(file.name)) || changedFiles.find((file) => /\.html?$/i.test(file.name));
+      if (htmlPreview && prefs.autoOpenArtifacts) {
+        onOpenArtifact({ title: htmlPreview.name, kind: "html", content: htmlPreview.content });
       }
 
       const elapsed = Date.now() - t0;
@@ -599,7 +674,7 @@ export function ChatView({
           onRefreshQuota();
         } else {
           const errText = d?.error || "Image generation failed.";
-          setMessages((prev) => prev.map((m) => (m.id === aiId ? { ...m, content: `Image error: ${errText}`, streaming: false } : m)));
+          setMessages((prev) => prev.map((m) => (m.id === aiId ? { ...m, content: `Image error: ${errText}`, premiumOffer: premiumOfferFrom(d), streaming: false } : m)));
           toast(errText, "err");
         }
       } catch (err: any) {
@@ -713,6 +788,7 @@ export function ChatView({
               disagreements: Array.isArray(data?.disagreements) ? data.disagreements : [],
               keyTakeaways: Array.isArray(data?.keyTakeaways) ? data.keyTakeaways : [],
               confidence: typeof data?.confidence === "number" ? data.confidence : undefined,
+              premiumOffer: premiumOfferFrom(data),
               card: data?.card,
               clarify: Array.isArray(data?.questions) && data?.intent === "clarify" ? data.questions : undefined,
               flashcards: Array.isArray(data?.cards) && data?.intent === "flashcards" ? data.cards : undefined,
@@ -773,9 +849,10 @@ export function ChatView({
       );
     } catch (err: any) {
       if (err?.name !== "AbortError") {
+        const offer = premiumOfferFrom(err instanceof NexusApiError ? err.payload : err);
         setMessages((prev) =>
           prev.map((m) =>
-            m.id === aiId ? { ...m, content: `Error: ${err?.message || "Request failed"}`, streaming: false } : m
+            m.id === aiId ? { ...m, content: err instanceof NexusApiError ? err.message : `Error: ${err?.message || "Request failed"}`, premiumOffer: offer, streaming: false } : m
           )
         );
         toast(err?.message || "Request failed", "err");
@@ -1359,6 +1436,13 @@ export function ChatView({
                 ) : m.content ? (
                   <Markdown text={sanitizeAuthText(m.content, Boolean(m.authorizeUrl))} serif={prefs.proseFont === "serif"} sources={m.sources} onOpenArtifact={onOpenArtifact} toast={toast} />
                 ) : null}
+                {m.premiumOffer && (
+                  <PremiumUpgradeCard
+                    reason={m.premiumOffer.reason}
+                    onViewPlans={onOpenPlans || (() => {})}
+                    onDismiss={() => setMessages((prev) => prev.map((x) => x.id === m.id ? { ...x, premiumOffer: undefined } : x))}
+                  />
+                )}
                 {m.streaming && m.content && <span className="nx-stream-dot" />}
 
                 {m.agents && m.agents.length > 0 && (
@@ -1407,14 +1491,24 @@ export function ChatView({
                 {m.terminalFiles && m.terminalFiles.length > 0 && (
                   <div className="nx-row" style={{ gap: 6, flexWrap: "wrap" }}>
                     {m.terminalFiles.map((tf) => (
-                      <button
-                        key={tf.path}
-                        className="nx-chip"
-                        title={`Download ${tf.path}`}
-                        onClick={() => downloadTextFile(tf.name, tf.content || "")}
-                      >
-                        <Download size={11} /> {tf.name} ({tf.size}B)
-                      </button>
+                      <span key={tf.path} className="nx-row-nowrap" style={{ gap: 4 }}>
+                        <button
+                          className="nx-chip"
+                          title={`Download ${tf.path}`}
+                          onClick={() => downloadTextFile(tf.name, tf.content || "")}
+                        >
+                          <Download size={11} /> {tf.name} ({tf.size}B)
+                        </button>
+                        {/\.html?$/i.test(tf.name) && typeof tf.content === "string" && (
+                          <button
+                            className="nx-chip accent"
+                            title={`Preview ${tf.name} in the artifact pane`}
+                            onClick={() => onOpenArtifact({ title: tf.name, kind: "html", content: tf.content || "" })}
+                          >
+                            <Eye size={11} /> Preview
+                          </button>
+                        )}
+                      </span>
                     ))}
                   </div>
                 )}

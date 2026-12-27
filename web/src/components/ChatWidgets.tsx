@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import {
-  AlertTriangle, Brain, Check, ChevronDown, ChevronRight, Copy, Database, Download, ExternalLink, Globe,
+  AlertTriangle, Brain, Check, ChevronDown, ChevronRight, Copy, CreditCard, Database, Download, ExternalLink, Globe,
   Image as ImageIcon, Loader2, Lock, MapPin, MessageSquare, Play, Plug, RotateCw,
   Scale, ShieldAlert, ShieldCheck, Sparkles, TerminalSquare, Wrench, CheckCircle2, XCircle
 } from "lucide-react";
@@ -476,6 +476,30 @@ export function ClarifyWidget({
         Continue with answers
       </button>
     </div>
+  );
+}
+
+export function PremiumUpgradeCard({
+  reason,
+  onViewPlans,
+  onDismiss
+}: {
+  reason: string;
+  onViewPlans: () => void;
+  onDismiss: () => void;
+}) {
+  return (
+    <section className="nx-premium-offer" aria-label="Plan options">
+      <div className="nx-premium-offer-icon"><CreditCard size={17} /></div>
+      <div className="nx-premium-offer-copy">
+        <strong>Keep going with a plan that fits</strong>
+        <span>{reason}</span>
+      </div>
+      <div className="nx-premium-offer-actions">
+        <button type="button" className="nx-btn primary sm" onClick={onViewPlans}>View plans</button>
+        <button type="button" className="nx-btn sm" onClick={onDismiss}>Dismiss</button>
+      </div>
+    </section>
   );
 }
 

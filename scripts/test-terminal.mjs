@@ -103,6 +103,42 @@ test("handleTerminalPlan classifies AI-proposed commands and flags dangerous one
   assert.equal(data.needsApproval, true);
 });
 
+test("handleTerminalPlan summarizes real command output and exit codes", async () => {
+  let capturedPrompt = "";
+  const res = await handleTerminalPlan(
+    {
+      goal: "Run the project tests",
+      runtime: "cloud",
+      summarize: true,
+      history: [
+        { command: "npm test", stdout: "2 tests passed", stderr: "", exitCode: 0 },
+        { command: "npm run build", stdout: "", stderr: "missing vite", exitCode: 127 }
+      ]
+    },
+    async (prompt) => {
+      capturedPrompt = prompt;
+      return { result: "The tests passed. The build failed because Vite is missing (exit 127)." };
+    }
+  );
+  const data = await res.json();
+  assert.equal(data.success, true);
+  assert.match(data.message, /tests passed/i);
+  assert.match(data.message, /Vite is missing/);
+  assert.match(capturedPrompt, /"exitCode":127/);
+  assert.match(capturedPrompt, /missing vite/);
+});
+
+test("terminal summary falls back to actual output when the model summary fails", async () => {
+  const res = await handleTerminalPlan(
+    { goal: "Check a command", runtime: "browser", summarize: true, history: [{ command: "node check.mjs", stdout: "check failed", stderr: "", exitCode: 1 }] },
+    async () => { throw new Error("provider unavailable"); }
+  );
+  const data = await res.json();
+  assert.match(data.message, /1 command ran/i);
+  assert.match(data.message, /exit code was 1/i);
+  assert.match(data.message, /check failed/);
+});
+
 test("renderTerminalRuntimeHtml ships isolated Pyodide auto-packages, matplotlib PNG capture & JS bridge", () => {
   const html = renderTerminalRuntimeHtml();
   assert.ok(html.includes("pyodide.js"));

@@ -59,6 +59,38 @@ const STOP_WORDS = new Set([
   "board", "cbse", "ncert", "icse", "pdf"
 ]);
 
+const PERSON_QUERY_STOP_WORDS = new Set([
+  "a", "an", "the", "my", "our", "your", "their", "someone", "anyone", "person", "people",
+  "father", "dad", "papa", "mother", "mom", "mummy", "brother", "sister", "friend", "bhai", "behen"
+]);
+
+export function classifyPersonLookup(query) {
+  const q = String(query || "").trim();
+  if (!q || q.length > 500) return { isPersonLookup: false, isRealPhotoLookup: false, target: "" };
+  const targetAfterPrefix = q.match(/^(?:who\s+(?:is|was|are)|who's|biography\s+(?:of|for)|profile\s+of|age\s+of|how\s+old\s+is|tell\s+me\s+about|details\s+about|about)\s+(.+)$/i)?.[1]
+    || q.match(/^(?:when|where)\s+was\s+(.+?)\s+born\b/i)?.[1];
+  const targetBeforeSuffix = q.match(/^(.+?)\s+(?:kaun\s+hai|kaun\s+tha|ke\s+baare\s+mein|ke\s+bare\s+me(?:in)?|ki\s+(?:age|umar)(?:\s+kya\s+hai)?)\s*[?!.]*$/i)?.[1];
+  const personTarget = String(targetAfterPrefix || targetBeforeSuffix || "").replace(/[?!.]+$/, "").replace(/^(?:the|a|an)\s+/i, "").trim();
+  const firstTargetWord = personTarget.match(/[\p{L}\p{M}][\p{L}\p{M}'’.-]*/u)?.[0]?.toLowerCase() || "";
+  const isPersonLookup = !!personTarget && !PERSON_QUERY_STOP_WORDS.has(firstTargetWord);
+  const visualNoun = "(?:photo|picture|image|pic|tasveer|tasvir|logo)";
+  const realWord = "(?:real|actual|verified|official|original|asli)";
+  const visualTarget = q.match(new RegExp(`\\b${realWord}\\s+${visualNoun}\\s+(?:of|for|ki|ka|ke)\\s+(.+)$`, "i"))?.[1]
+    || q.match(new RegExp(`\\b(?:find|show|search\\s+for|get|display|give)\\s+(?:me\\s+)?(?:a\\s+)?(?:${realWord}\\s+)?${visualNoun}\\s+(?:of|for|ki|ka|ke)\\s+(.+)$`, "i"))?.[1]
+    || q.match(new RegExp(`\\b(?:find|show|search\\s+for|get|display)\\s+(?:me\\s+)?(?:the\\s+)?(.+?)\\s+${visualNoun}\\s*[?!.]*$`, "i"))?.[1]
+    || q.match(new RegExp(`\\b${visualNoun}\\s+(?:of|for)\\s+(.+?)\\s+${realWord}\\b`, "i"))?.[1]
+    || q.match(new RegExp(`^${visualNoun}\\s+(?:of|for)\\s+(.+?)\\s*[?!.]*$`, "i"))?.[1]
+    || q.match(new RegExp(`^(.+?)\\s+(?:ki|ka|ke)\\s+${realWord}\\s+${visualNoun}\\s*[?!.]*$`, "i"))?.[1]
+    || q.match(new RegExp(`^(.+?)\\s+(?:ki|ka|ke)\\s+${visualNoun}\\s*[?!.]*$`, "i"))?.[1];
+  const realPhotoTarget = String(visualTarget || "").replace(/[?!.]+$/, "").replace(/^(?:the|a|an)\s+/i, "").trim();
+  const isRealPhotoLookup = !!realPhotoTarget
+    && !/^(?:my|our|your|their|mere|meri|mera|hamare|hamari|tumhare|tumhari|father|dad|papa|mother|mom|mummy|brother|sister|friend|bhai|behen)\b/i.test(realPhotoTarget)
+    && !/^(?:how\s+to|how\s+do|can\s+you|make|create|design|draw|generate|bana|banao|banado)\b/i.test(realPhotoTarget)
+    && !(/\b(?:generate|create|make|draw|design|paint|illustrate|sketch)\b/i.test(q) && !new RegExp(`\\b${realWord}\\b`, "i").test(q));
+  const target = isRealPhotoLookup ? realPhotoTarget : personTarget;
+  return { isPersonLookup: (isPersonLookup && !/^(?:my|our|your|their|mere|meri|mera|hamare|hamari|tumhare|tumhari)\b/i.test(personTarget)) || isRealPhotoLookup, isRealPhotoLookup, target };
+}
+
 export function decodeEntities(str) {
   return String(str || "")
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
@@ -147,15 +179,19 @@ export function classifySearchQuery(query) {
   const isWeather = /\b(weather|temperature|temp|baarish|mausam|aaj ka mausam|forecast|humidity)\b/i.test(q);
   const isNews = !isEvergreenEdu && /\b(news|breaking|headline|headlines|score|match|cricket|ipl|election|price|stock|share|crypto|bitcoin|today|aaj|abhi|current events|recent news|live update|launched|released|announcement|this week|yesterday)\b/i.test(q);
   const isComparison = /\b(vs\.?|versus|compare|comparison|difference between|better than|pros and cons|alternatives?)\b/i.test(q);
+  const personLookup = classifyPersonLookup(q);
   const isTech = /\b(cloudflare|workers?|d1|kv|vectorize|postgres|supabase|firebase|react|next\.?js|vite|typescript|javascript|python|rust|go|kotlin|compose|android|docker|kubernetes|linux|api|sdk|npm|pnpm|sql|graphql|rest|oauth|mcp|jwt|error|exception|bug|fix|benchmark|latency|performance|github|git|css|html|tailwind)\b/i.test(lower);
   const hasDevanagari = /[\u0900-\u097F]/.test(q);
   const isHinglish = /\b(aaj|abhi|kya|kaise|kahan|kaun|kab|kyon|kyo|bhai|yaar|batao|bata|karo|karke|mujhe|mera|meri|mere|mein|hai|hain|aur|nahi|nhi|samjhao|saransh|paath|khabar|samachar)\b/i.test(lower);
   const isIndianOrHindi = hasDevanagari || isHinglish || /\b(india|indian|bharat|hindi|ncert|cbse|icse|up\s*board|jee|neet|upsc|ipl|rupee|inr|delhi|mumbai|lucknow|bangalore|bengaluru|jaipur|hyderabad|chennai|kolkata|pune)\b/i.test(lower);
 
-  const cleanQuery = q
+  const baseCleanQuery = q
     .replace(/\b(web\s*search|google\s*search|online\s*search|internet\s*(?:par|pe|search)|search\s*karke|search\s*karo|karke\s*do|khojo|khoj\s*na|google\s*it)\b/ig, " ")
     .replace(/\s+/g, " ")
     .trim() || q;
+  const cleanQuery = personLookup.target
+    ? (personLookup.isRealPhotoLookup ? `${personLookup.target} official photo` : `${personLookup.target} biography profile`)
+    : baseCleanQuery;
 
   const wikiQuery = cleanQuery
     .replace(/\b(today|breaking|right now|latest|new|summary|do|ka|ki|ke|ko|se|mein|batao|bata)\b/ig, " ")
@@ -164,6 +200,7 @@ export function classifySearchQuery(query) {
 
   let kind = "general";
   if (isSchoolTextbook) kind = "textbook";
+  else if (personLookup.isPersonLookup) kind = "person";
   else if (isNews) kind = "news";
   else if (isComparison) kind = "comparison";
   else if (isTech) kind = "coding";
@@ -177,6 +214,8 @@ export function classifySearchQuery(query) {
     isTech,
     isWeather,
     isComparison,
+    isPersonLookup: personLookup.isPersonLookup,
+    isRealPhotoLookup: personLookup.isRealPhotoLookup,
     hasDevanagari,
     isHinglish,
     isIndianOrHindi,
@@ -198,6 +237,9 @@ export function buildSearchObjective(query, kind = "general", region = "in") {
   }
   if (kind === "comparison") {
     return "Find factual side-by-side comparisons with real metrics, pricing, limits, strengths, trade-offs, and developer experiences." + regionNote;
+  }
+  if (kind === "person") {
+    return "Verify the person's identity and relevant facts using reliable primary or reputable sources. Distinguish confirmed facts from uncertain matches, and do not substitute a similarly named person." + regionNote;
   }
   if (kind === "edu") {
     return "Find accurate, well-structured explanations, definitions, dates, and reliable educational references." + regionNote;

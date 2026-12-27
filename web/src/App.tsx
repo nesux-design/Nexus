@@ -683,6 +683,7 @@ export function App() {
                   pendingPrompt={pendingPrompt}
                   clearPendingPrompt={() => setPendingPrompt(null)}
                   onOpenConnect={() => navigate("connect")}
+                  onOpenPlans={() => { setSettingsInitTab("plans"); navigate("settings"); }}
                   mcpRefresh={mcpRefresh}
                   toast={toast}
                 />

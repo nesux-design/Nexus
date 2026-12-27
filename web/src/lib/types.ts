@@ -159,6 +159,7 @@ export interface ChatMessage {
   memoriesUsed?: number;
   memoryPreview?: string[];
   enginesUsed?: string[];
+  premiumOffer?: { reason: string; limitType?: string };
   terminalApproval?: {
     command: string;
     reason: string;

@@ -317,6 +317,40 @@ export async function handleTerminalPlan(body, runLLM, corsHeaders = {}) {
   const history = Array.isArray(body?.history) ? body.history.slice(-10) : [];
   const autoPackages = body?.autoPackages !== false;
 
+  // The terminal trace is useful for inspection, but the chat answer must also
+  // explain what the actual commands did. Build that answer only from captured
+  // execution results, never from the proposed plan.
+  if (body?.summarize === true) {
+    if (!history.length) {
+      return jsonRes({ success: true, done: true, message: "No commands were run.", schemaVersion: 2 }, 200, corsHeaders);
+    }
+    const evidence = history.map((h, i) => ({
+      step: i + 1,
+      command: String(h?.command || "").slice(0, 300),
+      exitCode: Number.isFinite(Number(h?.exitCode)) ? Number(h.exitCode) : null,
+      stdout: String(h?.stdout || "").slice(0, 2200),
+      stderr: String(h?.stderr || "").slice(0, 1000)
+    }));
+    const executionNote = String(body?.executionNote || "").slice(0, 1000);
+    const prompt = `Summarize this terminal task for the user in their language. Use only the execution evidence below. State what succeeded, what failed (including non-zero exit codes), and the most useful output. Do not claim a test, file change, or deployment happened unless the evidence shows it. Include the execution note when it describes a blocked or unfinished step. Be concise and do not repeat the full transcript.\n\nTask: ${goal.slice(0, 1200)}\nRuntime: ${runtime}\nExecution note: ${executionNote || "none"}\nExecution evidence (JSON):\n${JSON.stringify(evidence)}`;
+    try {
+      const out = await runLLM(prompt);
+      const summary = String(typeof out === "string" ? out : (out?.result || out?.text || "")).trim();
+      if (summary) return jsonRes({ success: true, done: true, message: summary.slice(0, 6000), schemaVersion: 2 }, 200, corsHeaders);
+    } catch (e) {
+      console.error("terminal result summary", e?.message || e);
+    }
+    const last = evidence[evidence.length - 1];
+    const output = String(last.stdout || last.stderr || "").trim().slice(0, 700);
+    const failed = evidence.filter((h) => h.exitCode !== 0);
+    return jsonRes({
+      success: true,
+      done: true,
+      message: `${evidence.length} command${evidence.length === 1 ? "" : "s"} ran in ${runtime === "cloud" ? "Cloud Linux" : "Local Sandbox"}. ${failed.length ? `${failed.length} command${failed.length === 1 ? "" : "s"} failed; the last exit code was ${last.exitCode}.` : "All commands exited successfully."}${output ? `\n\nLast output:\n\n\`${output.replace(/`/g, "'")}\`` : ""}`,
+      schemaVersion: 2
+    }, 200, corsHeaders);
+  }
+
   const envDesc = runtime === "cloud"
     ? "Ubuntu Linux container (bash, python3, pip, node 22, npm, pnpm, tsx, tsc, esbuild, git, curl, wget, jq, rg, fd, tree, sqlite3, ffmpeg, imagemagick, gcc/g++, make; Python: numpy, pandas, scipy, matplotlib, seaborn, scikit-learn, sympy, pillow, opencv, pypdf, python-docx, openpyxl, python-pptx, reportlab, bs4, lxml, requests, httpx, pytest). Keep commands non-interactive."
     : `Integrated Local Sandbox at /workspace (persistent IndexedDB). Commands: ls, cd, pwd, cat (with heredocs cat > file << 'EOF' ... EOF), echo, printf, touch, mkdir -p, rm, cp, mv, tee, head, tail, wc, grep, find, sort, uniq, cut, tr, sed, awk, jq, diff, stat, tree, base64, sha256sum, date, env, export, node (JS with fs/path), python3 (real CPython 3.12 Pyodide WASM${autoPackages ? " with auto-loaded numpy/pandas/matplotlib/scipy/sympy/scikit-learn/pillow/bs4/lxml/sqlite3" : ""}), pip install <pure-py-pkg>. Matplotlib charts are automatically captured as inline PNGs when plotted or saved to /workspace/*.png. Native Linux binaries (apt, git, ffmpeg, gcc) require Cloud Linux.`;

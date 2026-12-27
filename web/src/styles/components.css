@@ -3248,4 +3248,40 @@ html[data-theme="light"] .nx-term-console-col {
   font-style: italic;
 }
 
+.nx-premium-offer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: min(100%, 660px);
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--border));
+  border-radius: 16px;
+  background: linear-gradient(125deg, color-mix(in srgb, var(--accent) 12%, var(--bg-surface)), var(--bg-surface) 62%);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.12);
+}
+.nx-premium-offer-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.nx-premium-offer-copy {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+  flex: 1;
+}
+.nx-premium-offer-copy strong { font-size: 13px; }
+.nx-premium-offer-copy span { color: var(--text-muted); font-size: 11.5px; line-height: 1.45; }
+.nx-premium-offer-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+@media (max-width: 650px) {
+  .nx-premium-offer { align-items: flex-start; flex-wrap: wrap; }
+  .nx-premium-offer-copy { flex-basis: calc(100% - 48px); }
+  .nx-premium-offer-actions { width: 100%; justify-content: flex-start; padding-left: 48px; }
+}
+
 

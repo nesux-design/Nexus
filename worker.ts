@@ -2394,7 +2394,10 @@ var MemorySystem = /* @__PURE__ */ __name2(class {
       if (!embedding)
         return [];
       const vals = Array.isArray(embedding) ? embedding : Object.values(embedding);
-      const results = await this.vector.query(vals, { topK: Math.max((limit || 5) * 4, 20), returnMetadata: "all" });
+      // The index is shared by tenants and filtering happens below. Pull a
+      // wider candidate set first so busy users do not crowd out this account's
+      // own relevant memories before the per-user check is applied.
+      const results = await this.vector.query(vals, { topK: Math.min(Math.max((limit || 5) * 8, 50), 100), returnMetadata: "all" });
       return ((results && results.matches) || [])
         .filter((m) => m && m.metadata && m.metadata.userId === this.userId)
         .slice(0, limit || 5);
@@ -3071,7 +3074,7 @@ async function buildContext(env2, ip, userId, sessionId, query, modelProvider) {
       const qEmb = await generateEmbedding(env2, String(query).substring(0, 500));
       if (qEmb) {
         const vals = Array.isArray(qEmb) ? qEmb : Object.values(qEmb);
-        const qRes = await env2.VECTOR.query(vals, { topK: 20, returnMetadata: "all" });
+        const qRes = await env2.VECTOR.query(vals, { topK: 50, returnMetadata: "all" });
         const vecHits = [];
         for (const m of (qRes && qRes.matches) || []) {
           const md = m && m.metadata;
@@ -6647,6 +6650,10 @@ async function quantumResponse(env2, query, context, userInfo, options) {
       reasoning.plan = reasoning.plan || {};
       reasoning.plan.needsSearch = true;
     }
+    if (classifySearchQuery(query || "").isPersonLookup) {
+      reasoning.plan = reasoning.plan || {};
+      reasoning.plan.needsSearch = true;
+    }
   } catch (_) {}
   if (reasoning.plan && reasoning.plan.needsSearch && !(typeof isTrivialChatMessage === "function" && isTrivialChatMessage(query))) {
     try {
@@ -6811,7 +6818,7 @@ async function quantumResponse(env2, query, context, userInfo, options) {
   }
   if (!aiResult) {
     // AI plan decides taskType (no hard keyword override). Premium → quality priority.
-    const forceSearch = !!(reasoning.plan?.needsSearch || /\b(news|latest|today|breaking|headline|weather|temperature|aaj|current)\b/i.test(String(query || "")));
+    const forceSearch = !!(reasoning.plan?.needsSearch || classifySearchQuery(query || "").isPersonLookup || /\b(news|latest|today|breaking|headline|weather|temperature|aaj|current)\b/i.test(String(query || "")));
     let resolvedTask = config.taskType || "general";
     if (reasoning.plan?.approach === "code") resolvedTask = "code";
     else if (reasoning.plan?.approach === "creative") resolvedTask = "creative";
@@ -7621,13 +7628,47 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
         return vErr;
       }
       // Explicit Image Generation directly over SSE (English & Hinglish)
+      const _visualLookup = classifySearchQuery(message || "");
+      if (options.autoRoute !== false && _visualLookup.isRealPhotoLookup) {
+        const photoQuery = _visualLookup.cleanQuery.replace(/\s+official photo$/i, "").trim() || String(message || "").trim();
+        ultra.thinking("Searching licensed photo sources for " + photoQuery.slice(0, 90) + "...");
+        const photoResult = await unifiedRealPhotoSearch(photoQuery, { per_page: 6 });
+        const photoText = photoResult.success
+          ? formatPhotoGallery(photoResult.photos.slice(0, 6), photoQuery, photoResult.total, photoResult.source)
+          : "I couldn't find a matching real photo in the connected photo libraries. I haven't generated a substitute image. Try the person's full name or a more specific description.";
+        ultra.chunk(photoText);
+        if (userId && userId !== "anonymous" && !options.temporary) {
+          await deferPersist(async () => {
+            await Promise.allSettled([
+              addMessage(env2, ip, userId, sessionId, message, photoText, false),
+              options.conversationId ? (async () => {
+                const mem = new MemorySystem(env2, userId, options.supabase || null);
+                const nextMessages = [...(options.existingMessages || []), { role: "user", content: String(message || "") }, { role: "assistant", content: photoText }];
+                await mem.saveChatToSupabase(options.conversationId, nextMessages, options.conversationTitle || String(message || "Real photo search").slice(0, 80));
+              })() : Promise.resolve(),
+              appendHistoryRecallIndex(env2, userId, { conversationId: options.conversationId || null, title: options.conversationTitle || String(message || "Real photo search").slice(0, 60), user: String(message || "").slice(0, 500), assistant: photoText.slice(0, 700) }),
+              saveToVectorDB(env2, userId, String(message || ""), { response: photoText.slice(0, 500), type: "chat", kind: "chat_turn", conversationId: options.conversationId || null, title: options.conversationTitle || String(message || "Real photo search").slice(0, 60), intent: "real_photo" })
+            ]);
+          });
+        }
+        ultra.done(photoText, {
+          intent: "real_photo",
+          searchPerformed: true,
+          photos: photoResult.success ? photoResult.photos.slice(0, 6) : [],
+          total: photoResult.total || 0,
+          photoSource: photoResult.source || null,
+          sources: photoResult.success ? photoResult.photos.slice(0, 6).map((p) => ({ title: p.description || p.user || photoResult.source, url: p.pageUrl || p.full, snippet: p.user ? "Photo by " + p.user + " · " + (p.source || photoResult.source) : (p.source || photoResult.source) })) : [],
+          conversationId: options.conversationId || null
+        });
+        return photoText;
+      }
       if (options.autoRoute !== false && isExplicitImageGenRequest(message)) {
         ultra.thinking("Creating image with NEXUS Studio...");
         const imageCheck = await checkUsageLimit2026(env2, userId || "anonymous", "images");
         if (!imageCheck.allowed) {
           const limMsg = imageCheck.upgradeMessage || "Daily image limit reached.";
           ultra.chunk(limMsg);
-          ultra.done(limMsg, { intent: "image_generate", success: false, error: limMsg });
+          ultra.done(limMsg, { intent: "image_generate", success: false, error: limMsg, code: "USAGE_LIMIT", limitType: "images" });
           return limMsg;
         }
         const cleanPrompt = extractImageGenPrompt(message);
@@ -7742,7 +7783,8 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
       const _preHardMcpWords = /\b(mcp|connector|whoami|my\s+account|mera\s+account|authorize|authorise|am\s+i\s+connected|is\s+\w+\s+connected|connected\s+apps)\b/i.test(_preMsgLower);
       const _preIsWeatherReq = !_preHardMcpWords && _preMsgTrim.length <= 120 && /\b(weather|temperature|temp|baarish|mausam|forecast|humidity)\b/i.test(_preMsgLower);
       const _preIsPureCode = /\`\`\`/.test(_preMsgTrim) || /^(?:write|implement|build|create|fix|debug|refactor|optimize)\s+(?:a|an|the|this)?\s*(?:complete|production[- ]ready|simple|clean|full)?\s*(?:typescript|javascript|python|go|rust|java|kotlin|sql|c\+\+|bash|react|node)\b/i.test(_preMsgTrim);
-      const _preIsWebSearchReq = !_preHardMcpWords && /\b(web\s*search|google\s*search|online\s*search|internet\s*(?:par|pe|search)|search\s*karke|search\s*karo|khojo|khoj\s*na|google\s*it|latest\s+news|news\s+about|cbse|ncert|icse|up\s*board|class\s*\d+|chapter\s*\d+|textbook|hindi\s*book)\b/i.test(_preMsgLower);
+      const _prePersonLookup = classifySearchQuery(_preMsgTrim);
+      const _preIsWebSearchReq = !_preHardMcpWords && (_prePersonLookup.isPersonLookup || /\b(web\s*search|google\s*search|online\s*search|internet\s*(?:par|pe|search)|search\s*karke|search\s*karo|khojo|khoj\s*na|google\s*it|latest\s+news|news\s+about|cbse|ncert|icse|up\s*board|class\s*\d+|chapter\s*\d+|textbook|hindi\s*book)\b/i.test(_preMsgLower));
       const _preSkipRouters = _preIsPureGreeting || _preIsWeatherReq;
       const _unifiedPromise = (_streamCanAutoRoutePre && !_preIsDiscovery && !_preIsWebSearchReq && !_preSkipRouters && !_preIsPureCode)
         ? decideUnifiedChatAction(message, {
@@ -8618,17 +8660,19 @@ __name(unifiedRealPhotoSearch, "unifiedRealPhotoSearch");
 __name2(unifiedRealPhotoSearch, "unifiedRealPhotoSearch");
 __name22(unifiedRealPhotoSearch, "unifiedRealPhotoSearch");
 function formatPhotoGallery(photos, query, total, source) {
+  const safeLabel = (value) => String(value || "").replace(/[\r\n]+/g, " ").replace(/[\\`*_{}\[\]]/g, "\\$&").slice(0, 180);
+  const safeQuery = safeLabel(query);
   if (!photos || photos.length === 0) {
-    return '\u{1F4F8} **No real photos found for:** "' + query + '"\n\n\u{1F4A1} Try different keywords or check spelling.';
+    return '\u{1F4F8} **No photo results found for:** "' + safeQuery + '"\n\n\u{1F4A1} Try a more specific name or different keywords.';
   }
-  let response = '## \u{1F4F8} Real Photos: "' + query + '"\n';
+  let response = '## \u{1F4F8} Photo search results: "' + safeQuery + '"\n';
   response += "\u{1F4F7} **Source:** " + (source || "Unknown") + "\n";
-  response += "\u{1F50D} **" + (total || photos.length) + "** results found\n\n";
+  response += "\u{1F50D} **" + (total || photos.length) + "** listings found. Open a source link to check the original listing.\n\n";
   for (let i = 0; i < photos.length; i++) {
     const photo = photos[i];
-    response += "### " + (i + 1) + ". " + (photo.tags ? photo.tags.split(",")[0] : "Photo") + "\n";
-    response += "![" + query + "](" + photo.medium + ")\n";
-    response += "\u{1F464} " + photo.user + " | \u2764\uFE0F " + (photo.likes || 0) + " likes";
+    response += "### " + (i + 1) + ". " + safeLabel(photo.tags ? photo.tags.split(",")[0] : "Photo") + "\n";
+    response += "![" + safeQuery + "](" + photo.medium + ")\n";
+    response += "\u{1F464} " + safeLabel(photo.user || source || "Photo provider") + " | \u2764\uFE0F " + (photo.likes || 0) + " likes";
     if (photo.views) {
       response += " | \u{1F441}\uFE0F " + photo.views + " views";
     }
@@ -11956,6 +12000,36 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     } catch (metaErr) {
       console.error("meta discovery flow err", metaErr && metaErr.message);
     }
+  }
+  const _directVisualLookup = classifySearchQuery(message || "");
+  if (_directVisualLookup.isRealPhotoLookup) {
+    const photoQuery = _directVisualLookup.cleanQuery.replace(/\s+official photo$/i, "").trim() || String(message || "").trim();
+    const photoResult = await unifiedRealPhotoSearch(photoQuery, { per_page: 6 });
+    const photoResponse = photoResult.success
+      ? formatPhotoGallery(photoResult.photos.slice(0, 6), photoQuery, photoResult.total, photoResult.source)
+      : "I couldn't find a matching real photo in the connected photo libraries. I haven't generated a substitute image. Try the person's full name or a more specific description.";
+    if (!isTemporaryChat && auth.userId && auth.userId !== "anonymous") {
+      const photoMem = new MemorySystem(env2, auth.userId, auth.supabase || null);
+      const nextPhotoMessages = [...conversationMessages, { role: "user", content: String(message || "") }, { role: "assistant", content: photoResponse }];
+      await Promise.allSettled([
+        addMessage(env2, ip, auth.userId, sessionId, message, photoResponse, false),
+        photoMem.saveChatToSupabase(conversationId, nextPhotoMessages, conversationTitle || String(message || "Real photo search").slice(0, 80)),
+        appendHistoryRecallIndex(env2, auth.userId, { conversationId: conversationId || null, title: conversationTitle || String(message || "Real photo search").slice(0, 60), user: String(message || "").slice(0, 500), assistant: photoResponse.slice(0, 700) }),
+        saveToVectorDB(env2, auth.userId, String(message || ""), { response: photoResponse.slice(0, 500), type: "chat", kind: "chat_turn", conversationId: conversationId || null, title: conversationTitle || String(message || "Real photo search").slice(0, 60), intent: "real_photo" })
+      ]);
+    }
+    return new Response(JSON.stringify({
+      success: true,
+      response: photoResponse,
+      intent: "real_photo",
+      searchPerformed: true,
+      photos: photoResult.success ? photoResult.photos.slice(0, 6) : [],
+      total: photoResult.total || 0,
+      photoSource: photoResult.source || null,
+      sources: photoResult.success ? photoResult.photos.slice(0, 6).map((p) => ({ title: p.description || p.user || photoResult.source, url: p.pageUrl || p.full, snippet: p.user ? "Photo by " + p.user + " · " + (p.source || photoResult.source) : (p.source || photoResult.source) })) : [],
+      conversationId: conversationId || null,
+      schemaVersion: 2
+    }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   }
   if (thinking.action === "real_photo") {
     const searchResult = await unifiedRealPhotoSearch(thinking.args?.photo_query || thinking.prompt || message);
@@ -15608,7 +15682,7 @@ async function queryRagForUser(env2, userId, query, topK = 4, docIds = null) {
       const emb = await generateEmbedding(env2, query);
       if (emb) {
         const vals = Array.isArray(emb) ? emb : Object.values(emb);
-        const qRes = await env2.VECTOR.query(vals, { topK: 20, returnMetadata: "all" });
+        const qRes = await env2.VECTOR.query(vals, { topK: 50, returnMetadata: "all" });
         for (const m of (qRes && qRes.matches) || []) {
           const md = m && m.metadata;
           if (!md || md.userId !== userId || md.kind !== "rag_doc") continue;
@@ -16259,7 +16333,7 @@ async function searchChatHistoryForUser(env2, userId, query, topK = 5) {
       const emb = await generateEmbedding(env2, query);
       if (emb) {
         const vals = Array.isArray(emb) ? emb : Object.values(emb);
-        const qRes = await env2.VECTOR.query(vals, { topK: 20, returnMetadata: "all" });
+        const qRes = await env2.VECTOR.query(vals, { topK: 50, returnMetadata: "all" });
         for (const m of (qRes && qRes.matches) || []) {
           const md = m && m.metadata;
           if (!md || md.userId !== userId) continue;

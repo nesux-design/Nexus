@@ -46,6 +46,39 @@ test("classifySearchQuery & buildSearchObjective tailor Exa objective accurately
   assert.equal(tech.kind, "comparison");
 });
 
+test("person and real-photo requests trigger verified search queries without treating private relatives as public people", () => {
+  const person = classifySearchQuery("Who is A. P. J. Abdul Kalam?");
+  assert.equal(person.isPersonLookup, true);
+  assert.equal(person.kind, "person");
+  assert.match(person.cleanQuery, /A\. P\. J\. Abdul Kalam biography profile/i);
+  assert.match(buildSearchObjective(person.cleanQuery, person.kind), /verify the person's identity/i);
+
+  const role = classifySearchQuery("Who is the current president of India?");
+  assert.equal(role.isPersonLookup, true);
+  assert.match(role.cleanQuery, /current president of India biography profile/i);
+
+  const hinglish = classifySearchQuery("Narendra Modi kaun hai?");
+  assert.equal(hinglish.isPersonLookup, true);
+  assert.match(hinglish.cleanQuery, /Narendra Modi biography profile/i);
+  assert.equal(classifySearchQuery("Akhil ki umar kya hai?").isPersonLookup, true);
+
+  const photo = classifySearchQuery("Show me a real photo of Lionel Messi");
+  assert.equal(photo.isRealPhotoLookup, true);
+  assert.equal(photo.kind, "person");
+  assert.equal(photo.cleanQuery, "Lionel Messi official photo");
+
+  const logo = classifySearchQuery("Find the official logo of Cloudflare");
+  assert.equal(logo.isRealPhotoLookup, true);
+  assert.equal(logo.cleanQuery, "Cloudflare official photo");
+  assert.equal(classifySearchQuery("logo of Cloudflare").isRealPhotoLookup, true);
+
+  assert.equal(classifySearchQuery("Who is my brother?").isPersonLookup, false);
+  assert.equal(classifySearchQuery("Show me a real photo of my brother").isRealPhotoLookup, false);
+  assert.equal(classifySearchQuery("Show me a photo of my brother").isRealPhotoLookup, false);
+  assert.equal(classifySearchQuery("Show me how to create a logo for my channel").isRealPhotoLookup, false);
+  assert.equal(classifySearchQuery("Create a logo for Cloudflare").isRealPhotoLookup, false);
+});
+
 test("extractUrlsFromMessage auto-fetches webpages when reading intent present", () => {
   const r1 = extractUrlsFromMessage("https://open-meteo.com/ ko short summary do");
   assert.equal(r1.shouldAutoFetch, true);
