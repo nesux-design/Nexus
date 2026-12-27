@@ -499,9 +499,25 @@ export function ChatView({
       } else {
         changedFiles.push(...await readCloudHtmlArtifacts(sessionId));
       }
-      const htmlPreview = changedFiles.find((file) => /^index\.html?$/i.test(file.name)) || changedFiles.find((file) => /\.html?$/i.test(file.name));
+      const htmlPreview = changedFiles.find((file) => /\/(?:dist|out|build)\/index\.html?$/i.test(file.path))
+        || changedFiles.find((file) => /^index\.html?$/i.test(file.name))
+        || changedFiles.find((file) => /\.html?$/i.test(file.name));
       if (htmlPreview && prefs.autoOpenArtifacts) {
-        onOpenArtifact({ title: htmlPreview.name, kind: "html", content: htmlPreview.content });
+        let previewUrl = "";
+        if (rt === "cloud") {
+          try {
+            const preview = await api({ action: "terminal_preview_start", sessionId, path: htmlPreview.path });
+            if (preview?.success && typeof preview.previewUrl === "string") previewUrl = preview.previewUrl;
+          } catch (previewErr: any) {
+            console.warn("Live workspace preview unavailable", previewErr?.message || previewErr);
+          }
+        }
+        if (previewUrl) {
+          onOpenArtifact({ title: htmlPreview.name, kind: "html", url: previewUrl });
+          pushStep({ title: "Website preview ready", detail: `Opened ${htmlPreview.path} from the cloud workspace`, status: "done" });
+        } else {
+          onOpenArtifact({ title: htmlPreview.name, kind: "html", content: htmlPreview.content });
+        }
       }
 
       const elapsed = Date.now() - t0;

@@ -90,11 +90,11 @@ export function ArtifactPane({ artifact, onClose, toast }: Props) {
           />
         ) : tab === "preview" && artifact.kind === "markdown" ? (
           <div className="nx-panel">
-            <Markdown text={artifact.content} toast={toast} />
+            <Markdown text={artifact.content || ""} toast={toast} />
           </div>
         ) : (
           <pre className="nx-pre" style={{ maxHeight: "100%", height: "100%" }}>
-            {artifact.content}
+            {artifact.content || ""}
           </pre>
         )}
       </div>

@@ -8,6 +8,7 @@ import {
   SANDBOX_PACKAGE_CATALOG,
   classifyTerminalCommand,
   handleTerminalExec,
+  handleTerminalPreviewStart,
   handleTerminalPlan,
   handleTerminalStatus,
   renderTerminalRuntimeHtml,
@@ -88,6 +89,26 @@ test("handleTerminalExec enforces safety approval, blocklist, and unset fallback
   const rUnset = await handleTerminalExec({}, { userId: "u1" }, { command: "ls -la" });
   assert.equal(rUnset.status, 503);
   assert.equal((await rUnset.json()).code, "CLOUD_RUNNER_NOT_CONFIGURED");
+});
+
+test("handleTerminalPreviewStart keeps runner credentials server-side and returns a capability URL", async (t) => {
+  let captured = null;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    captured = { url: String(url), init };
+    return Response.json({ success: true, previewToken: "A".repeat(43), entry: "dist/index.html", expiresAt: 12345 });
+  });
+  const res = await handleTerminalPreviewStart(
+    { SANDBOX_RUNNER_URL: "https://runner.example/execute", SANDBOX_RUNNER_TOKEN: "runner-secret" },
+    { userId: "user-1" },
+    { sessionId: "session-1", path: "/workspace/dist/index.html" }
+  );
+  const data = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(captured.url, "https://runner.example/preview/start");
+  assert.equal(captured.init.headers.Authorization, "Bearer runner-secret");
+  assert.deepEqual(JSON.parse(captured.init.body), { userId: "user-1", sessionId: "session-1", path: "/workspace/dist/index.html" });
+  assert.equal(data.previewUrl, `https://runner.example/preview/${"A".repeat(43)}/dist/index.html`);
+  assert.equal(JSON.stringify(data).includes("runner-secret"), false);
 });
 
 test("handleTerminalPlan classifies AI-proposed commands and flags dangerous ones", async () => {
@@ -179,6 +200,8 @@ test("sandbox-runner/server.mjs end-to-end: auth, persistent cwd, safety, traver
 
     const unauth = await fetch(`${base}/terminal`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ command: "echo hi" }) });
     assert.equal(unauth.status, 401);
+    const unauthPreview = await fetch(`${base}/preview/start`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ userId: "u1" }) });
+    assert.equal(unauthPreview.status, 401);
 
     const authHeaders = { "Content-Type": "application/json", Authorization: `Bearer ${token}` };
 
@@ -201,6 +224,25 @@ test("sandbox-runner/server.mjs end-to-end: auth, persistent cwd, safety, traver
 
     const trav = await fetch(`${base}/files`, { method: "POST", headers: authHeaders, body: JSON.stringify({ userId: "u1", sessionId: "s1", op: "read", path: "../../etc/passwd" }) });
     assert.equal(trav.status, 400);
+
+    for (const file of [
+      { path: "/workspace/dist/index.html", content: "<!doctype html><script src='./assets/app.js'></script><h1>Preview works</h1>" },
+      { path: "/workspace/dist/assets/app.js", content: "window.previewReady = true;" }
+    ]) {
+      const written = await fetch(`${base}/files`, { method: "POST", headers: authHeaders, body: JSON.stringify({ userId: "u1", sessionId: "s1", op: "write", ...file }) });
+      assert.equal(written.status, 200);
+    }
+    const previewStart = await (await fetch(`${base}/preview/start`, { method: "POST", headers: authHeaders, body: JSON.stringify({ userId: "u1", sessionId: "s1", path: "/workspace/dist/index.html" }) })).json();
+    assert.equal(previewStart.success, true);
+    assert.match(previewStart.previewPath, /^\/preview\/[A-Za-z0-9_-]{40,60}\/index\.html$/);
+    const previewPage = await fetch(`${base}${previewStart.previewPath}`);
+    assert.equal(previewPage.status, 200);
+    assert.match(await previewPage.text(), /Preview works/);
+    const previewAsset = await fetch(new URL("assets/app.js", `${base}${previewStart.previewPath}`));
+    assert.equal(previewAsset.status, 200);
+    assert.match(await previewAsset.text(), /previewReady/);
+    const previewEscape = await fetch(`${base}${previewStart.previewPath.replace(/index\.html$/, "%2e%2e%2f%2e%2e%2f%2e%2e%2fetc%2fpasswd")}`);
+    assert.equal(previewEscape.status, 404);
 
     const py = await (await fetch(`${base}/execute`, { method: "POST", headers: authHeaders, body: JSON.stringify({ userId: "u1", sessionId: "s1", language: "python", code: "print(6 * 7)" }) })).json();
     assert.equal(py.success, true);

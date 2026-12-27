@@ -214,6 +214,7 @@ import {
   handleTerminalStatus,
   handleTerminalExec,
   handleTerminalFiles,
+  handleTerminalPreviewStart,
   handleTerminalPlan,
   renderTerminalRuntimeHtml
 } from "./features/terminal-engine.js";
@@ -10594,6 +10595,8 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       return await handleTerminalExec(env2, auth, body, CORS_HEADERS);
     case "terminal_files":
       return await handleTerminalFiles(env2, auth, body, CORS_HEADERS);
+    case "terminal_preview_start":
+      return await handleTerminalPreviewStart(env2, auth, body, CORS_HEADERS);
     case "terminal_plan":
       return await handleTerminalPlan(
         body,

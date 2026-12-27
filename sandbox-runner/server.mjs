@@ -12,6 +12,7 @@
  *   POST /execute  — (also POST /) runs { language, code, stdin, filename, timeoutMs } (compatible with NEXUS sandbox_execute)
  *   POST /terminal — runs persistent bash command per userId+sessionId workspace
  *   POST /files    — list | read | write | delete files safely inside workspace
+ *   POST /preview/start — creates a short-lived, read-only URL for a workspace HTML build
  */
 import http from "node:http";
 import fs from "node:fs";
@@ -31,6 +32,9 @@ const MAX_ERR_CHARS = 24000;
 fs.mkdirSync(DATA_ROOT, { recursive: true });
 
 const sessionCwds = new Map();
+const previewSessions = new Map();
+const PREVIEW_TTL_MS = 30 * 60 * 1000;
+const PREVIEW_MAX_SESSIONS = 256;
 
 const BLOCKED_PATTERNS = [
   { re: /:\(\)\s*\{\s*:\|\s*:\s*&\s*\}\s*;\s*:/, reason: "Fork bomb detected" },
@@ -133,6 +137,53 @@ function sendJson(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
+function previewMimeType(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  return ({
+    ".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8", ".map": "application/json; charset=utf-8", ".txt": "text/plain; charset=utf-8",
+    ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".ico": "image/x-icon",
+    ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf", ".otf": "font/otf", ".wasm": "application/wasm"
+  })[ext] || "application/octet-stream";
+}
+
+function servePreview(req, res, match) {
+  const token = match[1];
+  const preview = previewSessions.get(token);
+  if (!preview || preview.expiresAt <= Date.now()) {
+    previewSessions.delete(token);
+    return sendJson(res, 404, { error: "Preview expired or unavailable" });
+  }
+  let relativePath;
+  try { relativePath = decodeURIComponent(String(match[2] || "").replace(/^\/+/, "")); }
+  catch { return sendJson(res, 400, { error: "Invalid preview path" }); }
+  const requested = relativePath || preview.entry;
+  const root = preview.root;
+  let target = path.resolve(root, requested);
+  const insideRoot = (candidate) => candidate === root || candidate.startsWith(root + path.sep);
+  if (!insideRoot(target)) return sendJson(res, 404, { error: "Preview path unavailable" });
+  try {
+    if (fs.statSync(target).isDirectory()) target = path.join(target, "index.html");
+    const realTarget = fs.realpathSync(target);
+    if (!insideRoot(realTarget) || !fs.statSync(realTarget).isFile()) return sendJson(res, 404, { error: "Preview file unavailable" });
+    const stat = fs.statSync(realTarget);
+    res.writeHead(200, {
+      "Content-Type": previewMimeType(realTarget),
+      "Content-Length": stat.size,
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer"
+    });
+    if (req.method === "HEAD") return res.end();
+    const stream = fs.createReadStream(realTarget);
+    stream.on("error", () => { if (!res.headersSent) sendJson(res, 404, { error: "Preview file unavailable" }); else res.destroy(); });
+    stream.pipe(res);
+  } catch {
+    return sendJson(res, 404, { error: "Preview file unavailable" });
+  }
+}
+
 function runProcess(cmd, args, { cwd, stdin = "", timeoutMs = 30000 }) {
   return new Promise((resolve) => {
     const started = Date.now();
@@ -216,6 +267,11 @@ const server = http.createServer(async (req, res) => {
     });
   }
 
+  const previewMatch = pathname.match(/^\/preview\/([A-Za-z0-9_-]{40,60})(\/.*)?$/);
+  if (previewMatch && (req.method === "GET" || req.method === "HEAD")) {
+    return servePreview(req, res, previewMatch);
+  }
+
   if (!checkAuth(req)) {
     return sendJson(res, 401, { success: false, error: "Unauthorized — set Authorization: Bearer <SANDBOX_RUNNER_TOKEN>" });
   }
@@ -231,6 +287,41 @@ const server = http.createServer(async (req, res) => {
   const sessionId = body.sessionId || "default";
   const ws = getWorkspace(userId, sessionId);
   const sessKey = `${safeId(userId)}:${safeId(sessionId)}`;
+
+  if (pathname === "/preview/start") {
+    let entryFile = null;
+    const requestedPath = String(body.path || "").trim();
+    try {
+      if (requestedPath) {
+        const requested = resolveInside(ws, requestedPath);
+        entryFile = fs.statSync(requested).isDirectory() ? path.join(requested, "index.html") : requested;
+      } else {
+        const candidates = ["dist/index.html", "out/index.html", "build/index.html", "index.html"];
+        entryFile = candidates.map((candidate) => path.join(ws, candidate)).find((candidate) => fs.existsSync(candidate)) || null;
+      }
+      if (!entryFile || !/\.html?$/i.test(entryFile) || !fs.statSync(entryFile).isFile()) {
+        return sendJson(res, 404, { success: false, error: "No HTML preview entry found in this workspace" });
+      }
+      const root = fs.realpathSync(path.dirname(entryFile));
+      const realEntry = fs.realpathSync(entryFile);
+      if (realEntry !== root && !realEntry.startsWith(root + path.sep)) {
+        return sendJson(res, 400, { success: false, error: "Preview entry escaped the workspace" });
+      }
+      const now = Date.now();
+      for (const [key, value] of previewSessions) if (value.expiresAt <= now) previewSessions.delete(key);
+      if (previewSessions.size >= PREVIEW_MAX_SESSIONS) {
+        return sendJson(res, 503, { success: false, error: "Preview capacity is full; wait for an old preview to expire" });
+      }
+      const previewToken = crypto.randomBytes(32).toString("base64url");
+      const entry = path.relative(root, realEntry).split(path.sep).join("/");
+      const expiresAt = now + PREVIEW_TTL_MS;
+      previewSessions.set(previewToken, { root, entry, expiresAt, userId: safeId(userId), sessionId: safeId(sessionId) });
+      const previewPath = `/preview/${previewToken}/${entry.split("/").map(encodeURIComponent).join("/")}`;
+      return sendJson(res, 200, { success: true, previewToken, previewPath, entry, expiresAt });
+    } catch (error) {
+      return sendJson(res, 400, { success: false, error: error?.message || "Invalid preview entry" });
+    }
+  }
 
   if (pathname === "/terminal") {
     const command = String(body.command || "").trim();

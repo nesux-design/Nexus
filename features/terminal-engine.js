@@ -292,6 +292,56 @@ export async function handleTerminalFiles(env, auth, body, corsHeaders = {}) {
   }
 }
 
+export async function handleTerminalPreviewStart(env, auth, body, corsHeaders = {}) {
+  const userId = String(auth?.userId || "").trim();
+  if (!userId || userId === "anonymous") {
+    return jsonRes({ success: false, code: "USER_REQUIRED", error: "Valid user required" }, 401, corsHeaders);
+  }
+  const ep = resolveRunnerEndpoints(env);
+  if (!ep.configured) {
+    return jsonRes({ success: false, code: "CLOUD_RUNNER_NOT_CONFIGURED", error: "Cloud runner not connected" }, 503, corsHeaders);
+  }
+  const sessionId = String(body?.sessionId || "default").slice(0, 64);
+  const requestedPath = String(body?.path || "").trim();
+  if (requestedPath.length > 512) {
+    return jsonRes({ success: false, code: "PREVIEW_PATH_TOO_LARGE", error: "Preview path is too long" }, 400, corsHeaders);
+  }
+  try {
+    const headers = { "Content-Type": "application/json" };
+    if (env?.SANDBOX_RUNNER_TOKEN) headers.Authorization = "Bearer " + env.SANDBOX_RUNNER_TOKEN;
+    const res = await fetch(ep.baseUrl + "/preview/start", {
+      method: "POST",
+      redirect: "manual",
+      headers,
+      body: JSON.stringify({ userId: userId.slice(0, 64), sessionId, path: requestedPath }),
+      signal: AbortSignal.timeout(15000)
+    });
+    if (res.status >= 300 && res.status < 400) {
+      return jsonRes({ success: false, code: "RUNNER_REDIRECT_BLOCKED", error: "Runner redirects are not followed" }, 502, corsHeaders);
+    }
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok || payload?.success === false) {
+      return jsonRes({ success: false, code: "PREVIEW_UNAVAILABLE", error: String(payload?.error || `Preview runner HTTP ${res.status}`).slice(0, 500) }, res.status === 404 ? 404 : 502, corsHeaders);
+    }
+    const previewToken = String(payload?.previewToken || "");
+    const entry = String(payload?.entry || "");
+    if (!/^[A-Za-z0-9_-]{40,60}$/.test(previewToken) || !entry || entry.split("/").some((part) => !part || part === "." || part === "..")) {
+      return jsonRes({ success: false, code: "PREVIEW_RESPONSE_INVALID", error: "Runner returned an invalid preview link" }, 502, corsHeaders);
+    }
+    const encodedEntry = entry.split("/").map(encodeURIComponent).join("/");
+    return jsonRes({
+      success: true,
+      runtime: "cloud",
+      previewUrl: `${ep.baseUrl}/preview/${previewToken}/${encodedEntry}`,
+      entry,
+      expiresAt: Number(payload?.expiresAt) || null,
+      schemaVersion: 1
+    }, 200, corsHeaders);
+  } catch (e) {
+    return jsonRes({ success: false, code: "RUNNER_FAILED", error: e?.message || String(e) }, 502, corsHeaders);
+  }
+}
+
 function parseJsonObject(raw) {
   const s = String(raw || "").trim();
   if (!s) return null;

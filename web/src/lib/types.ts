@@ -108,7 +108,7 @@ export interface ArtifactPayload {
   title: string;
   kind: "html" | "code" | "svg" | "markdown" | "diff";
   language?: string;
-  content: string;
+  content?: string;
   url?: string;
 }
 
