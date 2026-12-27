@@ -546,6 +546,24 @@ var DIRECT_API_KEYS = {
   },
   get openrouter() {
     return envKeysOrFallback(env.OPENROUTER_API_KEYS, []);
+  },
+  get exa() {
+    return envKeysOrFallback(env.EXA_API_KEYS, env.EXA_API_KEY ? [env.EXA_API_KEY] : []);
+  },
+  get tavily() {
+    return envKeysOrFallback(env.TAVILY_API_KEYS, env.TAVILY_API_KEY ? [env.TAVILY_API_KEY] : []);
+  },
+  get brave() {
+    return envKeysOrFallback(env.BRAVE_API_KEYS, env.BRAVE_API_KEY ? [env.BRAVE_API_KEY] : []);
+  },
+  get serper() {
+    return envKeysOrFallback(env.SERPER_API_KEYS, env.SERPER_API_KEY ? [env.SERPER_API_KEY] : []);
+  },
+  get jina() {
+    return envKeysOrFallback(env.JINA_API_KEYS, env.JINA_API_KEY ? [env.JINA_API_KEY] : []);
+  },
+  get tinyfish() {
+    return envKeysOrFallback(env.TINYFISH_API_KEYS, env.TINYFISH_API_KEY ? [env.TINYFISH_API_KEY] : []);
   }
 };
 var OAUTH_CLIENTS = {
@@ -571,7 +589,7 @@ var OAUTH_CLIENTS = {
     };
   }
 };
-var KEY_INDEX = { gemini: 0, groq: 0, cerebras: 0, sambanova: 0, glm: 0, openrouter: 0 };
+var KEY_INDEX = { gemini: 0, groq: 0, cerebras: 0, sambanova: 0, glm: 0, openrouter: 0, exa: 0, tavily: 0, brave: 0, serper: 0, jina: 0, tinyfish: 0 };
 var FAILED_KEYS = /* @__PURE__ */ new Map();
 function getNextKey(provider) {
   const keys = DIRECT_API_KEYS[provider];
@@ -596,6 +614,46 @@ function markKeyFailed(provider, key, seconds) {
   FAILED_KEYS.set(key, Date.now() + (seconds || 60) * 1e3);
 }
 __name(markKeyFailed, "markKeyFailed");
+async function searchWithRotatingKey(provider, searchFn, query, opts = {}) {
+  const keys = DIRECT_API_KEYS[provider] || [];
+  if (!keys.length) return null;
+  const attempted = /* @__PURE__ */ new Set();
+  for (let attempt = 0; attempt < keys.length; attempt++) {
+    const key = getNextKey(provider);
+    if (!key || attempted.has(key)) break;
+    attempted.add(key);
+    let retryableFailure = false;
+    const requestOpts = {
+      ...opts,
+      onHttpError: (status) => {
+        if (status === 429) {
+          markKeyFailed(provider, key, 60);
+          retryableFailure = true;
+        } else if (status === 401 || status === 403) {
+          markKeyFailed(provider, key, 3600);
+          retryableFailure = true;
+        } else if (status >= 500) {
+          markKeyFailed(provider, key, 30);
+          retryableFailure = true;
+        }
+      },
+      onRequestError: () => {
+        markKeyFailed(provider, key, 30);
+        retryableFailure = true;
+      }
+    };
+    try {
+      const result = await searchFn(query, key, requestOpts);
+      if (result && Array.isArray(result.sources) && result.sources.length) return result;
+      if (!retryableFailure) return null;
+    } catch (error) {
+      console.warn("Search provider " + provider + " key attempt failed:", error && error.message);
+      markKeyFailed(provider, key, 30);
+    }
+  }
+  return null;
+}
+__name(searchWithRotatingKey, "searchWithRotatingKey");
 __name2(markKeyFailed, "markKeyFailed");
 async function handleOAuthLogin(env2, provider) {
   const clientConfig = OAUTH_CLIENTS[provider];
@@ -3774,27 +3832,21 @@ async function performWebSearchUncached(query, opts = {}) {
   const tasks = [];
   const exaTimeout = searchMode === "deep" ? 4500 : 2800;
   const exaCount = searchMode === "deep" ? 8 : 6;
-  const hasExaKey = !!(env && env.EXA_API_KEY);
-  const hasTavilyKey = !!(env && env.TAVILY_API_KEY);
+  const hasExaKey = DIRECT_API_KEYS.exa.length > 0;
+  const hasTavilyKey = DIRECT_API_KEYS.tavily.length > 0;
   const exaTask = (qq, count = exaCount) => hasExaKey
-    ? webSearchExaApi(qq, env.EXA_API_KEY, { numResults: count, timeoutMs: 6500 })
+    ? searchWithRotatingKey("exa", webSearchExaApi, qq, { numResults: count, timeoutMs: 6500 })
     : webSearchExaPro(qq, { objective, numResults: count, timeoutMs: exaTimeout, retries: 0 });
   const groundingTask = () => webSearchGeminiFlash(searchQuery).then((r) => (r ? { ...r, source: "Google Search", engine: "gemini_grounding" } : null)).catch(() => null);
 
   if (hasTavilyKey) {
-    tasks.push(webSearchTavilyApi(searchQuery, env.TAVILY_API_KEY, { deep: searchMode === "deep", numResults: exaCount, timeoutMs: 6000 }));
+    tasks.push(searchWithRotatingKey("tavily", webSearchTavilyApi, searchQuery, { deep: searchMode === "deep", numResults: exaCount, timeoutMs: 6000 }));
   }
-  if (env && env.BRAVE_API_KEY) {
-    tasks.push(webSearchBraveApi(searchQuery, env.BRAVE_API_KEY, { numResults: exaCount, timeoutMs: 6000 }));
+  if (DIRECT_API_KEYS.serper.length) {
+    tasks.push(searchWithRotatingKey("serper", webSearchSerperApi, searchQuery, { numResults: exaCount, region, timeoutMs: 6000 }));
   }
-  if (env && env.SERPER_API_KEY) {
-    tasks.push(webSearchSerperApi(searchQuery, env.SERPER_API_KEY, { numResults: exaCount, region, timeoutMs: 6000 }));
-  }
-  if (env && env.JINA_API_KEY) {
-    tasks.push(webSearchJinaApi(searchQuery, env.JINA_API_KEY, { numResults: exaCount, timeoutMs: 6500 }));
-  }
-  if (env && env.TINYFISH_API_KEY) {
-    tasks.push(webSearchTinyFishApi(searchQuery, env.TINYFISH_API_KEY, {
+  if (DIRECT_API_KEYS.tinyfish.length) {
+    tasks.push(searchWithRotatingKey("tinyfish", webSearchTinyFishApi, searchQuery, {
       purpose: objective,
       location: region === "in" ? "IN" : "US",
       language: cls.hasDevanagari ? "hi" : "en",
@@ -3805,6 +3857,23 @@ async function performWebSearchUncached(query, opts = {}) {
     }));
   }
 
+  // Keep Exa after TinyFish and before Jina without changing its query selection.
+  if (cls.isNews) {
+    if (searchMode !== "fast") tasks.push(exaTask(newsQuery));
+  } else {
+    tasks.push(exaTask(searchQuery));
+    if (cls.isSchoolTextbook && searchMode === "deep" && !/ncert|cbse/i.test(searchQuery)) {
+      tasks.push(exaTask(searchQuery + " NCERT CBSE chapter summary", 5));
+    }
+  }
+
+  if (DIRECT_API_KEYS.jina.length) {
+    tasks.push(searchWithRotatingKey("jina", webSearchJinaApi, searchQuery, { numResults: exaCount, timeoutMs: 6500 }));
+  }
+  if (DIRECT_API_KEYS.brave.length) {
+    tasks.push(searchWithRotatingKey("brave", webSearchBraveApi, searchQuery, { numResults: exaCount, timeoutMs: 6000 }));
+  }
+
   if (cls.isNews) {
     tasks.push(webSearchBingNews(newsQuery, UA).then((r) => (r ? { ...r, engine: "bing_news" } : null)));
     tasks.push(webSearchGoogleNewsRss(newsQuery, { region, lang: "en", timeoutMs: 2500 }));
@@ -3812,18 +3881,12 @@ async function performWebSearchUncached(query, opts = {}) {
       tasks.push(webSearchGoogleNewsRss(cls.cleanQuery, { region: "in", lang: "hi", timeoutMs: 2500 }));
     }
     if (searchMode !== "fast") {
-      tasks.push(exaTask(newsQuery));
       tasks.push(groundingTask());
     }
   } else if (cls.isSchoolTextbook) {
     tasks.push(groundingTask());
-    tasks.push(exaTask(searchQuery));
-    if (searchMode === "deep" && !/ncert|cbse/i.test(searchQuery)) {
-      tasks.push(exaTask(searchQuery + " NCERT CBSE chapter summary", 5));
-    }
   } else if (cls.isTech || cls.isComparison) {
     tasks.push(groundingTask());
-    tasks.push(exaTask(searchQuery));
     if (searchMode !== "fast") {
       tasks.push(webSearchHnAlgolia(cls.cleanQuery, { limit: 6, timeoutMs: 2400, recent: /latest|2026|2025|new/i.test(cls.cleanQuery) }));
       if (cls.isTech && !cls.isComparison) {
@@ -3832,7 +3895,6 @@ async function performWebSearchUncached(query, opts = {}) {
     }
   } else {
     tasks.push(groundingTask());
-    tasks.push(exaTask(searchQuery));
     if (searchMode !== "fast") {
       tasks.push(webSearchWikipediaLang(cls.wikiQuery, "en").then((r) => (isRelevantSearchHit(q, r) ? { ...r, engine: "wiki_en" } : null)));
       if (cls.isIndianOrHindi) {
@@ -3852,7 +3914,7 @@ async function performWebSearchUncached(query, opts = {}) {
 
   if (searchMode === "deep" && fused && fused.sources && fused.sources[0] && fused.sources[0].url && !/wikipedia\.org$/i.test(fused.sources[0].domain || "")) {
     try {
-      const topFetch = await webFetchUrlPro([fused.sources[0].url], { maxCharacters: 4500, timeoutMs: 5000, purpose: objective, apiKey: (env && env.JINA_API_KEY) || undefined, tinyfishApiKey: (env && env.TINYFISH_API_KEY) || undefined });
+      const topFetch = await webFetchUrlPro([fused.sources[0].url], { maxCharacters: 4500, timeoutMs: 5000, purpose: objective, apiKey: getNextKey("jina") || undefined, tinyfishApiKey: getNextKey("tinyfish") || undefined });
       if (topFetch && topFetch.content && topFetch.content.length > 120) {
         const readerLabel = topFetch.engine === "tinyfish_fetch" ? "TinyFetch" : (topFetch.engine === "direct_fetch" ? "Direct Page Reader" : (topFetch.engine === "jina_reader" ? "Jina Reader" : "Exa Page Reader"));
         engineResults.push({
@@ -10304,25 +10366,33 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
     case "search_diag": {
       const probes = await probeSearchEngines();
       const configuredKeys = {
-        EXA_API_KEY: !!(env2 && env2.EXA_API_KEY),
-        TAVILY_API_KEY: !!(env2 && env2.TAVILY_API_KEY),
-        BRAVE_API_KEY: !!(env2 && env2.BRAVE_API_KEY),
-        SERPER_API_KEY: !!(env2 && env2.SERPER_API_KEY),
-        JINA_API_KEY: !!(env2 && env2.JINA_API_KEY),
-        TINYFISH_API_KEY: !!(env2 && env2.TINYFISH_API_KEY),
+        EXA_API_KEY: DIRECT_API_KEYS.exa.length > 0,
+        TAVILY_API_KEY: DIRECT_API_KEYS.tavily.length > 0,
+        BRAVE_API_KEY: DIRECT_API_KEYS.brave.length > 0,
+        SERPER_API_KEY: DIRECT_API_KEYS.serper.length > 0,
+        JINA_API_KEY: DIRECT_API_KEYS.jina.length > 0,
+        TINYFISH_API_KEY: DIRECT_API_KEYS.tinyfish.length > 0,
         YOU_API_KEY: !!(env2 && env2.YOU_API_KEY)
+      };
+      const configuredKeyCounts = {
+        EXA_API_KEYS: DIRECT_API_KEYS.exa.length,
+        TAVILY_API_KEYS: DIRECT_API_KEYS.tavily.length,
+        BRAVE_API_KEYS: DIRECT_API_KEYS.brave.length,
+        SERPER_API_KEYS: DIRECT_API_KEYS.serper.length,
+        JINA_API_KEYS: DIRECT_API_KEYS.jina.length,
+        TINYFISH_API_KEYS: DIRECT_API_KEYS.tinyfish.length
       };
       let tinyfishLive = null;
       if (configuredKeys.TINYFISH_API_KEY) {
         const t0 = Date.now();
         try {
-          const tfRes = await webSearchTinyFishApi("Cloudflare Workers", env2.TINYFISH_API_KEY, { numResults: 3, timeoutMs: 6000 });
+          const tfRes = await searchWithRotatingKey("tinyfish", webSearchTinyFishApi, "Cloudflare Workers", { numResults: 3, timeoutMs: 6000 });
           tinyfishLive = { ok: !!(tfRes && tfRes.sources && tfRes.sources.length), ms: Date.now() - t0, count: tfRes?.sources?.length || 0 };
         } catch (e) {
           tinyfishLive = { ok: false, ms: Date.now() - t0, error: (e && e.message) || "err" };
         }
       }
-      return new Response(JSON.stringify({ success: true, action: "search_diag", configuredKeys, tinyfishLive, probes, schemaVersion: 2 }), {
+      return new Response(JSON.stringify({ success: true, action: "search_diag", configuredKeys, configuredKeyCounts, tinyfishLive, probes, schemaVersion: 3 }), {
         headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
       });
     }
