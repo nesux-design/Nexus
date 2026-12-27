@@ -67,10 +67,12 @@ const PERSON_QUERY_STOP_WORDS = new Set([
 export function classifyPersonLookup(query) {
   const q = String(query || "").trim();
   if (!q || q.length > 500) return { isPersonLookup: false, isRealPhotoLookup: false, target: "" };
-  const targetAfterPrefix = q.match(/^(?:who\s+(?:is|was|are)|who's|biography\s+(?:of|for)|profile\s+of|age\s+of|how\s+old\s+is|tell\s+me\s+about|details\s+about|about)\s+(.+)$/i)?.[1]
+  const targetAfterPrefix = q.match(/^(?:who\s+(?:is|was|are)|who's|biography\s+(?:of|for)|profile\s+of|age\s+of|how\s+old\s+is)\s+(.+)$/i)?.[1]
     || q.match(/^(?:when|where)\s+was\s+(.+?)\s+born\b/i)?.[1];
   const targetBeforeSuffix = q.match(/^(.+?)\s+(?:kaun\s+hai|kaun\s+tha|ke\s+baare\s+mein|ke\s+bare\s+me(?:in)?|ki\s+(?:age|umar)(?:\s+kya\s+hai)?)\s*[?!.]*$/i)?.[1];
-  const personTarget = String(targetAfterPrefix || targetBeforeSuffix || "").replace(/[?!.]+$/, "").replace(/^(?:the|a|an)\s+/i, "").trim();
+  const informalAboutTarget = q.match(/^(?:tell\s+me\s+about|details\s+about|about)\s+(.+)$/i)?.[1] || "";
+  const informalNameLike = /^(?:[A-Z][\p{L}\p{M}'’.-]*)(?:\s+[A-Z][\p{L}\p{M}'’.-]*){1,5}$/u.test(informalAboutTarget.trim());
+  const personTarget = String(targetAfterPrefix || targetBeforeSuffix || (informalNameLike ? informalAboutTarget : "")).replace(/[?!.]+$/, "").replace(/^(?:the|a|an)\s+/i, "").trim();
   const firstTargetWord = personTarget.match(/[\p{L}\p{M}][\p{L}\p{M}'’.-]*/u)?.[0]?.toLowerCase() || "";
   const isPersonLookup = !!personTarget && !PERSON_QUERY_STOP_WORDS.has(firstTargetWord);
   const visualNoun = "(?:photo|picture|image|pic|tasveer|tasvir|logo)";
@@ -222,6 +224,15 @@ export function classifySearchQuery(query) {
     cleanQuery,
     wikiQuery
   };
+}
+
+/** Decide when chat should browse without waiting for an explicit "search" command. */
+export function shouldAutoSearchQuery(query) {
+  const q = String(query || "").trim();
+  if (!q || q.length > 1200) return false;
+  const cls = classifySearchQuery(q);
+  if (cls.isPersonLookup || cls.isRealPhotoLookup || cls.isSchoolTextbook || cls.isNews || cls.isWeather || cls.isComparison) return true;
+  return /\b(?:web\s*search|google\s*search|online\s*search|internet\s*(?:par|pe|search)|search\s*karke|search\s*karo|khojo|khoj\s*na|google\s*it|latest|newest|current(?:ly)?|right\s+now|today|this\s+week|recent(?:ly)?|as\s+of|release(?:d)?|pricing|prices?|costs?|fees|exchange\s+rate|stock\s+price|availability|forecast|who\s+won|live\s+score|breaking\s+news)\b/i.test(q);
 }
 
 export function buildSearchObjective(query, kind = "general", region = "in") {

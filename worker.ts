@@ -255,6 +255,7 @@ import {
 } from "./features/claude-memory-skills.js";
 import {
   classifySearchQuery,
+  shouldAutoSearchQuery,
   buildSearchObjective,
   extractUrlsFromMessage,
   webSearchExaPro,
@@ -7783,8 +7784,7 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
       const _preHardMcpWords = /\b(mcp|connector|whoami|my\s+account|mera\s+account|authorize|authorise|am\s+i\s+connected|is\s+\w+\s+connected|connected\s+apps)\b/i.test(_preMsgLower);
       const _preIsWeatherReq = !_preHardMcpWords && _preMsgTrim.length <= 120 && /\b(weather|temperature|temp|baarish|mausam|forecast|humidity)\b/i.test(_preMsgLower);
       const _preIsPureCode = /\`\`\`/.test(_preMsgTrim) || /^(?:write|implement|build|create|fix|debug|refactor|optimize)\s+(?:a|an|the|this)?\s*(?:complete|production[- ]ready|simple|clean|full)?\s*(?:typescript|javascript|python|go|rust|java|kotlin|sql|c\+\+|bash|react|node)\b/i.test(_preMsgTrim);
-      const _prePersonLookup = classifySearchQuery(_preMsgTrim);
-      const _preIsWebSearchReq = !_preHardMcpWords && (_prePersonLookup.isPersonLookup || /\b(web\s*search|google\s*search|online\s*search|internet\s*(?:par|pe|search)|search\s*karke|search\s*karo|khojo|khoj\s*na|google\s*it|latest\s+news|news\s+about|cbse|ncert|icse|up\s*board|class\s*\d+|chapter\s*\d+|textbook|hindi\s*book)\b/i.test(_preMsgLower));
+      const _preIsWebSearchReq = !_preHardMcpWords && shouldAutoSearchQuery(_preMsgTrim);
       const _preSkipRouters = _preIsPureGreeting || _preIsWeatherReq;
       const _unifiedPromise = (_streamCanAutoRoutePre && !_preIsDiscovery && !_preIsWebSearchReq && !_preSkipRouters && !_preIsPureCode)
         ? decideUnifiedChatAction(message, {
@@ -11657,7 +11657,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   const _mcpMsgLower = String(message || "").toLowerCase();
   const isMemoryUtterance = /\b(remember|yaad\s*rakh|memory_save|forget that)\b/i.test(_mcpMsgLower);
   const hasExplicitConnectorWord = /\b(mcp|connector|cloudflare|workers?|wrangler|github|vercel|netlify|supabase|linear|notion|stripe|sentry|atlassian|jira|confluence|asana|canva|slack|discord|airtable|dropbox|figma|hubspot|linkedin|spotify|twitch|zoom|firebase|google\s+cloud|gcp|bigquery)\b/i.test(_mcpMsgLower);
-  const isGeneralWebSearchReq = !hasExplicitConnectorWord && /\b(web\s*search|google\s*search|online\s*search|internet\s*(?:par|pe|search)|search\s*karke|search\s*karo|khojo|khoj\s*na|google\s*it|cbse|ncert|icse|up\s*board|class\s*\d+|chapter\s*\d+|textbook|hindi\s*book)\b/i.test(_mcpMsgLower);
+  const isGeneralWebSearchReq = !hasExplicitConnectorWord && shouldAutoSearchQuery(message);
   if (isGeneralWebSearchReq && (thinking.action === "general_chat" || thinking.action === "execute_mcp")) {
     thinking.action = "web_search";
     thinking.args = { ...(thinking.args || {}), search_query: String(message || "").trim() };
@@ -11721,7 +11721,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   }
   // PHASE_B_DAY46 — hard force: "cloudflare whoami" / "mere cloudflare workers list karo" must never fall through to web_search or app_discover
   const _nsMsg = String(message || "");
-  const _nsIsWebSearch = /\b(web\s*search|google\s*search|online\s*search|latest\s+news|news\s+about|pricing|fees|tutorial|guide|explain|what\s+is|how\s+does|vs\.?|versus|compare|comparison)\b/i.test(_nsMsg);
+  const _nsIsWebSearch = shouldAutoSearchQuery(_nsMsg);
   const _nsConnectorMatch = _nsMsg.toLowerCase().match(/\b(cloudflare|github|vercel|netlify|supabase|linear|notion)\b/);
   const _nsIsAccountResource = /\b(whoami|my\s+identity|connected\s+identity|(?:my|mera|meri|mere)\s+(?:[a-z0-9._-]+\s+)?(?:account|workers?|scripts?|d1|kv|r2|buckets?|namespaces?|pages|zones?|domains?|dns|records?|vectorize|repos?|repositories|projects?|sites?|issues?|tasks?|designs?|databases?)|is\s+\w+\s+connected|am\s+i\s+connected|check\s+connection)\b/i.test(_nsMsg);
   if (!isMemoryUtterance && !_nsIsWebSearch && (thinking.action === "general_chat" || thinking.action === "web_search") && _nsConnectorMatch && _nsIsAccountResource) {

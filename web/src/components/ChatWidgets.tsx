@@ -442,6 +442,7 @@ export function ClarifyWidget({
   onSubmit: (summary: string) => void;
 }) {
   const [picks, setPicks] = useState<Record<number, string>>({});
+  const [customAnswers, setCustomAnswers] = useState<Record<number, string>>({});
   if (!questions.length) return null;
   return (
     <div className="nx-panel" style={{ gap: 12 }}>
@@ -449,27 +450,48 @@ export function ClarifyWidget({
         <Sparkles size={14} color="var(--accent)" />
         <strong style={{ fontSize: 13.5 }}>Quick clarifications</strong>
       </div>
+      <div className="nx-muted" style={{ fontSize: 12 }}>Choose an option, write your own answer, or leave it to NEXUS.</div>
       {questions.map((q, qi) => (
-        <div key={qi} className="nx-col" style={{ gap: 6 }}>
-          <div style={{ fontSize: 13.2, fontWeight: 500 }}>{qi + 1}. {q.question}</div>
-          <div className="nx-row">
-            {q.options.map((opt, oi) => (
+        <section key={q.id || qi} className="nx-clarify-question" aria-labelledby={`nx-clarify-${qi}`}>
+          <div id={`nx-clarify-${qi}`} style={{ fontSize: 13.2, fontWeight: 550 }}>{qi + 1}. {q.question}</div>
+          <div className="nx-clarify-options" role="group" aria-label={`Options for question ${qi + 1}`}>
+            {(Array.isArray(q.options) ? q.options : []).map((opt, oi) => (
               <button
                 key={oi}
-                className={`nx-chip${picks[qi] === opt ? " active" : ""}`}
-                onClick={() => setPicks((p) => ({ ...p, [qi]: opt }))}
+                type="button"
+                className={`nx-chip${picks[qi] === opt && !customAnswers[qi] ? " active" : ""}`}
+                aria-pressed={picks[qi] === opt && !customAnswers[qi]}
+                onClick={() => {
+                  setPicks((p) => ({ ...p, [qi]: opt }));
+                  setCustomAnswers((p) => ({ ...p, [qi]: "" }));
+                }}
               >
                 {opt}
               </button>
             ))}
           </div>
-        </div>
+          <label className="nx-clarify-custom">
+            <span className="nx-muted" style={{ fontSize: 11.5 }}>Your answer (optional)</span>
+            <input
+              className="nx-input"
+              value={customAnswers[qi] || ""}
+              onChange={(e) => {
+                const value = e.target.value;
+                setCustomAnswers((p) => ({ ...p, [qi]: value }));
+                if (value.trim()) setPicks((p) => ({ ...p, [qi]: "" }));
+              }}
+              placeholder="Add a different preference…"
+              aria-label={`Your answer for question ${qi + 1}`}
+            />
+          </label>
+        </section>
       ))}
       <button
+        type="button"
         className="nx-btn primary sm"
         style={{ alignSelf: "flex-start" }}
         onClick={() => {
-          const text = questions.map((q, i) => `${q.question}: ${picks[i] || "You decide"}`).join("\n");
+          const text = questions.map((q, i) => `${q.question}: ${customAnswers[i]?.trim() || picks[i] || "Choose the best default for me"}`).join("\n");
           onSubmit(text);
         }}
       >

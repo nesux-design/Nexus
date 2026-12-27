@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   canonicalizeSearchUrl,
   classifySearchQuery,
+  shouldAutoSearchQuery,
   buildSearchObjective,
   extractUrlsFromMessage,
   parseExaSearchPayload,
@@ -73,10 +74,25 @@ test("person and real-photo requests trigger verified search queries without tre
   assert.equal(classifySearchQuery("logo of Cloudflare").isRealPhotoLookup, true);
 
   assert.equal(classifySearchQuery("Who is my brother?").isPersonLookup, false);
+  assert.equal(classifySearchQuery("Tell me about Taylor Swift").isPersonLookup, true);
+  assert.equal(classifySearchQuery("Tell me about photosynthesis").isPersonLookup, false);
+  assert.equal(classifySearchQuery("Tell me about React hooks").isPersonLookup, false);
+  assert.equal(shouldAutoSearchQuery("Tell me about photosynthesis"), false);
   assert.equal(classifySearchQuery("Show me a real photo of my brother").isRealPhotoLookup, false);
   assert.equal(classifySearchQuery("Show me a photo of my brother").isRealPhotoLookup, false);
   assert.equal(classifySearchQuery("Show me how to create a logo for my channel").isRealPhotoLookup, false);
   assert.equal(classifySearchQuery("Create a logo for Cloudflare").isRealPhotoLookup, false);
+});
+
+test("automatic browsing catches fresh and comparative questions without hijacking stable chat", () => {
+  assert.equal(shouldAutoSearchQuery("What is the latest version of React?"), true);
+  assert.equal(shouldAutoSearchQuery("How much does Gemini Advanced cost today?"), true);
+  assert.equal(shouldAutoSearchQuery("Compare Claude vs ChatGPT for coding"), true);
+  assert.equal(shouldAutoSearchQuery("Weather in Delhi tomorrow"), true);
+  assert.equal(shouldAutoSearchQuery("Who is Ada Lovelace?"), true);
+  assert.equal(shouldAutoSearchQuery("Explain arrays in JavaScript"), false);
+  assert.equal(shouldAutoSearchQuery("Write a short poem about rain"), false);
+  assert.equal(shouldAutoSearchQuery("What do I remember about my project?"), false);
 });
 
 test("extractUrlsFromMessage auto-fetches webpages when reading intent present", () => {

@@ -481,6 +481,27 @@
   cursor: pointer;
 }
 
+.nx-clarify-question {
+  display: grid;
+  gap: 8px;
+  padding: 11px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--bg-surface) 72%, transparent);
+}
+.nx-clarify-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.nx-clarify-custom {
+  display: grid;
+  gap: 5px;
+}
+.nx-clarify-custom .nx-input {
+  min-height: 38px;
+}
+
 .nx-chip {
   display: inline-flex;
   align-items: center;
