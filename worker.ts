@@ -3834,7 +3834,7 @@ async function performWebSearchUncached(query, opts = {}) {
       ...(cls.isNews ? { recencyMinutes: 2880 } : {}),
       numResults: exaCount,
       timeoutMs: 6500
-    }));
+    })));
   }
 
   if (cls.isNews) {
