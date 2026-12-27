@@ -3520,7 +3520,8 @@ async function webSearchGeminiFlash(query) {
           contents: [{ parts: [{ text: "Search the web for accurate, up-to-date information about: " + query + ". Today is " + getCurrentDate().full + " (" + (getCurrentDate().istString || "") + "). Provide specific details, dates, numbers, names, and sources." }] }],
           generationConfig: { maxOutputTokens: 3e3, temperature: 0.2 },
           tools: [{ googleSearch: {} }]
-        })
+        }),
+        signal: AbortSignal.timeout(8000)
       }
     );
     if (response.ok) {
@@ -3818,6 +3819,7 @@ async function webSearchWikipediaLang(query, lang = "en") {
 async function performWebSearchUncached(query, opts = {}) {
   const today = (/* @__PURE__ */ new Date()).toISOString().split("T")[0];
   const q = String(query || "").trim();
+  if (!q) return null;
   const searchMode = ["fast", "fusion", "deep"].includes(String(opts.searchMode || "fusion").toLowerCase())
     ? String(opts.searchMode || "fusion").toLowerCase()
     : "fusion";
@@ -3825,8 +3827,20 @@ async function performWebSearchUncached(query, opts = {}) {
   const cls = classifySearchQuery(q);
   const objective = buildSearchObjective(cls.cleanQuery, cls.kind, region);
   const newsQuery = cls.isNews ? (cls.cleanQuery + " " + today) : cls.cleanQuery;
-  const searchQuery = cls.isWeather ? (cls.cleanQuery + " current conditions " + today) : (cls.isNews ? newsQuery : cls.cleanQuery);
-  const UA = { "User-Agent": "NexusAI/9.0 (+https://nexus-a1.apikeyakhilka.workers.dev; research-bot)", "Accept": "application/json, text/xml, */*" };
+  const searchQuery = cls.isWeather
+    ? (cls.cleanQuery + " current conditions " + today)
+    : (cls.isNews ? newsQuery : cls.cleanQuery);
+  const exaCount = searchMode === "deep" ? 8 : 6;
+  const hasExaKey = DIRECT_API_KEYS.exa.length > 0;
+  const hasTavilyKey = DIRECT_API_KEYS.tavily.length > 0;
+  const hasSerperKey = DIRECT_API_KEYS.serper.length > 0;
+  const hasTinyFishKey = DIRECT_API_KEYS.tinyfish.length > 0;
+  const hasJinaKey = DIRECT_API_KEYS.jina.length > 0;
+  const hasBraveKey = DIRECT_API_KEYS.brave.length > 0;
+  const startedAt = Date.now();
+  const totalBudgetMs = searchMode === "fast" ? 12000 : (searchMode === "deep" ? 32000 : 24000);
+  const engineResults = [];
+  const stageLog = [];
 
   const isRelevantSearchHit = (rawQ, hit) => {
     if (!hit || !hit.content || hit.content.length < 40) return false;
@@ -3835,147 +3849,285 @@ async function performWebSearchUncached(query, opts = {}) {
     if (!tokens.length) return true;
     const hay = ((hit.sources || []).map((s) => s.title).join(" ") + " " + String(hit.content).slice(0, 700)).toLowerCase();
     const matched = tokens.filter((t) => hay.includes(t));
-    return matched.length >= (tokens.length >= 2 ? 2 : 1) || (tokens.length >= 2 && matched.length >= 1 && (hit.sources || []).some((s) => String(s.title || "").toLowerCase().includes(matched[0])));
+    return matched.length >= (tokens.length >= 2 ? 2 : 1)
+      || (tokens.length >= 2 && matched.length >= 1 && (hit.sources || []).some((s) => String(s.title || "").toLowerCase().includes(matched[0])));
   };
 
-  // Parallel multi-source fusion (optional Exa/Tavily API keys + Gemini Grounding + Bing News + Wikipedia + keyless Exa/HN)
-  const tasks = [];
-  const exaTimeout = searchMode === "deep" ? 4500 : 2800;
-  const exaCount = searchMode === "deep" ? 8 : 6;
-  const hasExaKey = DIRECT_API_KEYS.exa.length > 0;
-  const hasTavilyKey = DIRECT_API_KEYS.tavily.length > 0;
   const exaTask = (qq, count = exaCount) => hasExaKey
     ? searchWithRotatingKey("exa", webSearchExaApi, qq, { numResults: count, timeoutMs: 6500 })
-    : webSearchExaPro(qq, { objective, numResults: count, timeoutMs: exaTimeout, retries: 0 });
-  const groundingTask = () => webSearchGeminiFlash(searchQuery).then((r) => (r ? { ...r, source: "Google Search", engine: "gemini_grounding" } : null)).catch(() => null);
+    : webSearchExaPro(qq, { objective, numResults: count, timeoutMs: searchMode === "fast" ? 3500 : 6000, retries: 0 });
 
-  if (hasTavilyKey) {
-    tasks.push(searchWithRotatingKey("tavily", webSearchTavilyApi, searchQuery, { deep: searchMode === "deep", numResults: exaCount, timeoutMs: 6000 }));
-  }
-  if (DIRECT_API_KEYS.serper.length) {
-    tasks.push(searchWithRotatingKey("serper", webSearchSerperApi, searchQuery, { numResults: exaCount, region, timeoutMs: 6000 }));
-  }
-  if (DIRECT_API_KEYS.tinyfish.length) {
-    tasks.push(searchWithRotatingKey("tinyfish", webSearchTinyFishApi, searchQuery, {
-      purpose: objective,
-      location: region === "in" ? "IN" : "US",
-      language: cls.hasDevanagari ? "hi" : "en",
-      domainType: cls.isNews ? "news" : "web",
-      ...(cls.isNews ? { recencyMinutes: 2880 } : {}),
-      numResults: exaCount,
-      timeoutMs: 6500
-    }));
-  }
-
-  // Keep Exa after TinyFish and before Jina without changing its query selection.
-  if (cls.isNews) {
-    if (searchMode !== "fast") tasks.push(exaTask(newsQuery));
-  } else {
-    tasks.push(exaTask(searchQuery));
-    if (cls.isSchoolTextbook && searchMode === "deep" && !/ncert|cbse/i.test(searchQuery)) {
-      tasks.push(exaTask(searchQuery + " NCERT CBSE chapter summary", 5));
-    }
-  }
-
-  if (DIRECT_API_KEYS.jina.length) {
-    tasks.push(searchWithRotatingKey("jina", webSearchJinaApi, searchQuery, { numResults: exaCount, timeoutMs: 6500 }));
-  }
-  if (DIRECT_API_KEYS.brave.length) {
-    tasks.push(searchWithRotatingKey("brave", webSearchBraveApi, searchQuery, { numResults: exaCount, timeoutMs: 6000 }));
-  }
-
-  if (cls.isNews) {
-    tasks.push(webSearchBingNews(newsQuery, UA).then((r) => (r ? { ...r, engine: "bing_news" } : null)));
-    tasks.push(webSearchGoogleNewsRss(newsQuery, { region, lang: "en", timeoutMs: 2500 }));
-    if (cls.hasDevanagari || cls.isHinglish) {
-      tasks.push(webSearchGoogleNewsRss(cls.cleanQuery, { region: "in", lang: "hi", timeoutMs: 2500 }));
-    }
-    if (searchMode !== "fast") {
-      tasks.push(groundingTask());
-    }
-  } else if (cls.isSchoolTextbook) {
-    tasks.push(groundingTask());
-  } else if (cls.isTech || cls.isComparison) {
-    tasks.push(groundingTask());
-    if (searchMode !== "fast") {
-      tasks.push(webSearchHnAlgolia(cls.cleanQuery, { limit: 6, timeoutMs: 2400, recent: /latest|2026|2025|new/i.test(cls.cleanQuery) }));
-      if (cls.isTech && !cls.isComparison) {
-        tasks.push(webSearchStackOverflow(cls.cleanQuery, { limit: 5, timeoutMs: 2200 }));
-      }
-    }
-  } else {
-    tasks.push(groundingTask());
-    if (searchMode !== "fast") {
-      tasks.push(webSearchWikipediaLang(cls.wikiQuery, "en").then((r) => (isRelevantSearchHit(q, r) ? { ...r, engine: "wiki_en" } : null)));
-      if (cls.isIndianOrHindi) {
-        tasks.push(webSearchWikipediaLang(cls.wikiQuery, "hi").then((r) => (isRelevantSearchHit(q, r) ? { ...r, engine: "wiki_hi" } : null)));
-      }
-    }
-  }
-
-  const settled = await Promise.allSettled(tasks);
-  const engineResults = settled.filter((s) => s.status === "fulfilled" && s.value).map((s) => s.value);
-
-  // In Deep mode, enrich with full page read of the top #1 canonical URL (Direct HTML + Exa + Jina race)
-  let fused = fuseAndRerankSearchResults(cls.cleanQuery, engineResults, {
+  const getFused = () => fuseAndRerankSearchResults(cls.cleanQuery, engineResults, {
     cls,
     maxSources: searchMode === "deep" ? 10 : 8
   });
 
-  if (searchMode === "deep" && fused && fused.sources && fused.sources[0] && fused.sources[0].url && !/wikipedia\.org$/i.test(fused.sources[0].domain || "")) {
+  const getCoverage = (fused) => {
+    const sources = Array.isArray(fused && fused.sources) ? fused.sources : [];
+    const domains = new Set(sources.map((s) => String(s.domain || extractDomain(s.url) || "").toLowerCase()).filter(Boolean));
+    const engines = new Set();
+    for (const item of sources) {
+      for (const engine of String(item.engine || "").split("+")) {
+        if (engine) engines.add(engine);
+      }
+    }
+    return { sourceCount: sources.length, domainCount: domains.size, engineCount: engines.size };
+  };
+
+  const hasEnoughCoverage = (fused) => {
+    const coverage = getCoverage(fused);
+    if (searchMode === "fast") {
+      return coverage.sourceCount >= 4 && coverage.domainCount >= 3;
+    }
+    if (searchMode === "deep") {
+      return coverage.sourceCount >= 9 && coverage.domainCount >= 5 && coverage.engineCount >= 3;
+    }
+    return coverage.sourceCount >= 6 && coverage.domainCount >= 4 && coverage.engineCount >= 2;
+  };
+
+  const runStage = async (name, run, timeoutMs) => {
+    if (Date.now() - startedAt >= totalBudgetMs) {
+      stageLog.push(name + ":budget_exhausted");
+      return null;
+    }
+    const remaining = Math.max(250, totalBudgetMs - (Date.now() - startedAt));
+    const limit = Math.max(250, Math.min(Number(timeoutMs) || 6000, remaining));
+    let timer;
     try {
-      const topFetch = await webFetchUrlPro([fused.sources[0].url], { maxCharacters: 4500, timeoutMs: 5000, purpose: objective, apiKey: getNextKey("jina") || undefined, tinyfishApiKey: getNextKey("tinyfish") || undefined });
+      const result = await Promise.race([
+        Promise.resolve().then(run),
+        new Promise((resolve) => { timer = setTimeout(() => resolve(null), limit); })
+      ]);
+      if (result && ((Array.isArray(result.sources) && result.sources.length) || String(result.content || "").length > 50)) {
+        const normalized = { ...result, source: result.source || name, engine: result.engine || name };
+        engineResults.push(normalized);
+        stageLog.push(name + ":ok:" + ((normalized.sources && normalized.sources.length) || 0));
+        return normalized;
+      }
+      stageLog.push(name + ":empty");
+      return null;
+    } catch (error) {
+      stageLog.push(name + ":error");
+      console.warn("Hybrid search stage failed (" + name + "):", error && error.message);
+      return null;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+
+  // Hybrid strategy: one provider at a time, adaptive stop conditions, then targeted
+  // category-specific sources. No all-provider Promise.all fan-out is used here.
+  const providerStages = [];
+  if (hasTavilyKey) {
+    providerStages.push({
+      name: "tavily",
+      run: () => searchWithRotatingKey("tavily", webSearchTavilyApi, searchQuery, {
+        deep: searchMode === "deep", numResults: exaCount, timeoutMs: 6000
+      }),
+      timeout: 6200
+    });
+  }
+  if (hasSerperKey) {
+    providerStages.push({
+      name: "serper",
+      run: () => searchWithRotatingKey("serper", webSearchSerperApi, searchQuery, {
+        numResults: exaCount, region, timeoutMs: 6000
+      }),
+      timeout: 6200
+    });
+  }
+  if (hasTinyFishKey) {
+    providerStages.push({
+      name: "tinyfish",
+      run: () => searchWithRotatingKey("tinyfish", webSearchTinyFishApi, searchQuery, {
+        purpose: objective,
+        location: region === "in" ? "IN" : "US",
+        language: cls.hasDevanagari ? "hi" : "en",
+        domainType: cls.isNews ? "news" : "web",
+        ...(cls.isNews ? { recencyMinutes: 2880 } : {}),
+        numResults: exaCount,
+        timeoutMs: 6500
+      }),
+      timeout: 6700
+    });
+  }
+  if (!cls.isNews || searchMode !== "fast") {
+    providerStages.push({
+      name: "exa",
+      run: () => exaTask(cls.isNews ? newsQuery : searchQuery),
+      timeout: searchMode === "fast" ? 3800 : 6200
+    });
+  }
+  if (hasJinaKey) {
+    providerStages.push({
+      name: "jina",
+      run: () => searchWithRotatingKey("jina", webSearchJinaApi, searchQuery, {
+        numResults: exaCount, timeoutMs: 6500
+      }),
+      timeout: 6700
+    });
+  }
+  if (hasBraveKey) {
+    providerStages.push({
+      name: "brave",
+      run: () => searchWithRotatingKey("brave", webSearchBraveApi, searchQuery, {
+        numResults: exaCount, timeoutMs: 6000
+      }),
+      timeout: 6200
+    });
+  }
+
+  const maxPrimaryStages = searchMode === "fast" ? 2 : (searchMode === "deep" ? 6 : 5);
+  for (const stage of providerStages.slice(0, maxPrimaryStages)) {
+    if (hasEnoughCoverage(getFused())) break;
+    await runStage(stage.name, stage.run, stage.timeout);
+  }
+
+  const groundingTask = () => webSearchGeminiFlash(searchQuery)
+    .then((r) => (r ? { ...r, source: "Google Search", engine: "gemini_grounding" } : null))
+    .catch(() => null);
+
+  // Specialist sources are selected by intent and only run while coverage is thin.
+  const specialistStages = [];
+  if (cls.isNews) {
+    specialistStages.push({
+      name: "google_news",
+      run: () => webSearchGoogleNewsRss(newsQuery, { region, lang: "en", timeoutMs: 4500 }),
+      timeout: 4800
+    });
+    specialistStages.push({
+      name: "bing_news",
+      run: async () => {
+        const r = await webSearchBingNews(newsQuery, { "User-Agent": "NexusAI/9.0 (+https://nexus-a1.apikeyakhilka.workers.dev; research-bot)", "Accept": "application/json, text/xml, */*" });
+        return r ? { ...r, engine: "bing_news" } : null;
+      },
+      timeout: 7300
+    });
+    if (cls.hasDevanagari || cls.isHinglish) {
+      specialistStages.push({
+        name: "google_news_hi",
+        run: () => webSearchGoogleNewsRss(cls.cleanQuery, { region: "in", lang: "hi", timeoutMs: 4500 }),
+        timeout: 4800
+      });
+    }
+    specialistStages.push({ name: "gemini_grounding", run: groundingTask, timeout: 8500 });
+  } else if (cls.isSchoolTextbook) {
+    specialistStages.push({ name: "gemini_grounding", run: groundingTask, timeout: 8500 });
+  } else if (cls.isTech || cls.isComparison) {
+    specialistStages.push({ name: "gemini_grounding", run: groundingTask, timeout: 8500 });
+    if (searchMode !== "fast") {
+      specialistStages.push({
+        name: "hn",
+        run: () => webSearchHnAlgolia(cls.cleanQuery, {
+          limit: 6, timeoutMs: 3500, recent: /latest|2026|2025|new/i.test(cls.cleanQuery)
+        }),
+        timeout: 3800
+      });
+      if (cls.isTech && !cls.isComparison) {
+        specialistStages.push({
+          name: "stackoverflow",
+          run: () => webSearchStackOverflow(cls.cleanQuery, { limit: 5, timeoutMs: 3500 }),
+          timeout: 3800
+        });
+      }
+    }
+  } else {
+    specialistStages.push({ name: "gemini_grounding", run: groundingTask, timeout: 8500 });
+    if (searchMode !== "fast") {
+      specialistStages.push({
+        name: "wiki_en",
+        run: async () => {
+          const r = await webSearchWikipediaLang(cls.wikiQuery, "en");
+          return isRelevantSearchHit(q, r) ? { ...r, engine: "wiki_en" } : null;
+        },
+        timeout: 6500
+      });
+      if (cls.isIndianOrHindi) {
+        specialistStages.push({
+          name: "wiki_hi",
+          run: async () => {
+            const r = await webSearchWikipediaLang(cls.wikiQuery, "hi");
+            return isRelevantSearchHit(q, r) ? { ...r, engine: "wiki_hi" } : null;
+          },
+          timeout: 6500
+        });
+      }
+    }
+  }
+
+  const specialistLimit = searchMode === "fast" ? 1 : (searchMode === "deep" ? 4 : 3);
+  for (const stage of specialistStages.slice(0, specialistLimit)) {
+    if (hasEnoughCoverage(getFused())) break;
+    await runStage(stage.name, stage.run, stage.timeout);
+  }
+
+  let fused = getFused();
+
+  // Deep mode reads the best ranked page after search; reader fallback is kept
+  // separate from search-provider orchestration and does not fan out search queries.
+  if (searchMode === "deep" && fused && fused.sources && fused.sources[0] && fused.sources[0].url
+      && !/wikipedia\.org$/i.test(fused.sources[0].domain || "")) {
+    try {
+      const topFetch = await webFetchUrlPro([fused.sources[0].url], {
+        maxCharacters: 4500, timeoutMs: 5000, purpose: objective,
+        apiKey: getNextKey("jina") || undefined,
+        tinyfishApiKey: getNextKey("tinyfish") || undefined
+      });
       if (topFetch && topFetch.content && topFetch.content.length > 120) {
-        const readerLabel = topFetch.engine === "tinyfish_fetch" ? "TinyFetch" : (topFetch.engine === "direct_fetch" ? "Direct Page Reader" : (topFetch.engine === "jina_reader" ? "Jina Reader" : "Exa Page Reader"));
+        const readerLabel = topFetch.engine === "tinyfish_fetch" ? "TinyFetch"
+          : (topFetch.engine === "direct_fetch" ? "Direct Page Reader"
+          : (topFetch.engine === "jina_reader" ? "Jina Reader" : "Exa Page Reader"));
         engineResults.push({
           source: readerLabel,
           engine: "exa_fetch",
           content: topFetch.content,
-          sources: [{ title: topFetch.title || fused.sources[0].title, url: topFetch.url || fused.sources[0].url, snippet: topFetch.content.slice(0, 320), engine: "exa_fetch" }]
+          sources: [{
+            title: topFetch.title || fused.sources[0].title,
+            url: topFetch.url || fused.sources[0].url,
+            snippet: topFetch.content.slice(0, 320),
+            engine: "exa_fetch"
+          }]
         });
-        fused = fuseAndRerankSearchResults(cls.cleanQuery, engineResults, { cls, maxSources: 10 });
+        fused = getFused();
       }
     } catch (_) {}
   }
 
-  if (fused && fused.sources && fused.sources.length >= 2) {
-    console.log("✅ Web Search Fusion:", fused.source, "(" + fused.sources.length + " sources)");
-    return { ...fused, mode: searchMode, region };
+  // Last-resort providers are invoked only when the adaptive stages could not
+  // establish even a minimal source set.
+  if (!fused || !fused.sources || fused.sources.length < 2) {
+    if (!engineResults.some((r) => r && r.engine === "gemini_grounding")) {
+      await runStage("gemini_grounding", groundingTask, 8500);
+    }
+    fused = getFused();
   }
 
-  // Fallback high-precision engines if parallel free engines returned empty or <2 sources
-  const fallbackPool = [];
-  if (fused) fallbackPool.push(...engineResults);
-  if (!fallbackPool.some((r) => r && r.engine === "gemini_grounding")) {
-    try {
-      const geminiResult = await webSearchGeminiFlash(searchQuery);
-      if (geminiResult && geminiResult.content && geminiResult.content.length > 50) {
-        fallbackPool.push({ ...geminiResult, source: "Google Search", engine: "gemini_grounding" });
-      }
-    } catch (e) { console.error("Gemini Flash failed:", e && e.message); }
-  }
-
-  if (!fallbackPool.some((r) => r && r.sources && r.sources.length)) {
+  if ((!fused || !fused.sources || !fused.sources.length) && !engineResults.some((r) => r && r.engine === "groq_compound")) {
     try {
       const groqResult = await callGroqCompound([{ role: "user", content: searchQuery }], true);
       if (groqResult && groqResult.content && groqResult.content.length > 50) {
-        fallbackPool.push({ ...groqResult, engine: "groq_compound" });
+        engineResults.push({ ...groqResult, source: groqResult.source || "Groq Compound", engine: "groq_compound" });
       }
-    } catch (e) { console.error("Groq Compound failed:", e && e.message); }
+    } catch (e) {
+      console.error("Groq Compound failed:", e && e.message);
+    }
+    fused = getFused();
   }
 
-  if (!cls.isNews && !cls.isSchoolTextbook && !fallbackPool.length) {
-    try {
-      const ddgResult = await webSearchDuckDuckGo(cls.cleanQuery);
-      if (ddgResult && ddgResult.content && ddgResult.content.length > 40) {
-        fallbackPool.push({ ...ddgResult, engine: "ddg" });
-      }
-    } catch (e) { console.error("DuckDuckGo failed:", e && e.message); }
+  if ((!fused || !fused.sources || !fused.sources.length) && !cls.isNews && !cls.isSchoolTextbook) {
+    const ddgResult = await runStage("ddg", () => webSearchDuckDuckGo(cls.cleanQuery), 5000);
+    if (ddgResult) fused = getFused();
   }
 
-  const finalFused = fuseAndRerankSearchResults(cls.cleanQuery, fallbackPool, { cls, maxSources: searchMode === "deep" ? 10 : 8 });
-  if (finalFused) return { ...finalFused, mode: searchMode, region };
-  console.log("⚠️ All search sources failed");
+  if (fused && fused.sources && fused.sources.length) {
+    const coverage = getCoverage(fused);
+    console.log("Hybrid Web Search:", searchMode, "sources=" + coverage.sourceCount,
+      "domains=" + coverage.domainCount, "engines=" + coverage.engineCount,
+      "stages=" + stageLog.join(","));
+    return { ...fused, mode: searchMode, region, strategy: "hybrid" };
+  }
+
+  console.log("All hybrid web-search stages failed:", stageLog.join(","));
   return null;
 }
 __name(performWebSearchUncached, "performWebSearchUncached");
@@ -6750,12 +6902,15 @@ async function quantumResponse(env2, query, context, userInfo, options) {
         { idx: 3, label: "tradeoffs & risks", query: qstr.trim() + " challenges risks limitations tradeoffs" }
       ];
       const activeAngles = webSources.length >= 2 ? allAngles.slice(1) : allAngles;
-      const angleResults = await Promise.allSettled(
-        activeAngles.map((a) => Promise.race([
-          performWebSearch(a.query),
-          new Promise((_, rej) => setTimeout(() => rej(new Error("angle_timeout")), 7000))
-        ]))
-      );
+      const angleResults = [];
+      for (const angle of activeAngles) {
+        try {
+          const value = await performWebSearch(angle.query, { searchMode: "fast" });
+          angleResults.push({ status: "fulfilled", value });
+        } catch (error) {
+          angleResults.push({ status: "rejected", reason: error });
+        }
+      }
       for (let i = 0; i < activeAngles.length; i++) {
         const a = activeAngles[i];
         const settled = angleResults[i];
@@ -16252,11 +16407,21 @@ async function handleDeeperSearchAction(env2, auth, body) {
     sources.push({ title: String((s && s.title) || url || "Source"), url, snippet: stripHtmlTagsLite((s && (s.snippet || s.content || s.text || s.description)) || "").slice(0, 500), platform: (s && s.platform) || "Web" });
   };
 
-  // Round 1: Parallel web search + Live Social Pulse (HN + StackOverflow + Reddit)
-  const [web1, social] = await Promise.allSettled([
-    Promise.race([performWebSearch(query), new Promise((_, rej) => setTimeout(() => rej(new Error("web1_timeout")), 12000))]),
-    fetchSocialPulse(query)
-  ]);
+  // Round 1: adaptive web search first, then community pulse; no parallel web fan-out.
+  let web1 = { status: "rejected", value: null };
+  try {
+    const value = await performWebSearch(query, { searchMode: "deep" });
+    web1 = { status: "fulfilled", value };
+  } catch (error) {
+    web1 = { status: "rejected", reason: error };
+  }
+  let social = { status: "rejected", value: [] };
+  try {
+    const value = await fetchSocialPulse(query);
+    social = { status: "fulfilled", value };
+  } catch (error) {
+    social = { status: "rejected", reason: error };
+  }
   const enrichWebSrc = (s, fallbackContent) => {
     if (!s) return null;
     const rawSnip = stripHtmlTagsLite((s.snippet || s.content || s.text || s.description) || "");
@@ -16289,10 +16454,16 @@ async function handleDeeperSearchAction(env2, auth, body) {
     gapQueries = [query + " benchmarks numbers " + curDate.year, query + " criticisms limitations real world experience"];
   }
 
-  // Round 2: Parallel gap-fill searches
-  const round2 = await Promise.allSettled(
-    gapQueries.map((gq) => Promise.race([performWebSearch(gq), new Promise((_, rej) => setTimeout(() => rej(new Error("gap_timeout")), 10000))]))
-  );
+  // Round 2: sequential, targeted gap-fill searches.
+  const round2 = [];
+  for (const gapQuery of gapQueries) {
+    try {
+      const value = await performWebSearch(gapQuery, { searchMode: "fast" });
+      round2.push({ status: "fulfilled", value });
+    } catch (error) {
+      round2.push({ status: "rejected", reason: error });
+    }
+  }
   for (let i = 0; i < round2.length; i++) {
     const r = round2[i];
     if (r.status === "fulfilled" && r.value && r.value.content) {
