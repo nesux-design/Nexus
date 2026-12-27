@@ -3856,6 +3856,17 @@ async function performWebSearchUncached(query, opts = {}) {
       timeoutMs: 6500
     }));
   }
+
+  // Keep Exa after TinyFish and before Jina without changing its query selection.
+  if (cls.isNews) {
+    if (searchMode !== "fast") tasks.push(exaTask(newsQuery));
+  } else {
+    tasks.push(exaTask(searchQuery));
+    if (cls.isSchoolTextbook && searchMode === "deep" && !/ncert|cbse/i.test(searchQuery)) {
+      tasks.push(exaTask(searchQuery + " NCERT CBSE chapter summary", 5));
+    }
+  }
+
   if (DIRECT_API_KEYS.jina.length) {
     tasks.push(searchWithRotatingKey("jina", webSearchJinaApi, searchQuery, { numResults: exaCount, timeoutMs: 6500 }));
   }
@@ -3870,18 +3881,12 @@ async function performWebSearchUncached(query, opts = {}) {
       tasks.push(webSearchGoogleNewsRss(cls.cleanQuery, { region: "in", lang: "hi", timeoutMs: 2500 }));
     }
     if (searchMode !== "fast") {
-      tasks.push(exaTask(newsQuery));
       tasks.push(groundingTask());
     }
   } else if (cls.isSchoolTextbook) {
     tasks.push(groundingTask());
-    tasks.push(exaTask(searchQuery));
-    if (searchMode === "deep" && !/ncert|cbse/i.test(searchQuery)) {
-      tasks.push(exaTask(searchQuery + " NCERT CBSE chapter summary", 5));
-    }
   } else if (cls.isTech || cls.isComparison) {
     tasks.push(groundingTask());
-    tasks.push(exaTask(searchQuery));
     if (searchMode !== "fast") {
       tasks.push(webSearchHnAlgolia(cls.cleanQuery, { limit: 6, timeoutMs: 2400, recent: /latest|2026|2025|new/i.test(cls.cleanQuery) }));
       if (cls.isTech && !cls.isComparison) {
@@ -3890,7 +3895,6 @@ async function performWebSearchUncached(query, opts = {}) {
     }
   } else {
     tasks.push(groundingTask());
-    tasks.push(exaTask(searchQuery));
     if (searchMode !== "fast") {
       tasks.push(webSearchWikipediaLang(cls.wikiQuery, "en").then((r) => (isRelevantSearchHit(q, r) ? { ...r, engine: "wiki_en" } : null)));
       if (cls.isIndianOrHindi) {
