@@ -36,6 +36,14 @@ interface Env {
   GLM_API_KEYS?: string;
   OPENROUTER_API_KEYS?: string;
 
+  // Search provider API key pools; legacy singular keys remain supported.
+  EXA_API_KEYS?: string; EXA_API_KEY?: string;
+  TAVILY_API_KEYS?: string; TAVILY_API_KEY?: string;
+  BRAVE_API_KEYS?: string; BRAVE_API_KEY?: string;
+  SERPER_API_KEYS?: string; SERPER_API_KEY?: string;
+  JINA_API_KEYS?: string; JINA_API_KEY?: string;
+  TINYFISH_API_KEYS?: string; TINYFISH_API_KEY?: string;
+
   // Voice / media provider keys
   ELEVENLABS_API_KEYS?: string;
   CARTESIA_API_KEYS?: string;
@@ -523,7 +531,7 @@ var UNSPLASH_API_KEY = env.UNSPLASH_API_KEY || "";
 var PIXABAY_API_KEY = env.PIXABAY_API_KEY || "";
 function envKeysOrFallback(envVarValue, fallbackArray) {
   if (envVarValue && typeof envVarValue === "string" && envVarValue.trim().length > 0) {
-    return envVarValue.split(",").map((k) => k.trim()).filter(Boolean);
+    return envVarValue.split(/[,\r\n]+/).map((k) => k.trim()).filter(Boolean);
   }
   return fallbackArray;
 }
@@ -571,6 +579,31 @@ var OAUTH_CLIENTS = {
     };
   }
 };
+var SEARCH_API_KEYS = {
+  get exa() { return envKeysOrFallback(env.EXA_API_KEYS, env.EXA_API_KEY ? [env.EXA_API_KEY] : []); },
+  get tavily() { return envKeysOrFallback(env.TAVILY_API_KEYS, env.TAVILY_API_KEY ? [env.TAVILY_API_KEY] : []); },
+  get brave() { return envKeysOrFallback(env.BRAVE_API_KEYS, env.BRAVE_API_KEY ? [env.BRAVE_API_KEY] : []); },
+  get serper() { return envKeysOrFallback(env.SERPER_API_KEYS, env.SERPER_API_KEY ? [env.SERPER_API_KEY] : []); },
+  get jina() { return envKeysOrFallback(env.JINA_API_KEYS, env.JINA_API_KEY ? [env.JINA_API_KEY] : []); },
+  get tinyfish() { return envKeysOrFallback(env.TINYFISH_API_KEYS, env.TINYFISH_API_KEY ? [env.TINYFISH_API_KEY] : []); }
+};
+var SEARCH_KEY_INDEX = { exa: 0, tavily: 0, brave: 0, serper: 0, jina: 0, tinyfish: 0 };
+async function searchWithKeyRotation(provider, request) {
+  const keys = SEARCH_API_KEYS[provider] || [];
+  if (!keys.length) return null;
+  const start = SEARCH_KEY_INDEX[provider] % keys.length;
+  SEARCH_KEY_INDEX[provider] = (start + 1) % keys.length;
+  for (let offset = 0; offset < keys.length; offset++) {
+    const key = keys[(start + offset) % keys.length];
+    try {
+      const result = await request(key);
+      if (result && (result.sources?.length || result.content)) return result;
+    } catch (error) {
+      console.warn(`Search provider ${provider} key attempt failed:`, error?.message || "request_error");
+    }
+  }
+  return null;
+}
 var KEY_INDEX = { gemini: 0, groq: 0, cerebras: 0, sambanova: 0, glm: 0, openrouter: 0 };
 var FAILED_KEYS = /* @__PURE__ */ new Map();
 function getNextKey(provider) {
@@ -3774,27 +3807,26 @@ async function performWebSearchUncached(query, opts = {}) {
   const tasks = [];
   const exaTimeout = searchMode === "deep" ? 4500 : 2800;
   const exaCount = searchMode === "deep" ? 8 : 6;
-  const hasExaKey = !!(env && env.EXA_API_KEY);
-  const hasTavilyKey = !!(env && env.TAVILY_API_KEY);
+  const hasExaKey = SEARCH_API_KEYS.exa.length > 0;
   const exaTask = (qq, count = exaCount) => hasExaKey
-    ? webSearchExaApi(qq, env.EXA_API_KEY, { numResults: count, timeoutMs: 6500 })
+    ? searchWithKeyRotation("exa", (key) => webSearchExaApi(qq, key, { numResults: count, timeoutMs: 6500 }))
     : webSearchExaPro(qq, { objective, numResults: count, timeoutMs: exaTimeout, retries: 0 });
   const groundingTask = () => webSearchGeminiFlash(searchQuery).then((r) => (r ? { ...r, source: "Google Search", engine: "gemini_grounding" } : null)).catch(() => null);
 
-  if (hasTavilyKey) {
-    tasks.push(webSearchTavilyApi(searchQuery, env.TAVILY_API_KEY, { deep: searchMode === "deep", numResults: exaCount, timeoutMs: 6000 }));
+  if (SEARCH_API_KEYS.tavily.length) {
+    tasks.push(searchWithKeyRotation("tavily", (key) => webSearchTavilyApi(searchQuery, key, { deep: searchMode === "deep", numResults: exaCount, timeoutMs: 6000 })));
   }
-  if (env && env.BRAVE_API_KEY) {
-    tasks.push(webSearchBraveApi(searchQuery, env.BRAVE_API_KEY, { numResults: exaCount, timeoutMs: 6000 }));
+  if (SEARCH_API_KEYS.brave.length) {
+    tasks.push(searchWithKeyRotation("brave", (key) => webSearchBraveApi(searchQuery, key, { numResults: exaCount, timeoutMs: 6000 })));
   }
-  if (env && env.SERPER_API_KEY) {
-    tasks.push(webSearchSerperApi(searchQuery, env.SERPER_API_KEY, { numResults: exaCount, region, timeoutMs: 6000 }));
+  if (SEARCH_API_KEYS.serper.length) {
+    tasks.push(searchWithKeyRotation("serper", (key) => webSearchSerperApi(searchQuery, key, { numResults: exaCount, region, timeoutMs: 6000 })));
   }
-  if (env && env.JINA_API_KEY) {
-    tasks.push(webSearchJinaApi(searchQuery, env.JINA_API_KEY, { numResults: exaCount, timeoutMs: 6500 }));
+  if (SEARCH_API_KEYS.jina.length) {
+    tasks.push(searchWithKeyRotation("jina", (key) => webSearchJinaApi(searchQuery, key, { numResults: exaCount, timeoutMs: 6500 })));
   }
-  if (env && env.TINYFISH_API_KEY) {
-    tasks.push(webSearchTinyFishApi(searchQuery, env.TINYFISH_API_KEY, {
+  if (SEARCH_API_KEYS.tinyfish.length) {
+    tasks.push(searchWithKeyRotation("tinyfish", (key) => webSearchTinyFishApi(searchQuery, key, {
       purpose: objective,
       location: region === "in" ? "IN" : "US",
       language: cls.hasDevanagari ? "hi" : "en",
@@ -3802,7 +3834,7 @@ async function performWebSearchUncached(query, opts = {}) {
       ...(cls.isNews ? { recencyMinutes: 2880 } : {}),
       numResults: exaCount,
       timeoutMs: 6500
-    }));
+    })));
   }
 
   if (cls.isNews) {
@@ -3852,7 +3884,7 @@ async function performWebSearchUncached(query, opts = {}) {
 
   if (searchMode === "deep" && fused && fused.sources && fused.sources[0] && fused.sources[0].url && !/wikipedia\.org$/i.test(fused.sources[0].domain || "")) {
     try {
-      const topFetch = await webFetchUrlPro([fused.sources[0].url], { maxCharacters: 4500, timeoutMs: 5000, purpose: objective, apiKey: (env && env.JINA_API_KEY) || undefined, tinyfishApiKey: (env && env.TINYFISH_API_KEY) || undefined });
+      const topFetch = await webFetchUrlPro([fused.sources[0].url], { maxCharacters: 4500, timeoutMs: 5000, purpose: objective, apiKey: SEARCH_API_KEYS.jina[SEARCH_KEY_INDEX.jina % Math.max(SEARCH_API_KEYS.jina.length, 1)] || undefined, tinyfishApiKey: SEARCH_API_KEYS.tinyfish[SEARCH_KEY_INDEX.tinyfish % Math.max(SEARCH_API_KEYS.tinyfish.length, 1)] || undefined });
       if (topFetch && topFetch.content && topFetch.content.length > 120) {
         const readerLabel = topFetch.engine === "tinyfish_fetch" ? "TinyFetch" : (topFetch.engine === "direct_fetch" ? "Direct Page Reader" : (topFetch.engine === "jina_reader" ? "Jina Reader" : "Exa Page Reader"));
         engineResults.push({
@@ -10304,19 +10336,19 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
     case "search_diag": {
       const probes = await probeSearchEngines();
       const configuredKeys = {
-        EXA_API_KEY: !!(env2 && env2.EXA_API_KEY),
-        TAVILY_API_KEY: !!(env2 && env2.TAVILY_API_KEY),
-        BRAVE_API_KEY: !!(env2 && env2.BRAVE_API_KEY),
-        SERPER_API_KEY: !!(env2 && env2.SERPER_API_KEY),
-        JINA_API_KEY: !!(env2 && env2.JINA_API_KEY),
-        TINYFISH_API_KEY: !!(env2 && env2.TINYFISH_API_KEY),
+        EXA_API_KEYS: SEARCH_API_KEYS.exa.length,
+        TAVILY_API_KEYS: SEARCH_API_KEYS.tavily.length,
+        BRAVE_API_KEYS: SEARCH_API_KEYS.brave.length,
+        SERPER_API_KEYS: SEARCH_API_KEYS.serper.length,
+        JINA_API_KEYS: SEARCH_API_KEYS.jina.length,
+        TINYFISH_API_KEYS: SEARCH_API_KEYS.tinyfish.length,
         YOU_API_KEY: !!(env2 && env2.YOU_API_KEY)
       };
       let tinyfishLive = null;
-      if (configuredKeys.TINYFISH_API_KEY) {
+      if (configuredKeys.TINYFISH_API_KEYS > 0) {
         const t0 = Date.now();
         try {
-          const tfRes = await webSearchTinyFishApi("Cloudflare Workers", env2.TINYFISH_API_KEY, { numResults: 3, timeoutMs: 6000 });
+          const tfRes = await searchWithKeyRotation("tinyfish", (key) => webSearchTinyFishApi("Cloudflare Workers", key, { numResults: 3, timeoutMs: 6000 }));
           tinyfishLive = { ok: !!(tfRes && tfRes.sources && tfRes.sources.length), ms: Date.now() - t0, count: tfRes?.sources?.length || 0 };
         } catch (e) {
           tinyfishLive = { ok: false, ms: Date.now() - t0, error: (e && e.message) || "err" };
