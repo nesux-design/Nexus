@@ -547,7 +547,10 @@ export async function webSearchExaApi(query, apiKey, opts = {}) {
       }),
       signal: t.signal
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      if (typeof opts.onHttpError === "function") opts.onHttpError(res.status);
+      return null;
+    }
     const data = await res.json();
     const results = Array.isArray(data?.results) ? data.results : [];
     const sources = results.map((r) => {
@@ -559,6 +562,7 @@ export async function webSearchExaApi(query, apiKey, opts = {}) {
     if (!sources.length) return null;
     return { source: "Exa API", engine: "exa", content: sources.map((s) => `${s.title} (${s.url}): ${s.snippet}`).join("\n\n").slice(0, 12000), sources };
   } catch {
+    if (typeof opts.onRequestError === "function") opts.onRequestError();
     return null;
   } finally { t.clear(); }
 }
@@ -576,7 +580,10 @@ export async function webSearchTavilyApi(query, apiKey, opts = {}) {
       body: JSON.stringify({ api_key: key, query: q, search_depth: opts.deep ? "advanced" : "basic", max_results: Math.min(Number(opts.numResults) || 6, 10) }),
       signal: t.signal
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      if (typeof opts.onHttpError === "function") opts.onHttpError(res.status);
+      return null;
+    }
     const data = await res.json();
     const results = Array.isArray(data?.results) ? data.results : [];
     const sources = results.map((r) => {
@@ -587,6 +594,7 @@ export async function webSearchTavilyApi(query, apiKey, opts = {}) {
     if (!sources.length) return null;
     return { source: "Tavily", engine: "tavily", content: sources.map((s) => `${s.title} (${s.url}): ${s.snippet}`).join("\n\n").slice(0, 12000), sources };
   } catch {
+    if (typeof opts.onRequestError === "function") opts.onRequestError();
     return null;
   } finally { t.clear(); }
 }
@@ -603,7 +611,10 @@ export async function webSearchBraveApi(query, apiKey, opts = {}) {
       headers: { "Accept": "application/json", "X-Subscription-Token": key },
       signal: t.signal
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      if (typeof opts.onHttpError === "function") opts.onHttpError(res.status);
+      return null;
+    }
     const data = await res.json();
     const results = Array.isArray(data?.web?.results) ? data.web.results : [];
     const sources = results.map((r) => {
@@ -620,6 +631,7 @@ export async function webSearchBraveApi(query, apiKey, opts = {}) {
     if (!sources.length) return null;
     return { source: "Brave Search", engine: "brave", content: sources.map((s) => `${s.title} (${s.url}): ${s.snippet}`).join("\n\n").slice(0, 12000), sources };
   } catch {
+    if (typeof opts.onRequestError === "function") opts.onRequestError();
     return null;
   } finally { t.clear(); }
 }
@@ -641,7 +653,10 @@ export async function webSearchSerperApi(query, apiKey, opts = {}) {
       }),
       signal: t.signal
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      if (typeof opts.onHttpError === "function") opts.onHttpError(res.status);
+      return null;
+    }
     const data = await res.json();
     const results = Array.isArray(data?.organic) ? data.organic : [];
     const sources = results.map((r) => {
@@ -658,6 +673,7 @@ export async function webSearchSerperApi(query, apiKey, opts = {}) {
     if (!sources.length) return null;
     return { source: "Serper Google Search", engine: "serper", content: sources.map((s) => `${s.title} (${s.url}): ${s.snippet}`).join("\n\n").slice(0, 12000), sources };
   } catch {
+    if (typeof opts.onRequestError === "function") opts.onRequestError();
     return null;
   } finally { t.clear(); }
 }
@@ -677,7 +693,10 @@ export async function webSearchJinaApi(query, apiKey, opts = {}) {
       },
       signal: t.signal
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      if (typeof opts.onHttpError === "function") opts.onHttpError(res.status);
+      return null;
+    }
     const data = await res.json();
     const results = Array.isArray(data?.data) ? data.data : [];
     const sources = results.slice(0, Math.min(Number(opts.numResults) || 6, 10)).map((r) => {
@@ -693,6 +712,7 @@ export async function webSearchJinaApi(query, apiKey, opts = {}) {
     if (!sources.length) return null;
     return { source: "Jina Search", engine: "jina", content: sources.map((s) => `${s.title} (${s.url}): ${s.snippet}`).join("\n\n").slice(0, 12000), sources };
   } catch {
+    if (typeof opts.onRequestError === "function") opts.onRequestError();
     return null;
   } finally { t.clear(); }
 }
@@ -720,6 +740,7 @@ export async function webSearchTinyFishApi(query, apiKey, opts = {}) {
       signal: t.signal
     });
     if (!res.ok) {
+      if (typeof opts.onHttpError === "function") opts.onHttpError(res.status);
       console.warn(`TinySearch miss: http_${res.status}`);
       return null;
     }
@@ -745,6 +766,7 @@ export async function webSearchTinyFishApi(query, apiKey, opts = {}) {
       sources
     };
   } catch (e) {
+    if (typeof opts.onRequestError === "function") opts.onRequestError();
     console.warn("TinySearch err:", (e && e.message) || "err");
     return null;
   } finally { t.clear(); }

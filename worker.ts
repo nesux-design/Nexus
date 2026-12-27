@@ -622,13 +622,34 @@ async function searchWithRotatingKey(provider, searchFn, query, opts = {}) {
     const key = getNextKey(provider);
     if (!key || attempted.has(key)) break;
     attempted.add(key);
+    let retryableFailure = false;
+    const requestOpts = {
+      ...opts,
+      onHttpError: (status) => {
+        if (status === 429) {
+          markKeyFailed(provider, key, 60);
+          retryableFailure = true;
+        } else if (status === 401 || status === 403) {
+          markKeyFailed(provider, key, 3600);
+          retryableFailure = true;
+        } else if (status >= 500) {
+          markKeyFailed(provider, key, 30);
+          retryableFailure = true;
+        }
+      },
+      onRequestError: () => {
+        markKeyFailed(provider, key, 30);
+        retryableFailure = true;
+      }
+    };
     try {
-      const result = await searchFn(query, key, opts);
+      const result = await searchFn(query, key, requestOpts);
       if (result && Array.isArray(result.sources) && result.sources.length) return result;
+      if (!retryableFailure) return null;
     } catch (error) {
       console.warn("Search provider " + provider + " key attempt failed:", error && error.message);
+      markKeyFailed(provider, key, 30);
     }
-    markKeyFailed(provider, key, 60);
   }
   return null;
 }
