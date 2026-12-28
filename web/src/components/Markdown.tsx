@@ -467,10 +467,35 @@ function isLikelyInlineMath(inner: string): boolean {
   return true;
 }
 
+function expandCitationIndices(raw: string): number[] {
+  const inner = raw.slice(1, -1).trim();
+  const nums: number[] = [];
+  const seen = new Set<number>();
+  for (const part of inner.split(/[,;]/)) {
+    const p = part.trim();
+    const range = p.match(/^(\d{1,2})\s*[–-]\s*(\d{1,2})$/);
+    if (range) {
+      const a = Number(range[1]);
+      const b = Number(range[2]);
+      if (a >= 1 && b >= a && b - a <= 10) {
+        for (let n = a; n <= b; n++) {
+          if (!seen.has(n)) { seen.add(n); nums.push(n); }
+        }
+      }
+      continue;
+    }
+    if (/^\d{1,2}$/.test(p)) {
+      const n = Number(p);
+      if (n >= 1 && !seen.has(n)) { seen.add(n); nums.push(n); }
+    }
+  }
+  return nums;
+}
+
 function renderInline(line: string, keyPrefix: string, sources?: SourceItem[]): React.ReactNode[] {
   const out: React.ReactNode[] = [];
   const re =
-    /(`[^`]+`|\$(?!\s)([^$\n]+?)(?<!\s)\$|\*\*\*[^*]+\*\*\*|\*\*[^*]+\*\*|\*[^*\n]+\*|~~[^~]+~~|\[[^\]]+\]\([^)\s]+\)|\[\d{1,2}\])/g;
+    /(`[^`]+`|\$(?!\s)([^$\n]+?)(?<!\s)\$|\*\*\*[^*]+\*\*\*|\*\*[^*]+\*\*|\*[^*\n]+\*|~~[^~]+~~|\[[^\]]+\]\([^)\s]+\)|\[\d{1,2}(?:\s*[,;–-]\s*\d{1,2})*\])/g;
   let last = 0;
   let m: RegExpExecArray | null;
   let i = 0;
@@ -498,24 +523,28 @@ function renderInline(line: string, keyPrefix: string, sources?: SourceItem[]): 
       out.push(<del key={key}>{tok.slice(2, -2)}</del>);
     } else if (tok.startsWith("*")) {
       out.push(<em key={key}>{tok.slice(1, -1)}</em>);
-    } else if (/^\[\d{1,2}\]$/.test(tok)) {
-      const idx = Number(tok.slice(1, -1));
-      const src = sources && sources[idx - 1];
-      if (src && src.url) {
-        const host = domainOf(src.url);
-        const label = shortDomain(host) || String(idx);
-        out.push(
-          <a
-            key={key}
-            className="nx-cite-pill"
-            href={safeHref(src.url)}
-            target="_blank"
-            rel="noopener noreferrer"
-            title={`${host ? host + " — " : ""}${src.title || src.url}`}
-          >
-            <span className="nx-cite-domain">{label}</span>
-          </a>
-        );
+    } else if (/^\[\d{1,2}(?:\s*[,;–-]\s*\d{1,2})*\]$/.test(tok)) {
+      const indices = expandCitationIndices(tok);
+      const validPills = indices
+        .map((idx) => ({ idx, src: sources && sources[idx - 1] }))
+        .filter((x) => Boolean(x.src && x.src.url));
+      if (validPills.length > 0) {
+        validPills.forEach(({ idx, src }, pi) => {
+          const host = domainOf(src!.url);
+          const label = shortDomain(host) || String(idx);
+          out.push(
+            <a
+              key={`${key}-c${pi}`}
+              className="nx-cite-pill"
+              href={safeHref(src!.url!)}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={`${host ? host + " — " : ""}${src!.title || src!.url}`}
+            >
+              <span className="nx-cite-domain">{label}</span>
+            </a>
+          );
+        });
       } else {
         out.push(tok);
       }

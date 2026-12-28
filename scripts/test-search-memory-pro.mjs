@@ -9,6 +9,8 @@ import {
   parseExaSearchPayload,
   parseExaFetchPayload,
   fuseAndRerankSearchResults,
+  shouldAutoFetchTopPages,
+  pickReadableFetchTargets,
   htmlToCleanText,
   webSearchTinyFishApi,
   webFetchTinyFishApi
@@ -267,4 +269,47 @@ test("TinySearch & TinyFetch follow official docs.tinyfish.ai OpenAPI contracts"
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test("fusion search prioritizes 2026-27 over stale 2025-26, picks readable HTML targets, and retains 2 full-page excerpts", () => {
+  const cls = classifySearchQuery("NCERT Class 9 Mathematics latest book chapters 2026");
+  assert.equal(shouldAutoFetchTopPages(cls.cleanQuery, cls, "fusion"), true);
+  assert.equal(shouldAutoFetchTopPages(cls.cleanQuery, cls, "fast"), false);
+  assert.equal(shouldAutoFetchTopPages("hello world", { isSchoolTextbook: false, isComparison: false }, "fusion"), false);
+
+  const engineResults = [
+    {
+      source: "Exa API",
+      engine: "exa",
+      content: "Mixed results",
+      sources: [
+        { title: "Class IX Maths (2025-26)", url: "https://cbseacademic.nic.in/web_material/CurriculumMain26/Sec/Maths_Sec_2025-26.pdf", snippet: "Old syllabus 2025-26 chapters 1 to 12" },
+        { title: "NCERT Ganita Manjari 2026-27", url: "https://www.boundlessmaths.com/class-9-maths-ganita-manjari", snippet: "Ganita Manjari all 14 chapters for 2026-27 NCERT" },
+        { title: "Ganita Manjari Book PDF Video", url: "https://www.youtube.com/watch?v=abc123", snippet: "Class 9 Maths 2026-27 new book video" },
+        { title: "Ganita Manjari Part 2 (2026-27)", url: "https://www.esaral.com/ncert-class-9-maths-book-pdf", snippet: "Part 2 Chapters 9 to 14 Ganita Manjari 2026-27" }
+      ]
+    },
+    {
+      source: "Direct Page Reader",
+      engine: "exa_fetch",
+      content: "Part I: Ch 1 Orienting Yourself, Ch 2 Introduction to Linear Polynomials",
+      sources: [{ title: "NCERT Ganita Manjari 2026-27", url: "https://www.boundlessmaths.com/class-9-maths-ganita-manjari", snippet: "Full Part I chapters" }]
+    },
+    {
+      source: "TinyFetch",
+      engine: "exa_fetch",
+      content: "Part II: Ch 9 Propositions, Ch 14 Math of Space Surface Area and Volume",
+      sources: [{ title: "Ganita Manjari Part 2 (2026-27)", url: "https://www.esaral.com/ncert-class-9-maths-book-pdf", snippet: "Full Part II chapters" }]
+    }
+  ];
+
+  const fused = fuseAndRerankSearchResults("NCERT Class 9 Mathematics latest book chapters 2026", engineResults, { cls, maxSources: 8 });
+  assert.ok(fused.sources[0].url.includes("boundlessmaths.com") || fused.sources[0].url.includes("esaral.com"), "2026-27 pages must outrank stale 2025-26 PDF");
+  assert.ok(fused.sources.findIndex((s) => s.url.includes("2025-26")) > fused.sources.findIndex((s) => s.url.includes("boundlessmaths.com")));
+  assert.match(fused.content, /Ch 1 Orienting Yourself/);
+  assert.match(fused.content, /Ch 14 Math of Space/);
+
+  const targets = pickReadableFetchTargets(fused.sources, 2);
+  assert.equal(targets.length, 2);
+  assert.ok(targets.every((t) => !/\.pdf|youtube\.com|wikipedia\.org/i.test(t.url)));
 });

@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import {
   ArrowDown, ArrowUp, BookOpen, Check, Copy, Database, Download, ExternalLink, Pencil,
   Eye, EyeOff, FileSpreadsheet, FileText, Globe, Headphones, Image as ImageIcon,
-  Layers, Mic, Paperclip, PanelRightOpen, Plus, QrCode, RefreshCw, Scale, Search,
+  Layers, Lock, Mic, Paperclip, PanelRightOpen, Plus, QrCode, RefreshCw, Scale, Search,
   ShieldCheck, SlidersHorizontal, Sparkles, Square, TerminalSquare, ThumbsDown, ThumbsUp, Trash2,
-  Volume2, Wand2, X, Brain, CornerDownRight, MoreHorizontal, Code2, GitBranch, RotateCcw, ListTree, Minimize2, Cpu, ClipboardList
+  Volume2, Wand2, X, Zap, Brain, CornerDownRight, MoreHorizontal, Code2, GitBranch, RotateCcw, ListTree, Minimize2, Cpu, ClipboardList
 } from "lucide-react";
 import {
   api, copyText, downloadMediaUrl, downloadTextFile, extractArtifactFromCode, extractImageFromPayload,
@@ -13,7 +13,7 @@ import {
 import { type NexusPrefs, playCompletionChime, speakWithPrefs } from "../lib/prefs";
 import type {
   ArtifactPayload, ChatMessage, ChatMode, EffortLevel,
-  ResponseStyle, ThinkingStep, ToastFn
+  QuotaSummary, ResponseStyle, SpeedMode, ThinkingStep, ToastFn
 } from "../lib/types";
 import {
   execTerminalCommand, resolvePreferredTerminalRuntime,
@@ -41,6 +41,7 @@ interface Props {
   prefs: NexusPrefs;
   onOpenArtifact: (a: ArtifactPayload) => void;
   onChatSaved: (title: string, convId: string | null, msgs: ChatMessage[]) => void;
+  quota?: QuotaSummary | null;
   onRefreshQuota: () => void;
   pendingPrompt: string | null;
   clearPendingPrompt: () => void;
@@ -209,10 +210,10 @@ function sanitizeAuthText(text: string, hasAuthCard: boolean): string {
 
 function premiumOfferFrom(data: any): { reason: string; limitType?: string } | undefined {
   const code = String(data?.code || "").toUpperCase();
-  if (!new Set(["USAGE_LIMIT", "CREDITS_EXHAUSTED", "IMAGE_LIMIT", "VOICE_LIMIT"]).has(code)) return undefined;
+  if (!new Set(["USAGE_LIMIT", "CREDITS_EXHAUSTED", "IMAGE_LIMIT", "VOICE_LIMIT", "PREMIUM_REQUIRED", "RESETS_EXHAUSTED"]).has(code)) return undefined;
   return {
-    reason: String(data?.error || data?.message || "You’ve reached the current usage limit for this feature."),
-    limitType: typeof data?.limitType === "string" ? data.limitType : undefined
+    reason: String(data?.premiumOffer?.reason || data?.error || data?.message || "Upgrade your plan to unlock this feature."),
+    limitType: typeof data?.limitType === "string" ? data.limitType : (typeof data?.premiumOffer?.limitType === "string" ? data.premiumOffer.limitType : undefined)
   };
 }
 
@@ -289,14 +290,21 @@ const MODE_LABELS: Record<ChatMode, string> = {
 export function ChatView({
   messages, setMessages, sessionId, conversationId, setConversationId,
   temporary, setTemporary, projectId, onClearProject, onSendToStudio,
-  prefs, onOpenArtifact, onChatSaved, onRefreshQuota,
+  prefs, onOpenArtifact, onChatSaved, quota = null, onRefreshQuota,
   pendingPrompt, clearPendingPrompt, onOpenConnect, onOpenPlans, mcpRefresh = 0, onWorkspaceChanged, onBranchChat, onTelemetry, toast
 }: Props) {
   const [input, setInput] = useState("");
   const [mode, setMode] = useState<ChatMode>(prefs.defaultMode || "chat");
   const [style, setStyle] = useState<ResponseStyle>(prefs.defaultStyle || "normal");
   const [effort, setEffort] = useState<EffortLevel>(prefs.defaultEffort || "medium");
+  const [speedMode, setSpeedMode] = useState<SpeedMode>("standard");
+  const [orchestrator, setOrchestrator] = useState(false);
   const [rag, setRag] = useState<boolean>(!!prefs.defaultRag);
+  const isAdminTier = Boolean(quota?.isVerifiedAdmin || quota?.unlimited);
+  const allowedSpeeds = isAdminTier ? ["standard", "fast", "ultrafast"] : (quota?.entitlements?.speedModes || ["standard"]);
+  const allowedThinking = isAdminTier ? ["low", "medium", "high", "xhigh"] : (quota?.entitlements?.thinkingLevels || ["low", "medium"]);
+  const orchestratorUnlocked = isAdminTier || Boolean(quota?.entitlements?.orchestrator);
+  const estSessionTokens = estimateContextTokens(messages);
   const [optsOpen, setOptsOpen] = useState(false);
   const [connectedApps, setConnectedApps] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
@@ -825,6 +833,8 @@ export function ChatView({
           projectId,
           searchMode: prefs.searchMode,
           searchRegion: prefs.searchRegion,
+          speedMode,
+          orchestrator,
           image: activeAttachment?.kind === "image" ? activeAttachment.dataUrl : null
         },
         {
@@ -1398,14 +1408,86 @@ export function ChatView({
               </div>
             </div>
             <div className="nx-col" style={{ gap: 5 }}>
-              <span className="nx-tools-sec-label" style={{ padding: 0 }}>Effort</span>
+              <span className="nx-tools-sec-label" style={{ padding: 0 }}>Thinking</span>
               <div className="nx-row" style={{ gap: 4 }}>
-                {(["low", "medium", "high", "xhigh"] as EffortLevel[]).map((e) => (
-                  <button key={e} className={`nx-chip${effort === e ? " active" : ""}`} style={{ fontSize: 11, padding: "2px 7px" }} onClick={() => setEffort(e)}>
-                    {e}
-                  </button>
-                ))}
+                {(["low", "medium", "high", "xhigh"] as EffortLevel[]).map((e) => {
+                  const locked = !allowedThinking.includes(e);
+                  const label = e === "xhigh" ? "Extra" : e === "medium" ? "Med" : e.charAt(0).toUpperCase() + e.slice(1);
+                  return (
+                    <button
+                      key={e}
+                      className={`nx-chip${effort === e ? " active" : ""}`}
+                      style={{ fontSize: 11, padding: "2px 7px", opacity: locked ? 0.72 : 1 }}
+                      title={locked ? `Unlock ${label} thinking on ${e === "xhigh" ? "NEXUS Pro (₹1,599/mo)" : "NEXUS Go (₹319/mo)"}` : `${label} reasoning effort`}
+                      onClick={() => {
+                        if (locked) {
+                          setOptsOpen(false);
+                          toast(`Unlock ${label} thinking with ${e === "xhigh" ? "NEXUS Pro (₹1,599/mo)" : "NEXUS Go (₹319/mo)"}`, "info");
+                          onOpenPlans?.();
+                          return;
+                        }
+                        setEffort(e);
+                      }}
+                    >
+                      {locked && <Lock size={9} />}
+                      {label}
+                    </button>
+                  );
+                })}
               </div>
+            </div>
+          </div>
+          <div className="nx-tools-divider" />
+          <div className="nx-col" style={{ gap: 6, padding: "0 4px" }}>
+            <div className="nx-row-nowrap" style={{ justifyContent: "space-between", alignItems: "center" }}>
+              <span className="nx-tools-sec-label" style={{ padding: 0 }}>Speed &amp; Orchestrator</span>
+              <span className="nx-muted" style={{ fontSize: 10.5 }}>~{estSessionTokens.toLocaleString()} tok · {messages.length} msgs</span>
+            </div>
+            <div className="nx-row" style={{ gap: 4, flexWrap: "wrap" }}>
+              {([
+                { id: "standard" as SpeedMode, label: "Standard 1×", reqTier: "" },
+                { id: "fast" as SpeedMode, label: "Fast 2×", reqTier: "NEXUS Go (₹319/mo)" },
+                { id: "ultrafast" as SpeedMode, label: "Ultrafast 4×", reqTier: "NEXUS Pro (₹1,599/mo)" }
+              ]).map((sp) => {
+                const locked = sp.id !== "standard" && !allowedSpeeds.includes(sp.id);
+                return (
+                  <button
+                    key={sp.id}
+                    className={`nx-chip${speedMode === sp.id ? " active" : ""}`}
+                    style={{ fontSize: 11, padding: "2px 7px", opacity: locked ? 0.72 : 1 }}
+                    title={locked ? `Unlock ${sp.label} on ${sp.reqTier}` : `${sp.label} response tier`}
+                    onClick={() => {
+                      if (locked) {
+                        setOptsOpen(false);
+                        toast(`Unlock ${sp.label} with ${sp.reqTier}`, "info");
+                        onOpenPlans?.();
+                        return;
+                      }
+                      setSpeedMode(sp.id);
+                    }}
+                  >
+                    {locked ? <Lock size={9} /> : (sp.id !== "standard" ? <Zap size={9} /> : null)}
+                    {sp.label}
+                  </button>
+                );
+              })}
+              <button
+                className={`nx-chip${orchestrator ? " active" : ""}`}
+                style={{ fontSize: 11, padding: "2px 7px", opacity: !orchestratorUnlocked ? 0.72 : 1 }}
+                title={!orchestratorUnlocked ? "Unlock Orchestrator (Plan → Execute → Verify) on NEXUS Go (₹319/mo)" : "Multi-phase Plan → Execute → Verify mode"}
+                onClick={() => {
+                  if (!orchestratorUnlocked) {
+                    setOptsOpen(false);
+                    toast("Unlock Orchestrator Mode with NEXUS Go (₹319/mo)", "info");
+                    onOpenPlans?.();
+                    return;
+                  }
+                  setOrchestrator((v) => !v);
+                }}
+              >
+                {!orchestratorUnlocked ? <Lock size={9} /> : <Cpu size={10} />}
+                Orchestrator
+              </button>
             </div>
           </div>
           {projectId && onClearProject && (
@@ -1523,6 +1605,16 @@ export function ChatView({
             </div>
             {temporary && <span className="nx-chip warn" style={{ padding: "2px 8px", fontSize: 11 }}>Temp</span>}
             {rag && <span className="nx-chip active" style={{ padding: "2px 8px", fontSize: 11 }}>RAG</span>}
+            {speedMode !== "standard" && (
+              <button className="nx-chip active" style={{ padding: "2px 8px", fontSize: 11 }} title="Reset to Standard speed" onClick={() => setSpeedMode("standard")}>
+                <Zap size={10} /> {speedMode === "ultrafast" ? "4×" : "2×"} <X size={10} />
+              </button>
+            )}
+            {orchestrator && (
+              <button className="nx-chip active" style={{ padding: "2px 8px", fontSize: 11 }} title="Disable Orchestrator mode" onClick={() => setOrchestrator(false)}>
+                <Cpu size={10} /> Orch <X size={10} />
+              </button>
+            )}
           </div>
           <div className="nx-row-nowrap" style={{ gap: 6 }}>
             <button className={`nx-icon-btn${recording ? " active" : ""}`} title="Voice dictate" onClick={toggleDictate}>

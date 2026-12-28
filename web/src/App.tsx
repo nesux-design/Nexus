@@ -775,6 +775,7 @@ export function App() {
                 prefs={prefs}
                 onOpenArtifact={setArtifact}
                 onChatSaved={handleChatSaved}
+                quota={quota}
                 onRefreshQuota={refreshQuota}
                 pendingPrompt={pendingPrompt}
                 clearPendingPrompt={() => setPendingPrompt(null)}

@@ -12,6 +12,7 @@ import {
   Minimize2,
   Monitor,
   Save,
+  ShieldCheck,
   Smartphone,
   Sparkles,
   Tablet,
@@ -19,7 +20,7 @@ import {
   Trash2,
   X
 } from "lucide-react";
-import { copyText, downloadTextFile } from "../lib/api";
+import { api, copyText, downloadTextFile } from "../lib/api";
 import { sharedBrowserShell } from "../lib/terminalBridge";
 import type { ArtifactPayload, ToastFn } from "../lib/types";
 import { Markdown } from "./Markdown";
@@ -36,6 +37,14 @@ interface ConsoleEntry {
   level: "log" | "warn" | "error";
   text: string;
   ts: string;
+}
+
+interface VerifyReport {
+  score: number;
+  passed: boolean;
+  errorCount: number;
+  warnCount: number;
+  issues: Array<{ severity: string; code: string; message: string }>;
 }
 
 type ViewportMode = "desktop" | "tablet" | "mobile";
@@ -86,11 +95,14 @@ export function ArtifactPane({ artifact, onClose, onFixInChat, onWorkspaceChange
   const [copied, setCopied] = useState(false);
   const [logs, setLogs] = useState<ConsoleEntry[]>([]);
   const [consoleOpen, setConsoleOpen] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [verifyReport, setVerifyReport] = useState<VerifyReport | null>(null);
 
   useEffect(() => {
     setDraft(artifact.content || "");
     setLogs([]);
     setConsoleOpen(false);
+    setVerifyReport(null);
     setTab(
       artifact.kind === "html" || artifact.kind === "svg" || artifact.kind === "markdown" || !!artifact.url
         ? "preview"
@@ -175,6 +187,36 @@ export function ArtifactPane({ artifact, onClose, onFixInChat, onWorkspaceChange
       .join("\n");
     onFixInChat(
       `Fix the runtime error(s) in "${artifact.title}":\n\nErrors:\n\`\`\`\n${errText}\n\`\`\`\n\nCurrent code:\n\`\`\`${suggestedExt}\n${draft.slice(0, 6000)}\n\`\`\``
+    );
+  };
+
+  const handleVerifyApp = async () => {
+    if (!draft.trim() || verifying) return;
+    setVerifying(true);
+    try {
+      const res = await api({ action: "app_verify", html: draft });
+      if (res && typeof res.score === "number") {
+        setVerifyReport({
+          score: res.score,
+          passed: !!res.passed,
+          errorCount: Number(res.errorCount || 0),
+          warnCount: Number(res.warnCount || 0),
+          issues: Array.isArray(res.issues) ? res.issues : []
+        });
+        toast(`Verified: ${res.score}/100 (${res.errorCount || 0} errors)`, res.passed ? "ok" : "err");
+      }
+    } catch {
+      toast("Verification check failed", "err");
+    } finally {
+      setVerifying(false);
+    }
+  };
+
+  const handleFixAuditIssues = () => {
+    if (!onFixInChat || !verifyReport?.issues?.length) return;
+    const list = verifyReport.issues.map((it) => `- [${it.severity.toUpperCase()}] ${it.code}: ${it.message}`).join("\n");
+    onFixInChat(
+      `Fix these verification issues in "${artifact.title}" (current score ${verifyReport.score}/100):\n\n${list}\n\nCurrent code:\n\`\`\`${suggestedExt}\n${draft.slice(0, 6000)}\n\`\`\``
     );
   };
 
@@ -300,6 +342,17 @@ export function ArtifactPane({ artifact, onClose, onFixInChat, onWorkspaceChange
             </div>
           )}
 
+          {draft && artifact.kind === "html" && (
+            <button
+              className={`nx-icon-btn${verifyReport ? (verifyReport.passed ? " active" : "") : ""}`}
+              onClick={() => void handleVerifyApp()}
+              disabled={verifying}
+              title="Run Antigravity Static Verify (syntax, viewport, a11y, broken links)"
+              aria-label="Verify app"
+            >
+              <ShieldCheck size={14} color={verifyReport ? (verifyReport.passed ? "var(--ok)" : "var(--err)") : undefined} />
+            </button>
+          )}
           {draft && (
             <button className="nx-icon-btn" onClick={() => void handleSaveWorkspace()} title={`Save to ${suggestedName}`}>
               <Save size={14} />
@@ -326,6 +379,40 @@ export function ArtifactPane({ artifact, onClose, onFixInChat, onWorkspaceChange
           </button>
         </div>
       </div>
+
+      {verifyReport && (
+        <div className="nx-art-verify" style={{ borderBottom: "1px solid var(--border)", padding: "8px 12px", background: verifyReport.passed ? "var(--ok-soft)" : "var(--err-soft)", fontSize: 12 }}>
+          <div className="nx-row" style={{ justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+            <div className="nx-row-nowrap" style={{ gap: 6, alignItems: "center" }}>
+              <ShieldCheck size={13} color={verifyReport.passed ? "var(--ok)" : "var(--err)"} />
+              <strong>Verify Score: {verifyReport.score}/100</strong>
+              <span className="nx-muted">
+                {verifyReport.errorCount} err · {verifyReport.warnCount} warn
+              </span>
+            </div>
+            <div className="nx-row-nowrap" style={{ gap: 6 }}>
+              {verifyReport.issues.length > 0 && onFixInChat && (
+                <button className="nx-chip active" style={{ padding: "2px 8px", fontSize: 11 }} onClick={handleFixAuditIssues}>
+                  <Sparkles size={11} /> Auto-fix
+                </button>
+              )}
+              <button className="nx-icon-btn" onClick={() => setVerifyReport(null)} title="Dismiss report"><X size={12} /></button>
+            </div>
+          </div>
+          {verifyReport.issues.length > 0 && (
+            <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 3 }}>
+              {verifyReport.issues.slice(0, 6).map((it, i) => (
+                <div key={i} style={{ fontSize: 11.4, color: "var(--text-primary)" }}>
+                  <span style={{ fontWeight: 600, color: it.severity === "error" ? "var(--err)" : it.severity === "warn" ? "var(--warn)" : "var(--text-secondary)" }}>
+                    [{it.severity.toUpperCase()}]
+                  </span>{" "}
+                  {it.message}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className={`nx-artifact-body${tab === "split" ? " is-split" : ""}`}>
         {tab === "split" && canPreview ? (

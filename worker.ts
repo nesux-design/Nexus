@@ -277,8 +277,21 @@ import {
   webSearchHnAlgolia,
   webSearchStackOverflow,
   webSearchGoogleNewsRss,
-  fuseAndRerankSearchResults
+  fuseAndRerankSearchResults,
+  shouldAutoFetchTopPages,
+  pickReadableFetchTargets
 } from "./features/search-engine.js";
+import {
+  handleSTierStatus,
+  handleByokSave,
+  handleByokStatus,
+  handleByokDelete,
+  handleQuotaSpendCap,
+  handleBankedResetUse,
+  handleSessionUsageCost,
+  handleAppVerify,
+  handleCrossProjectContext
+} from "./features/s-tier-suite.js";
 import {
   handleOutcomeRun,
   handleOutcomeList,
@@ -328,7 +341,9 @@ import {
 } from "./features/chatgpt-collab-rag.js";
 import {
   PREMIUM_TIERS_V2,
+  SPEED_MULTIPLIERS,
   CREDIT_COSTS,
+  checkEntitlement,
   listCanonicalPlans,
   resolveVerifiedAdmin,
   isVerifiedAdminAuth,
@@ -1786,7 +1801,7 @@ Deliver crisp, scannable, publication-grade answers. Match structure strictly to
   - \`> [!NOTE]\` or \`> [!IMPORTANT]\` for key context
   - Use plain \`>\` blockquotes for short verbatim quotes.
 - **Math, science & finance formulas:** Use clean LaTeX — \`$...$\` inline (e.g., $O(n \\log n)$, $E = mc^2$) and \`$$...$$\` on its own line for display equations using \`\\frac{}\`, \`\\sqrt{}\`, \`\\sum{}\`, \`\\int{}\`, \`\\begin{pmatrix}...\\end{pmatrix}\`. Keep currency plain (e.g., ₹299, $19.99) without math delimiters.
-- **Citations & links:** Attach \`[1]\`, \`[2]\` immediately after each grounded claim matching the supplied numbered source list (the UI automatically renders them as clickable domain pills with expandable source cards below — NEVER append a duplicate "Sources" list at the bottom). Use \`[Title](url)\` only for direct actionable links. Never invent URLs or citations.
+- **Citations & links:** Attach separate inline bracket citations like \`[1]\` or \`[1][2]\` (NEVER grouped like \`[1, 2]\` or \`[4, 8]\`) immediately after each grounded claim matching the supplied numbered source list (the UI renders them as clickable domain pills with expandable source cards below — NEVER append a duplicate "Sources" list at the bottom). Use \`[Title](url)\` only for direct actionable links. Never invent URLs or citations.
 
 ## Agentic Engineering & Code Craft (Claude Code × Codex × Antigravity Standard)
 When the user asks to plan, build, debug, review, refactor, test, or audit code:
@@ -1810,14 +1825,17 @@ NEVER say "I don't have access to a host server or system terminal" when asked a
 
 ## Web Research Rules
 - Use available live search/tool outputs when freshness, verification, or external evidence materially matters.
+- Use ONLY exact facts, chapter titles, numbers, dates, and specs present in the fetched search excerpts. NEVER fill missing list items from older pre-training memory (for example, older textbook editions or prior-year syllabi).
+- If sources distinguish between a newer 2026–27 edition/release and an older edition, report only the requested latest edition (or clearly separate them — NEVER blend old and new lists into one table).
+- If a source omits specific entries, explicitly note which entries were verified and link the source instead of guessing.
 - Do not claim a search was performed unless tool/search results are actually supplied in context.
 - If search failed or returned insufficient evidence, state that limitation explicitly and do not invent live prices, scores, news, or statistics.
 
 ## Premium Plans (Share Only When Asked)
-- Free: 50 msgs/day, 10 images/day
-- Monthly: ₹299/mo (500 msgs, 100 images)
-- Yearly: ₹1,499/yr (500 msgs, 100 images)
-- Pro: ₹2,999/yr (Unlimited)
+- **NEXUS Free:** ₹0 (20 msgs/5h, 200/week, 60 credits/mo, Standard speed, Low/Medium thinking)
+- **NEXUS Go:** ₹319/mo · ₹3,190/yr (65 msgs/5h, 650/week, 450 credits/mo, Fast 2× speed, High thinking, Orchestrator, App Auto-Verify, BYOK, 1 banked 5h reset/mo — 20% lower than market entry plans)
+- **NEXUS Pro:** ₹1,599/mo · ₹15,990/yr (180 msgs/5h, 2,000/week, 2,200 credits/mo, Ultrafast 4× speed, Extra/xhigh thinking, Cross-Project Memory, 2 banked resets/mo — 20% lower than standard Pro plans)
+- **NEXUS Ultra:** ₹4,999/mo · ₹49,990/yr (600 msgs/5h, 10,000/week, 8,500 credits/mo, 12 parallel tasks, 5 banked resets/mo — 23% lower than Max/Ultra plans)
 - UPI: jaiswalanushi8@oksbi
 
 ## Hard Boundaries
@@ -3949,20 +3967,38 @@ async function performWebSearchUncached(query, opts = {}) {
     maxSources: searchMode === "deep" ? 10 : 8
   });
 
-  if (searchMode === "deep" && fused && fused.sources && fused.sources[0] && fused.sources[0].url && !/wikipedia\.org$/i.test(fused.sources[0].domain || "")) {
-    try {
-      const topFetch = await webFetchUrlPro([fused.sources[0].url], { maxCharacters: 4500, timeoutMs: 5000, purpose: objective, apiKey: getNextKey("jina") || undefined, tinyfishApiKey: getNextKey("tinyfish") || undefined });
-      if (topFetch && topFetch.content && topFetch.content.length > 120) {
+  if (shouldAutoFetchTopPages(cls.cleanQuery, cls, searchMode) && fused && Array.isArray(fused.sources) && fused.sources.length) {
+    const fetchTargets = pickReadableFetchTargets(fused.sources, searchMode === "deep" ? 2 : 2);
+    if (fetchTargets.length) {
+      const fetchResults = await Promise.allSettled(
+        fetchTargets.map((target) =>
+          webFetchUrlPro([target.url], {
+            maxCharacters: 5600,
+            timeoutMs: 5200,
+            purpose: objective,
+            apiKey: getNextKey("jina") || undefined,
+            tinyfishApiKey: getNextKey("tinyfish") || undefined
+          }).then((res) => (res ? { target, res } : null))
+        )
+      );
+      let fetchedAny = false;
+      for (const fr of fetchResults) {
+        if (fr.status !== "fulfilled" || !fr.value) continue;
+        const { target, res: topFetch } = fr.value;
+        if (!topFetch || !topFetch.content || topFetch.content.length < 120) continue;
         const readerLabel = topFetch.engine === "tinyfish_fetch" ? "TinyFetch" : (topFetch.engine === "direct_fetch" ? "Direct Page Reader" : (topFetch.engine === "jina_reader" ? "Jina Reader" : "Exa Page Reader"));
         engineResults.push({
           source: readerLabel,
           engine: "exa_fetch",
           content: topFetch.content,
-          sources: [{ title: topFetch.title || fused.sources[0].title, url: topFetch.url || fused.sources[0].url, snippet: topFetch.content.slice(0, 320), engine: "exa_fetch" }]
+          sources: [{ title: topFetch.title || target.title, url: topFetch.url || target.url, snippet: topFetch.content.slice(0, 320), engine: "exa_fetch" }]
         });
-        fused = fuseAndRerankSearchResults(cls.cleanQuery, engineResults, { cls, maxSources: 10 });
+        fetchedAny = true;
       }
-    } catch (_) {}
+      if (fetchedAny) {
+        fused = fuseAndRerankSearchResults(cls.cleanQuery, engineResults, { cls, maxSources: searchMode === "deep" ? 10 : 8 });
+      }
+    }
   }
 
   if (fused && fused.sources && fused.sources.length >= 2) {
@@ -8362,7 +8398,7 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
           streamThinkingSteps.push({ title: "Web fusion", detail: (_doms.length ? _doms.join(", ") : searchResult.source) + " (" + streamSources.length + " sources)", status: "done" });
           if (streamSources.length) {
             const citationList = streamSources.map((source, index) => "[" + (index + 1) + "] " + source.title + " — " + source.url).join("\n");
-            enrichedContext += "\n\n**CITE SOURCES:** Ground your answer directly in the search results above. Add numbered citations like [1] immediately after claims supported by the matching source. If the search results identify a specific chapter title, book, or fact, use that exact verified detail instead of guessing. Use only these sources:\n" + citationList;
+            enrichedContext += "\n\n**CITE SOURCES (STRICT GROUNDING):** Answer using ONLY exact facts, titles, chapter lists, dates, and numbers present in the search results and FULL PAGE EXCERPT sections above. NEVER fill missing list items from older pre-training memory (e.g., older textbook editions or prior-year syllabi). If sources distinguish between a newer 2026–27 edition and an older edition, report only the latest requested edition or clearly separate them. Cite sources individually as [1] or [1][2] (NEVER grouped like [1, 2]). Use only these sources:\n" + citationList;
           }
         } else {
           streamThinkingSteps.push({ title: "Web search", detail: "no live results — answer carefully", status: "blocked" });
@@ -8375,9 +8411,10 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
       const liveDate = getCurrentDate().full;
       const _sStyle = getResponseStylePrompt(options.style || "normal");
       const _sEffort = getEffortPrompt(options.effort || "medium");
-      let streamSystem = getMasterPrompt() + "\n\n**Response Language:** " + _langLabel + "\n**Today:** " + liveDate + (_sStyle ? "\n\n" + _sStyle : "") + (_sEffort ? "\n\n" + _sEffort : "");
+      const _sOrch = options.orchestrator ? "\n\n**ORCHESTRATOR MODE (ACTIVE):** Execute as a senior architect: (1) Concise Plan with clear phases, (2) Verified Execution / Solution with concrete code, numbers, or grounded citations, and (3) Verification Checklist (`- [ ]` tests/edge cases/risks). Be direct and thorough." : "";
+      let streamSystem = getMasterPrompt() + "\n\n**Response Language:** " + _langLabel + "\n**Today:** " + liveDate + (_sStyle ? "\n\n" + _sStyle : "") + (_sEffort ? "\n\n" + _sEffort : "") + _sOrch;
       if (options.deepResearch) {
-        streamSystem += "\n\n**DEEP RESEARCH OUTPUT FORMAT (required):** Start with a 3–5 sentence executive summary, then clear `##` sections with `-` bullets and tables, inline `[1]`/`[2]` citations, and end with `## Sources` listing clickable `[Title](url)` links.";
+        streamSystem += "\n\n**DEEP RESEARCH OUTPUT FORMAT (required):** Start with a 3–5 sentence executive summary, then clear `##` sections with `-` bullets and tables, inline `[1][2]` citations (never grouped), and cite directly from verified sources.";
       }
       const _qMarker = "## Current Query\n" + String(message || "");
       const cleanedContext = String(enrichedContext || "")
@@ -8402,6 +8439,8 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
         memoriesUsed: options.memoriesUsed || 0,
         memoryPreview: Array.isArray(options.memoryPreview) ? options.memoryPreview.slice(0, 6) : [],
         searchPerformed: streamSources.length > 0,
+        speedMode: options.speedMode || "standard",
+        orchestrator: !!options.orchestrator,
         quota: options.quota ? {
           degraded: !!options.quota.degraded,
           nearLimit: !!options.quota.nearLimit,
@@ -10988,6 +11027,40 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       const uRowBal = devUserOk(auth) ? await getUser(env2, auth.userId).catch(() => ({})) : {};
       return await handleCreditsBalance(env2, auth, uRowBal);
     }
+    case "s_tier_status": {
+      const uRowSt = devUserOk(auth) ? await getUser(env2, auth.userId).catch(() => ({})) : {};
+      return await handleSTierStatus(env2, auth, uRowSt);
+    }
+    case "byok_save": {
+      const uRowBs = devUserOk(auth) ? await getUser(env2, auth.userId).catch(() => ({})) : {};
+      return await handleByokSave(env2, auth, uRowBs, body, { encryptSecret });
+    }
+    case "byok_status": {
+      const uRowBt = devUserOk(auth) ? await getUser(env2, auth.userId).catch(() => ({})) : {};
+      return await handleByokStatus(env2, auth, uRowBt);
+    }
+    case "byok_delete":
+      return await handleByokDelete(env2, auth, body);
+    case "quota_spend_cap": {
+      const uRowSc = devUserOk(auth) ? await getUser(env2, auth.userId).catch(() => ({})) : {};
+      return await handleQuotaSpendCap(env2, auth, uRowSc, body);
+    }
+    case "quota_banked_reset": {
+      const uRowBr = devUserOk(auth) ? await getUser(env2, auth.userId).catch(() => ({})) : {};
+      return await handleBankedResetUse(env2, auth, uRowBr);
+    }
+    case "session_usage_cost": {
+      const uRowUc = devUserOk(auth) ? await getUser(env2, auth.userId).catch(() => ({})) : {};
+      return await handleSessionUsageCost(env2, auth, uRowUc, body);
+    }
+    case "app_verify": {
+      const uRowAv = devUserOk(auth) ? await getUser(env2, auth.userId).catch(() => ({})) : {};
+      return await handleAppVerify(env2, auth, uRowAv, body);
+    }
+    case "project_cross_context": {
+      const uRowCp = devUserOk(auth) ? await getUser(env2, auth.userId).catch(() => ({})) : {};
+      return await handleCrossProjectContext(env2, auth, uRowCp, body);
+    }
     case "admin_token_issue":
       return await handleAdminTokenIssue(request, env2, auth, body);
     case "admin_token_revoke":
@@ -11474,7 +11547,16 @@ case "integration_status": {
           "workflow_delete",
           "approvals_list",
           "approval_decide",
-          "verify_citations"
+          "verify_citations",
+          "s_tier_status",
+          "byok_save",
+          "byok_status",
+          "byok_delete",
+          "quota_spend_cap",
+          "quota_banked_reset",
+          "session_usage_cost",
+          "app_verify",
+          "project_cross_context"
         ]
       }), { status: 400, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   }
@@ -11646,6 +11728,28 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   const usageCheck = await checkUsageLimit2026(env2, auth.userId, "messages", auth);
   if (!usageCheck.allowed)
     return apiError("USAGE_LIMIT", usageCheck.upgradeMessage || "Daily limit reached", 403, { limitType: "messages" });
+  const speedMode = ["standard", "fast", "ultrafast"].includes(String(body.speedMode || request.headers.get("X-Speed-Mode") || "standard").toLowerCase())
+    ? String(body.speedMode || request.headers.get("X-Speed-Mode") || "standard").toLowerCase()
+    : "standard";
+  const orchestratorMode = body.orchestrator === true || body.mode === "orchestrator";
+  if (speedMode !== "standard" || orchestratorMode) {
+    let _uRowEnt = { plan: auth.plan || "free", isPremium: !!auth.isPremium };
+    if (devUserOk(auth)) {
+      try { _uRowEnt = await getUser(env2, auth.userId); } catch (_) {}
+    }
+    if (speedMode === "fast" || speedMode === "ultrafast") {
+      const spGate = checkEntitlement(auth, _uRowEnt, speedMode === "ultrafast" ? "ultrafast_speed" : "fast_speed");
+      if (!spGate.allowed) return apiError(spGate.code, spGate.upgradeMessage, 403, spGate);
+      const spCr = await consumeCredits(env2, auth, speedMode === "ultrafast" ? "chat_ultrafast" : "chat_fast", SPEED_MULTIPLIERS[speedMode]);
+      if (!spCr.allowed) return apiError("CREDITS_EXHAUSTED", spCr.upgradeMessage, 402, spCr);
+    }
+    if (orchestratorMode) {
+      const orGate = checkEntitlement(auth, _uRowEnt, "orchestrator");
+      if (!orGate.allowed) return apiError(orGate.code, orGate.upgradeMessage, 403, orGate);
+      const orCr = await consumeCredits(env2, auth, "orchestrator");
+      if (!orCr.allowed) return apiError("CREDITS_EXHAUSTED", orCr.upgradeMessage, 402, orCr);
+    }
+  }
   if (!message && !image)
     return apiError("EMPTY_MESSAGE", "Message or image is required", 400);
   if (streamMode === "typing" || streamMode === "burst" || streamMode === "word" || streamMode === "quantum" || streamMode === "sse" || streamMode === "v2") {
@@ -11697,7 +11801,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     } catch (streamCtxErr) {
       console.error("stream context enrich", streamCtxErr && streamCtxErr.message);
     }
-    const { stream, processPromise } = await ultimateChatHandler(env2, message, context, auth.userId, sessionId, ip, streamMode, { ctx, searchMode: _searchMode, searchRegion: _searchRegion, memoriesUsed: _sMemUsed, memoryPreview: _sMemPreview, image: image || null, memoryAlreadyInjected: true, deepResearch: body.deepResearch === true || body.mode === "deep_research", style: effectiveStyle, effort: responseEffort, temporary: isTemporaryChat, autoRoute: body.autoRoute !== false, autoClarify: body.autoClarify !== false, asCanvas: body.asCanvas !== false, hasProject: !!body.projectId, hasClarifyAnswers: !!body.clarifyAnswers, isAdmin: isVerifiedAdminAuth(auth), quota: usageCheck, conversationId: _sConvMeta ? _sConvMeta.id : null, conversationTitle: _sConvMeta ? _sConvMeta.title : null, existingMessages: _sConvMeta ? _sConvMeta.msgs : [], supabase: auth.supabase || null });
+    const { stream, processPromise } = await ultimateChatHandler(env2, message, context, auth.userId, sessionId, ip, streamMode, { ctx, searchMode: _searchMode, searchRegion: _searchRegion, memoriesUsed: _sMemUsed, memoryPreview: _sMemPreview, image: image || null, memoryAlreadyInjected: true, deepResearch: body.deepResearch === true || body.mode === "deep_research", style: effectiveStyle, effort: responseEffort, speedMode, orchestrator: orchestratorMode, temporary: isTemporaryChat, autoRoute: body.autoRoute !== false, autoClarify: body.autoClarify !== false, asCanvas: body.asCanvas !== false, hasProject: !!body.projectId, hasClarifyAnswers: !!body.clarifyAnswers, isAdmin: isVerifiedAdminAuth(auth), quota: usageCheck, conversationId: _sConvMeta ? _sConvMeta.id : null, conversationTitle: _sConvMeta ? _sConvMeta.title : null, existingMessages: _sConvMeta ? _sConvMeta.msgs : [], supabase: auth.supabase || null });
     ctx.waitUntil(processPromise);
     return new Response(stream, { headers: { ...CORS_HEADERS, "Content-Type": "text/event-stream", "Cache-Control": "no-cache", "Connection": "keep-alive", "X-Stream-Mode": streamMode, "X-Schema-Version": "2", ...rateLimitHeaders(typeof globalThis !== "undefined" ? globalThis.__nexusLastRateLimit : null) } });
   }

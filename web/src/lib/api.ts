@@ -242,6 +242,8 @@ export async function streamChatSSE(
     image?: string | null;
     searchMode?: "fusion" | "fast" | "deep";
     searchRegion?: "in" | "global";
+    speedMode?: "standard" | "fast" | "ultrafast";
+    orchestrator?: boolean;
   },
   cb: StreamCallbacks,
   signal?: AbortSignal
@@ -273,6 +275,8 @@ export async function streamChatSSE(
     searchMode: opts.searchMode || "fusion",
     searchRegion: opts.searchRegion || "in"
   };
+  if (opts.speedMode && opts.speedMode !== "standard") body.speedMode = opts.speedMode;
+  if (opts.orchestrator) body.orchestrator = true;
   if (opts.image) body.image = opts.image;
   if (!opts.temporary && opts.conversationId) body.conversationId = opts.conversationId;
   if (opts.temporary) body.temporary = true;
@@ -286,7 +290,8 @@ export async function streamChatSSE(
     "X-Stream-Mode": "sse",
     "X-Session-ID": sid,
     "X-Search-Mode": opts.searchMode || "fusion",
-    "X-Search-Region": opts.searchRegion || "in"
+    "X-Search-Region": opts.searchRegion || "in",
+    ...(opts.speedMode && opts.speedMode !== "standard" ? { "X-Speed-Mode": opts.speedMode } : {})
   };
   if (opts.targetLanguage && opts.targetLanguage !== "auto") extraHdr["X-Target-Language"] = opts.targetLanguage;
 

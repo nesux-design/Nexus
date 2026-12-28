@@ -33,7 +33,10 @@ export const PREMIUM_TIERS_V2 = {
       memories: 30, bots: 2, wikis: 1, skills: 3, liveArtifacts: 2, ragDocs: 4,
       briefings: 1, sharedProjects: 0, dispatches: 0, outcomesPerMonth: 2,
       councilPerDay: 1, audioOverviewPerMonth: 2, docExportsPerDay: 5,
-      dreaming: "manual", pulse: false, multiRefImage: false, priorityRouting: false
+      dreaming: "manual", pulse: false, multiRefImage: false, priorityRouting: false,
+      speedModes: ["standard"], thinkingLevels: ["low", "medium"],
+      orchestrator: false, parallelTasks: 1, monthlyTopupCapInr: 0,
+      crossProjectMemory: false, autoVerifyApps: false, byokEnabled: false, bankedResets: 0
     },
     history: "7 days",
     support: "community"
@@ -63,7 +66,10 @@ export const PREMIUM_TIERS_V2 = {
       memories: 150, bots: 6, wikis: 6, skills: 15, liveArtifacts: 6, ragDocs: 20,
       briefings: 5, sharedProjects: 2, dispatches: 2, outcomesPerMonth: 10,
       councilPerDay: 5, audioOverviewPerMonth: 8, docExportsPerDay: 25,
-      dreaming: "weekly", pulse: true, multiRefImage: true, priorityRouting: false
+      dreaming: "weekly", pulse: true, multiRefImage: true, priorityRouting: false,
+      speedModes: ["standard", "fast"], thinkingLevels: ["low", "medium", "high"],
+      orchestrator: true, parallelTasks: 2, monthlyTopupCapInr: 1000,
+      crossProjectMemory: false, autoVerifyApps: true, byokEnabled: true, bankedResets: 1
     },
     history: "30 days",
     support: "standard"
@@ -93,7 +99,10 @@ export const PREMIUM_TIERS_V2 = {
       memories: 600, bots: 30, wikis: 30, skills: 100, liveArtifacts: 30, ragDocs: 120,
       briefings: 25, sharedProjects: 12, dispatches: 10, outcomesPerMonth: 40,
       councilPerDay: 25, audioOverviewPerMonth: 40, docExportsPerDay: 150,
-      dreaming: "daily", pulse: true, multiRefImage: true, priorityRouting: true
+      dreaming: "daily", pulse: true, multiRefImage: true, priorityRouting: true,
+      speedModes: ["standard", "fast", "ultrafast"], thinkingLevels: ["low", "medium", "high", "xhigh"],
+      orchestrator: true, parallelTasks: 5, monthlyTopupCapInr: 5000,
+      crossProjectMemory: true, autoVerifyApps: true, byokEnabled: true, bankedResets: 2
     },
     history: "180 days",
     support: "priority-24x7"
@@ -123,7 +132,10 @@ export const PREMIUM_TIERS_V2 = {
       memories: 5000, bots: 200, wikis: 200, skills: 500, liveArtifacts: 200, ragDocs: 1000,
       briefings: 100, sharedProjects: 50, dispatches: 50, outcomesPerMonth: 250,
       councilPerDay: 200, audioOverviewPerMonth: 200, docExportsPerDay: 1000,
-      dreaming: "twice-daily", pulse: true, multiRefImage: true, priorityRouting: true
+      dreaming: "twice-daily", pulse: true, multiRefImage: true, priorityRouting: true,
+      speedModes: ["standard", "fast", "ultrafast"], thinkingLevels: ["low", "medium", "high", "xhigh"],
+      orchestrator: true, parallelTasks: 12, monthlyTopupCapInr: 25000,
+      crossProjectMemory: true, autoVerifyApps: true, byokEnabled: true, bankedResets: 5
     },
     history: "unlimited",
     support: "dedicated-24x7"
@@ -133,9 +145,18 @@ export const PREMIUM_TIERS_V2 = {
 PREMIUM_TIERS_V2.plus = { ...PREMIUM_TIERS_V2.go, id: "plus", name: "NEXUS Go (Plus)", aliasOf: "go" };
 PREMIUM_TIERS_V2.enterprise = { ...PREMIUM_TIERS_V2.ultra, id: "enterprise", name: "NEXUS Ultra (Enterprise)", aliasOf: "ultra" };
 
+export const SPEED_MULTIPLIERS = {
+  standard: 1,
+  fast: 2,
+  ultrafast: 4
+};
+
 export const CREDIT_COSTS = {
   chat: 0,
   chat_heavy: 1,
+  chat_fast: 2,
+  chat_ultrafast: 4,
+  orchestrator: 3,
   deep_research: 3,
   deeper_search: 5,
   big_brain: 4,
@@ -151,12 +172,74 @@ export const CREDIT_COSTS = {
   tts_speak: 1,
   doc_export: 2,
   action_card: 1,
-  rag_index: 1
+  rag_index: 1,
+  app_verify: 0
 };
 
 export function resolveTier(planName) {
   const k = String(planName || "free").toLowerCase().trim();
   return PREMIUM_TIERS_V2[k] || PREMIUM_TIERS_V2.free;
+}
+
+const FEATURE_MIN_TIER = {
+  fast_speed: "go",
+  ultrafast_speed: "pro",
+  thinking_high: "go",
+  thinking_xhigh: "pro",
+  orchestrator: "go",
+  cross_project_memory: "pro",
+  auto_verify_apps: "go",
+  byok: "go",
+  banked_reset: "go",
+  spend_cap: "go",
+  pulse: "go",
+  multi_ref_image: "go",
+  priority_routing: "pro"
+};
+
+const TIER_LABEL = {
+  go: "NEXUS Go (₹319/mo)",
+  pro: "NEXUS Pro (₹1,599/mo)",
+  ultra: "NEXUS Ultra (₹4,999/mo)"
+};
+
+export function checkEntitlement(auth, userRow, feature) {
+  if (isVerifiedAdminAuth(auth)) {
+    return { allowed: true, unlimited: true, tier: "ultra", role: "admin", feature };
+  }
+  const tier = resolveTier((userRow && userRow.plan) || auth?.plan || "free");
+  const ent = tier.entitlements || {};
+  const minTier = FEATURE_MIN_TIER[feature] || "go";
+  let ok = true;
+  if (feature === "fast_speed") ok = Array.isArray(ent.speedModes) && ent.speedModes.includes("fast");
+  else if (feature === "ultrafast_speed") ok = Array.isArray(ent.speedModes) && ent.speedModes.includes("ultrafast");
+  else if (feature === "thinking_high") ok = Array.isArray(ent.thinkingLevels) && ent.thinkingLevels.includes("high");
+  else if (feature === "thinking_xhigh") ok = Array.isArray(ent.thinkingLevels) && ent.thinkingLevels.includes("xhigh");
+  else if (feature === "orchestrator") ok = !!ent.orchestrator;
+  else if (feature === "cross_project_memory") ok = !!ent.crossProjectMemory;
+  else if (feature === "auto_verify_apps") ok = !!ent.autoVerifyApps;
+  else if (feature === "byok") ok = !!ent.byokEnabled;
+  else if (feature === "banked_reset") ok = Number(ent.bankedResets || 0) > 0;
+  else if (feature === "spend_cap") ok = Number(ent.monthlyTopupCapInr || 0) > 0;
+  else if (feature === "pulse") ok = !!ent.pulse;
+  else if (feature === "multi_ref_image") ok = !!ent.multiRefImage;
+  else if (feature === "priority_routing") ok = !!ent.priorityRouting;
+
+  if (ok) return { allowed: true, unlimited: false, tier: tier.id, feature, entitlements: ent };
+
+  const requiredLabel = TIER_LABEL[minTier] || "NEXUS Go (₹319/mo)";
+  const featureName = String(feature || "feature").replace(/_/g, " ");
+  const reason = `Unlock ${featureName} with ${requiredLabel} (20–23% lower than competing AI suites).`;
+  return {
+    allowed: false,
+    code: "PREMIUM_REQUIRED",
+    feature,
+    tier: tier.id,
+    requiredTier: minTier,
+    nextTier: requiredLabel,
+    upgradeMessage: reason,
+    premiumOffer: { reason, limitType: "feature_lock", feature, tier: tier.id, requiredTier: minTier, nextTier: requiredLabel }
+  };
 }
 
 export function listCanonicalPlans() {

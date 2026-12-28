@@ -211,6 +211,23 @@ export function SettingsView({
   const [revokeJti, setRevokeJti] = useState("");
   const [busy, setBusy] = useState(false);
 
+  // S-Tier Controls (BYOK, Spend Cap, Banked Resets)
+  const [sTier, setSTier] = useState<any>(null);
+  const [spendCapDraft, setSpendCapDraft] = useState<number>(0);
+  const [byokProvider, setByokProvider] = useState("gemini");
+  const [byokKeyDraft, setByokKeyDraft] = useState("");
+  const [byokBusy, setByokBusy] = useState(false);
+
+  const loadSTier = async () => {
+    try {
+      const d = await api({ action: "s_tier_status" });
+      if (d?.success) {
+        setSTier(d);
+        setSpendCapDraft(Number(d.spendCapInr || 0));
+      }
+    } catch {}
+  };
+
   const loadTerminalStatus = async () => {
     try {
       const d = await api({ action: "terminal_status" });
@@ -233,6 +250,7 @@ export function SettingsView({
   useEffect(() => {
     setCustomInstr("");
     void loadTerminalStatus();
+    void loadSTier();
     api({ action: "get_custom_instructions" })
       .then((d) => {
         const val = typeof d.customInstructions === "string" ? d.customInstructions : (typeof d.instructions === "string" ? d.instructions : "");
@@ -253,6 +271,7 @@ export function SettingsView({
 
   useEffect(() => {
     if (tab === "memory") void loadMemoryVault();
+    if (tab === "plans" || tab === "developer") void loadSTier();
   }, [tab]);
 
   useEffect(() => {
@@ -1241,6 +1260,70 @@ export function SettingsView({
                   </div>
                   <button className="nx-btn primary sm" style={{ alignSelf: "flex-start" }} onClick={() => { saveCredentials(creds); onRefreshQuota(); toast("Credentials saved & synced", "ok"); }}>Save &amp; Sync</button>
                 </div>
+
+                <div className="nx-panel">
+                  <div className="nx-row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+                    <h3><Lock size={14} color="var(--accent)" /> BYOK — Bring Your Own API Key</h3>
+                    <span className={`nx-badge${sTier?.byok?.enabled ? " ok" : ""}`}>
+                      {sTier?.byok?.enabled ? "Unlocked" : "Go / Pro / Ultra"}
+                    </span>
+                  </div>
+                  <p className="nx-muted" style={{ margin: 0, fontSize: 12.2 }}>
+                    Keys are AES-GCM encrypted server-side and never returned raw (masked only). Works like Antigravity 2.0 BYOK mode.
+                  </p>
+                  <div className="nx-row" style={{ gap: 8, flexWrap: "wrap" }}>
+                    <select className="nx-select" style={{ maxWidth: 160 }} value={byokProvider} onChange={(e) => setByokProvider(e.target.value)}>
+                      {["gemini", "groq", "openrouter", "sambanova", "anthropic", "openai"].map((p) => (
+                        <option key={p} value={p}>{p.charAt(0).toUpperCase() + p.slice(1)}</option>
+                      ))}
+                    </select>
+                    <input
+                      className="nx-input"
+                      style={{ flex: 1, minWidth: 180 }}
+                      type="password"
+                      placeholder="Paste provider API key…"
+                      value={byokKeyDraft}
+                      onChange={(e) => setByokKeyDraft(e.target.value)}
+                    />
+                    <button
+                      className="nx-btn primary sm"
+                      disabled={byokBusy || !byokKeyDraft.trim()}
+                      onClick={async () => {
+                        setByokBusy(true);
+                        const d = await api({ action: "byok_save", provider: byokProvider, apiKey: byokKeyDraft.trim() });
+                        setByokBusy(false);
+                        if (d?.success) {
+                          setByokKeyDraft("");
+                          toast(`Saved encrypted ${byokProvider} key (${d.masked})`, "ok");
+                          void loadSTier();
+                        } else {
+                          toast(d?.error || "Upgrade to Go/Pro/Ultra for BYOK", "err");
+                        }
+                      }}
+                    >
+                      Save Key
+                    </button>
+                  </div>
+                  {Array.isArray(sTier?.byok?.providers) && sTier.byok.providers.length > 0 && (
+                    <div className="nx-col" style={{ gap: 6 }}>
+                      {sTier.byok.providers.map((p: any) => (
+                        <div key={p.provider} className="nx-item-card nx-row-nowrap" style={{ justifyContent: "space-between", alignItems: "center" }}>
+                          <span style={{ fontSize: 12.5 }}><strong>{p.provider}</strong> · <code style={{ fontSize: 11.5 }}>{p.masked}</code></span>
+                          <button
+                            className="nx-btn sm danger"
+                            onClick={async () => {
+                              await api({ action: "byok_delete", provider: p.provider });
+                              toast(`Removed ${p.provider} key`, "info");
+                              void loadSTier();
+                            }}
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
@@ -1248,54 +1331,147 @@ export function SettingsView({
               <div className="nx-col" style={{ gap: 14 }}>
                 <div className="nx-panel">
                   <div className="nx-row" style={{ justifyContent: "space-between" }}>
-                    <h3><CreditCard size={15} color="var(--accent)" /> Live Usage Windows</h3>
-                    <button className="nx-btn sm" onClick={onRefreshQuota}><RefreshCw size={13} /> Refresh</button>
+                    <h3><CreditCard size={15} color="var(--accent)" /> Live Usage Windows &amp; Shared Pool</h3>
+                    <button className="nx-btn sm" onClick={() => { onRefreshQuota(); void loadSTier(); }}><RefreshCw size={13} /> Refresh</button>
                   </div>
                   <div className="nx-grid-3">
                     <div className="nx-item-card">
                       <div className="nx-row" style={{ justifyContent: "space-between" }}>
-                        <span className="nx-muted">Rolling 5h Messages</span>
-                        <strong>{quota?.rolling5h?.used ?? 0} / {quota?.rolling5h?.limit ?? 20}</strong>
+                        <span className="nx-muted">Rolling 5h Window</span>
+                        <strong>{quota?.rolling5h?.unlimited ? "Unlimited" : `${quota?.rolling5h?.used ?? 0} / ${quota?.rolling5h?.limit ?? 20}`}</strong>
                       </div>
                       <div className={`nx-progress${meterPct(quota?.rolling5h?.used, quota?.rolling5h?.limit) > 80 ? " warn" : ""}`}>
-                        <i style={{ width: `${meterPct(quota?.rolling5h?.used, quota?.rolling5h?.limit)}%` }} />
+                        <i style={{ width: `${quota?.rolling5h?.unlimited ? 12 : meterPct(quota?.rolling5h?.used, quota?.rolling5h?.limit)}%` }} />
                       </div>
                     </div>
                     <div className="nx-item-card">
                       <div className="nx-row" style={{ justifyContent: "space-between" }}>
-                        <span className="nx-muted">Weekly Messages</span>
-                        <strong>{quota?.weekly?.used ?? 0} / {quota?.weekly?.limit ?? 200}</strong>
+                        <span className="nx-muted">Weekly Shared Pool</span>
+                        <strong>{quota?.weekly?.unlimited ? "Unlimited" : `${quota?.weekly?.used ?? 0} / ${quota?.weekly?.limit ?? 200}`}</strong>
                       </div>
                       <div className="nx-progress ok">
-                        <i style={{ width: `${meterPct(quota?.weekly?.used, quota?.weekly?.limit)}%` }} />
+                        <i style={{ width: `${quota?.weekly?.unlimited ? 12 : meterPct(quota?.weekly?.used, quota?.weekly?.limit)}%` }} />
                       </div>
                     </div>
                     <div className="nx-item-card">
                       <div className="nx-row" style={{ justifyContent: "space-between" }}>
                         <span className="nx-muted">Monthly Credits</span>
-                        <strong>{quota?.credits?.used ?? 0} / {quota?.credits?.totalAvailable ?? quota?.credits?.monthlyAllowance ?? 60}</strong>
+                        <strong>{quota?.credits?.unlimited ? "Unlimited" : `${quota?.credits?.used ?? 0} / ${quota?.credits?.totalAvailable ?? quota?.credits?.monthlyAllowance ?? 60}`}</strong>
                       </div>
                       <div className="nx-progress">
-                        <i style={{ width: `${meterPct(quota?.credits?.used, quota?.credits?.totalAvailable || quota?.credits?.monthlyAllowance || 60)}%` }} />
+                        <i style={{ width: `${quota?.credits?.unlimited ? 12 : meterPct(quota?.credits?.used, quota?.credits?.totalAvailable || quota?.credits?.monthlyAllowance || 60)}%` }} />
                       </div>
                     </div>
                   </div>
                 </div>
 
                 <div className="nx-grid-2">
-                  {(quota?.plans || []).map((p) => (
-                    <div className="nx-panel" key={p.id}>
-                      <div className="nx-row" style={{ justifyContent: "space-between" }}>
-                        <h3>{p.name}</h3>
-                        {p.savingsPercent ? <span className="nx-badge ok">Save {p.savingsPercent}%</span> : null}
-                      </div>
-                      <div style={{ fontSize: 22, fontWeight: 650 }}>₹{p.priceMonthlyInr}<span className="nx-muted">/mo</span></div>
-                      <div className="nx-muted">
-                        {p.rolling5hMessages} msgs / 5h · {p.weeklyMessages} weekly · {p.monthlyCredits} credits/mo
-                        {p.marketBenchmark ? ` · vs ${p.marketBenchmark}` : ""}
-                      </div>
+                  <div className="nx-panel">
+                    <div className="nx-row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+                      <h3><RotateCcw size={14} color="var(--accent)" /> Banked 5h Resets</h3>
+                      <span className="nx-badge ok">{sTier?.bankedResets?.remaining ?? 0} left</span>
                     </div>
-                  ))}
+                    <p className="nx-muted" style={{ margin: 0, fontSize: 12 }}>Instantly reset your rolling 5-hour window without waiting — Codex Pro style.</p>
+                    <button
+                      className="nx-btn sm primary"
+                      style={{ alignSelf: "flex-start" }}
+                      onClick={async () => {
+                        const d = await api({ action: "quota_banked_reset" });
+                        if (d?.success) {
+                          toast("5-hour message window cleared!", "ok");
+                          onRefreshQuota();
+                          void loadSTier();
+                        } else {
+                          toast(d?.error || "Upgrade to Go/Pro/Ultra for banked resets", "err");
+                        }
+                      }}
+                    >
+                      Use 1 Instant Reset
+                    </button>
+                  </div>
+                  <div className="nx-panel">
+                    <div className="nx-row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+                      <h3><Shield size={14} color="var(--accent)" /> Top-Up Spend Cap</h3>
+                      <span className="nx-badge">₹{spendCapDraft.toLocaleString("en-IN")}/mo</span>
+                    </div>
+                    <p className="nx-muted" style={{ margin: 0, fontSize: 12 }}>Hard monthly safety ceiling for extra credits — Grok Bot style.</p>
+                    <div className="nx-row-nowrap" style={{ gap: 8, alignItems: "center" }}>
+                      <input
+                        className="nx-range"
+                        type="range"
+                        min={0}
+                        max={Math.max(1000, Number(sTier?.maxSpendCapInr || 0))}
+                        step={100}
+                        value={spendCapDraft}
+                        disabled={!sTier?.maxSpendCapInr}
+                        onChange={(e) => setSpendCapDraft(Number(e.target.value))}
+                      />
+                      <button
+                        className="nx-btn sm"
+                        onClick={async () => {
+                          const d = await api({ action: "quota_spend_cap", capInr: spendCapDraft });
+                          if (d?.success) {
+                            toast(`Spend cap saved: ₹${d.capInr.toLocaleString("en-IN")}`, "ok");
+                            void loadSTier();
+                          } else {
+                            toast(d?.error || "Upgrade to Go/Pro/Ultra to configure cap", "err");
+                          }
+                        }}
+                      >
+                        Save
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="nx-grid-2">
+                  {(quota?.plans || sTier?.plans || []).map((p: any) => {
+                    const isCurrent = (quota?.plan || "free") === p.id;
+                    return (
+                      <div className="nx-panel" key={p.id} style={isCurrent ? { borderColor: "var(--accent)" } : undefined}>
+                        <div className="nx-row" style={{ justifyContent: "space-between" }}>
+                          <h3>{p.name} {isCurrent ? <span className="nx-badge accent" style={{ marginLeft: 4 }}>Current</span> : null}</h3>
+                          {p.savingsPercent ? <span className="nx-badge ok">Save {p.savingsPercent}%</span> : null}
+                        </div>
+                        <div style={{ fontSize: 22, fontWeight: 650 }}>₹{p.priceMonthlyInr}<span className="nx-muted">/mo</span></div>
+                        <div className="nx-muted" style={{ fontSize: 12.2 }}>
+                          {p.rolling5hMessages} msgs / 5h · {p.weeklyMessages} weekly · {p.monthlyCredits} credits/mo
+                          {p.marketBenchmark ? ` · vs ${p.marketBenchmark}` : ""}
+                        </div>
+                        {p.entitlements && (
+                          <div className="nx-muted" style={{ fontSize: 11.4, lineHeight: 1.55 }}>
+                            Speed: {(p.entitlements.speedModes || ["standard"]).join(" / ")} · Thinking: {(p.entitlements.thinkingLevels || ["low", "medium"]).join("/")} · Parallel: {p.entitlements.parallelTasks ?? 1} · Resets: {p.entitlements.bankedResets ?? 0}/mo
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="nx-panel" style={{ overflowX: "auto" }}>
+                  <h3>NEXUS S-Tier Feature Matrix (vs Claude Code · Codex · Antigravity · Grok Bot)</h3>
+                  <table className="nx-table" style={{ width: "100%", fontSize: 12.2 }}>
+                    <thead>
+                      <tr>
+                        <th style={{ textAlign: "left" }}>Capability</th>
+                        <th>Free</th>
+                        <th>Go (₹319)</th>
+                        <th>Pro (₹1,599)</th>
+                        <th>Ultra (₹4,999)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr><td>Speed Tiers</td><td>1× Std</td><td>1× / 2× Fast</td><td>1× / 2× / 4×</td><td>1× / 2× / 4×</td></tr>
+                      <tr><td>Thinking Levels</td><td>Low / Med</td><td>+ High</td><td>+ Extra (xhigh)</td><td>+ Extra (xhigh)</td></tr>
+                      <tr><td>Orchestrator Mode</td><td>—</td><td>Included</td><td>Included</td><td>Included</td></tr>
+                      <tr><td>App Auto-Verify</td><td>Static view</td><td>Full + Fix</td><td>Full + Fix</td><td>Full + Fix</td></tr>
+                      <tr><td>Cross-Project Context</td><td>—</td><td>—</td><td>Included</td><td>Included</td></tr>
+                      <tr><td>BYOK Encrypted Keys</td><td>—</td><td>Included</td><td>Included</td><td>Included</td></tr>
+                      <tr><td>Banked 5h Resets / mo</td><td>0</td><td>1</td><td>2</td><td>5</td></tr>
+                      <tr><td>Top-Up Spend Cap</td><td>—</td><td>₹1,000</td><td>₹5,000</td><td>₹25,000</td></tr>
+                      <tr><td>Parallel Tasks</td><td>1</td><td>2</td><td>5</td><td>12</td></tr>
+                    </tbody>
+                  </table>
                 </div>
               </div>
             )}

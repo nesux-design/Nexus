@@ -12,6 +12,7 @@ export type NavSection =
 export type ChatMode = "chat" | "big_brain" | "deeper_search" | "deep_research" | "council" | "terminal";
 export type ResponseStyle = "normal" | "concise" | "explanatory" | "formal" | "developer" | "study";
 export type EffortLevel = "low" | "medium" | "high" | "xhigh";
+export type SpeedMode = "standard" | "fast" | "ultrafast";
 
 export interface SourceItem {
   title?: string;
@@ -160,6 +161,8 @@ export interface ChatMessage {
   memoryPreview?: string[];
   enginesUsed?: string[];
   premiumOffer?: { reason: string; limitType?: string };
+  speedMode?: SpeedMode;
+  orchestrator?: boolean;
   terminalApproval?: {
     command: string;
     reason: string;
@@ -197,10 +200,24 @@ export interface ConversationSummary {
 export interface QuotaSummary {
   plan?: string;
   isPremium?: boolean;
+  isVerifiedAdmin?: boolean;
+  unlimited?: boolean;
   role?: string;
-  rolling5h?: { used: number; limit: number; remaining: number; resetsInSeconds?: number };
-  weekly?: { used: number; limit: number; remaining: number };
-  credits?: { used: number; monthlyAllowance: number; bonusCredits: number; totalAvailable: number; remaining: number };
+  rolling5h?: { used: number; limit: number; remaining: number; percentUsed?: number; resetsInSeconds?: number; unlimited?: boolean };
+  weekly?: { used: number; limit: number; remaining: number; percentUsed?: number; unlimited?: boolean };
+  credits?: { used: number; monthlyAllowance: number; bonusCredits: number; totalAvailable: number; remaining: number; unlimited?: boolean };
+  entitlements?: {
+    speedModes?: string[];
+    thinkingLevels?: string[];
+    orchestrator?: boolean;
+    parallelTasks?: number;
+    monthlyTopupCapInr?: number;
+    crossProjectMemory?: boolean;
+    autoVerifyApps?: boolean;
+    byokEnabled?: boolean;
+    bankedResets?: number;
+    [key: string]: any;
+  };
   plans?: Array<{
     id: string;
     name: string;
@@ -211,6 +228,7 @@ export interface QuotaSummary {
     monthlyCredits: number;
     savingsPercent?: number;
     marketBenchmark?: string;
+    entitlements?: Record<string, any>;
   }>;
 }
 

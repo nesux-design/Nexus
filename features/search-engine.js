@@ -1126,6 +1126,49 @@ function freshnessBonus(pubDateStr, isNews) {
   return 0;
 }
 
+function yearRecencyBonus(item, query) {
+  const q = String(query || "").toLowerCase();
+  const wantsLatest = /\b(latest|new|revised|updated|current|curriculum|syllabus|edition|2026|2027)\b/.test(q);
+  if (!wantsLatest) return 0;
+  const hay = `${item.title || ""} ${item.url || ""} ${item.snippet || ""}`.toLowerCase();
+  const has202627 = /2026\s*[-–/]\s*27|curriculum\s*main\s*27|\b2027\b/.test(hay);
+  const has2026 = /\b2026\b/.test(hay);
+  const hasStaleCycle = /2025\s*[-–/]\s*26|2024\s*[-–/]\s*25|2023\s*[-–/]\s*24|curriculum\s*main\s*2[456]/.test(hay);
+  let bonus = 0;
+  if (has202627) bonus += 2.6;
+  else if (has2026) bonus += 1.4;
+  if (hasStaleCycle && !has202627) bonus -= 3.2;
+  if (/(?:youtube\.com|youtu\.be)$/i.test(item.domain || "") && /\b(chapter|chapters|syllabus|book|list|table|curriculum|specs|pricing|docs)\b/.test(q)) {
+    bonus -= 1.4;
+  }
+  return bonus;
+}
+
+export function shouldAutoFetchTopPages(query, cls = {}, searchMode = "fusion") {
+  if (searchMode === "deep") return true;
+  if (searchMode === "fast") return false;
+  if (cls?.isSchoolTextbook || cls?.isComparison) return true;
+  return /\b(all\s+chapters|chapter\s+list|chapters?|syllabus|index|table\s+of\s+contents|curriculum|full\s+list|complete\s+list|price\s+list|specs?|specifications|2026|2027|latest|revised)\b/i.test(String(query || ""));
+}
+
+export function pickReadableFetchTargets(sources, maxTargets = 2) {
+  const list = Array.isArray(sources) ? sources : [];
+  const skipHost = /(?:^|\.)(wikipedia\.org|youtube\.com|youtu\.be|instagram\.com|facebook\.com|reddit\.com|x\.com|twitter\.com|linkedin\.com|pinterest\.com|quora\.com)$/i;
+  const seenDomains = new Set();
+  const picks = [];
+  for (const s of list) {
+    const u = String(s?.url || "").trim();
+    if (!u || !/^https?:\/\//i.test(u)) continue;
+    if (/\.pdf(?:[?#]|$)/i.test(u)) continue;
+    const dom = String(s?.domain || extractDomain(u) || "").toLowerCase();
+    if (!dom || skipHost.test(dom) || seenDomains.has(dom)) continue;
+    seenDomains.add(dom);
+    picks.push(s);
+    if (picks.length >= maxTargets) break;
+  }
+  return picks;
+}
+
 export function fuseAndRerankSearchResults(query, engineResults = [], opts = {}) {
   const cls = opts.cls || classifySearchQuery(query);
   const tokens = queryTokens(query);
@@ -1141,7 +1184,12 @@ export function fuseAndRerankSearchResults(query, engineResults = [], opts = {})
     const srcs = Array.isArray(res.sources) ? res.sources : [];
     if (srcs.length) enginesUsedSet.add(res.source || eng);
     if (res.content && String(res.content).length > 50) {
-      rawContents.push({ source: res.source || eng, engine: eng, content: String(res.content).slice(0, 5000) });
+      rawContents.push({
+        source: res.source || eng,
+        engine: eng,
+        url: srcs[0]?.url || undefined,
+        content: String(res.content).slice(0, 6200)
+      });
     }
     for (const s of srcs) {
       const url = canonicalizeSearchUrl(s?.url);
@@ -1192,9 +1240,10 @@ export function fuseAndRerankSearchResults(query, engineResults = [], opts = {})
       score += (snipHits / tokens.length) * 1.6;
     }
 
-    // Authority & freshness
+    // Authority, freshness & academic/edition recency
     score += authorityBonus(item.domain);
     score += freshnessBonus(item.pubDate, cls.isNews);
+    score += yearRecencyBonus(item, query);
 
     // Prefer richer excerpts
     if (item.snippet.length >= 120) score += 0.5;
@@ -1235,11 +1284,16 @@ export function fuseAndRerankSearchResults(query, engineResults = [], opts = {})
       if (s.snippet) lines.push(s.snippet);
     });
   }
-  // Include rich Exa / fetched markdown context so the synthesis model gets deep detail
-  const exaRich = rawContents.find((c) => c.engine === "exa_fetch");
+  // Include rich Exa / fetched full-page markdown context (up to 2 primary pages) so synthesis never fills gaps from stale memory
+  const fetchedPages = rawContents.filter((c) => c.engine === "exa_fetch").slice(0, 2);
   const exaSearchRich = rawContents.find((c) => c.engine === "exa");
   const extraParts = [];
-  if (exaRich) extraParts.push(`\n\n--- FULL PAGE EXCERPT (${exaRich.source}) ---\n${exaRich.content.slice(0, 4800)}`);
+  for (let fi = 0; fi < fetchedPages.length; fi++) {
+    const fp = fetchedPages[fi];
+    const citeIdx = fp.url ? selected.findIndex((s) => s.url === fp.url) + 1 : 0;
+    const tag = citeIdx > 0 ? `[${citeIdx}] ` : "";
+    extraParts.push(`\n\n--- FULL PAGE EXCERPT ${tag}(${fp.source}${fp.url ? " · " + fp.url : ""}) ---\n${fp.content.slice(0, 5600)}`);
+  }
   if (exaSearchRich && (!selected.length || exaSearchRich.content.length > 600)) {
     extraParts.push(`\n\n--- DETAILED WEB CONTEXT (${exaSearchRich.source}) ---\n${exaSearchRich.content.slice(0, 4200)}`);
   } else if (!selected.length && rawContents[0]) {
@@ -1252,7 +1306,7 @@ export function fuseAndRerankSearchResults(query, engineResults = [], opts = {})
 
   return {
     source: primaryLabel,
-    content: (lines.join("\n") + extraParts.join("")).slice(0, 14000),
+    content: (lines.join("\n") + extraParts.join("")).slice(0, 18500),
     sources: selected,
     enginesUsed,
     fusedCount: selected.length
