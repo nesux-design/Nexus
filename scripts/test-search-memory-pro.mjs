@@ -70,8 +70,11 @@ test("person and real-photo requests trigger verified search queries without tre
 
   const logo = classifySearchQuery("Find the official logo of Cloudflare");
   assert.equal(logo.isRealPhotoLookup, true);
-  assert.equal(logo.cleanQuery, "Cloudflare official photo");
+  assert.equal(logo.cleanQuery, "Cloudflare official logo");
   assert.equal(classifySearchQuery("logo of Cloudflare").isRealPhotoLookup, true);
+  assert.equal(classifySearchQuery("Virat Kohli ki real photo dikhao").isRealPhotoLookup, true);
+  assert.equal(classifySearchQuery("Tesla ka official logo dikhao").cleanQuery, "Tesla official logo");
+  assert.equal(classifySearchQuery("ek red sports car ki photo banao").isRealPhotoLookup, false);
 
   assert.equal(classifySearchQuery("Who is my brother?").isPersonLookup, false);
   assert.equal(classifySearchQuery("Tell me about Taylor Swift").isPersonLookup, true);
