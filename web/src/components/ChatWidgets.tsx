@@ -158,10 +158,10 @@ export function ThinkingTimeline({
   const hasError = steps.some((s) => s.status === "error");
 
   const headerLabel = streaming
-    ? `${lastStep?.title && lastStep.title !== "Thinking" ? lastStep.title : "Working"}…${secs ? ` ${secs}` : ""}`
+    ? `${lastStep?.title && lastStep.title !== "Thinking" ? lastStep.title : "Thinking"}…${secs ? ` ${secs}` : ""}`
     : secs
-      ? `Worked for ${secs}${count > 0 ? ` · ${count} step${count === 1 ? "" : "s"}` : ""}`
-      : `Completed ${count} step${count === 1 ? "" : "s"}`;
+      ? `Thought for ${secs}${count > 0 ? ` · ${count} step${count === 1 ? "" : "s"}` : ""}`
+      : `Thought through ${count} step${count === 1 ? "" : "s"}`;
 
   return (
     <div className={`nx-trace-box${streaming ? " live" : ""}${hasBlocked ? " blocked" : ""}${hasError ? " error" : ""}`}>
@@ -293,8 +293,13 @@ export function SourcesStrip({ sources }: { sources: SourceItem[] }) {
   return (
     <div className="nx-col" style={{ gap: 6 }}>
       <div className="nx-row" style={{ gap: 6 }}>
-        <button className="nx-chip" onClick={() => setOpen((o) => !o)}>
-          <Globe size={12} /> {sources.length} Source{sources.length === 1 ? "" : "s"}
+        <button className="nx-src-trigger" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+          <span className="nx-src-stack" aria-hidden="true">
+            {sources.slice(0, 3).map((s, idx) => (
+              <span key={idx} className="nx-src-stack-item">{sourceMeta(s.url, s.title).letter}</span>
+            ))}
+          </span>
+          <span>{sources.length} Source{sources.length === 1 ? "" : "s"}</span>
           {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
         </button>
         {!open &&
@@ -522,6 +527,72 @@ export function PremiumUpgradeCard({
         <button type="button" className="nx-btn sm" onClick={onDismiss}>Dismiss</button>
       </div>
     </section>
+  );
+}
+
+export function RealPhotoGrid({
+  photos
+}: {
+  photos: Array<{
+    id?: string;
+    thumbnail?: string;
+    medium?: string;
+    full?: string;
+    hd?: string;
+    description?: string;
+    user?: string;
+    pageUrl?: string;
+    source?: string;
+  }>;
+}) {
+  const [zoomIdx, setZoomIdx] = useState<number | null>(null);
+  const valid = photos.filter((p) => p && (p.medium || p.thumbnail || p.full)).slice(0, 6);
+  if (!valid.length) return null;
+  const active = zoomIdx !== null ? valid[zoomIdx] : null;
+  return (
+    <div className="nx-photo-wrap">
+      <div className="nx-photo-grid">
+        {valid.map((p, i) => {
+          const src = p.medium || p.thumbnail || p.full || "";
+          const label = p.description || p.user || p.source || "Photo";
+          return (
+            <button
+              key={p.id || i}
+              type="button"
+              className="nx-photo-card"
+              onClick={() => setZoomIdx(i)}
+              title={label}
+            >
+              <img src={src} alt={label} loading="lazy" referrerPolicy="no-referrer" />
+              <span className="nx-photo-badge">{p.source || p.user || "Web"}</span>
+            </button>
+          );
+        })}
+      </div>
+      {active && (
+        <div className="nx-photo-lightbox" onClick={() => setZoomIdx(null)} role="dialog" aria-label="Photo preview">
+          <div className="nx-photo-lightbox-inner" onClick={(e) => e.stopPropagation()}>
+            <img src={active.full || active.hd || active.medium || active.thumbnail} alt={active.description || "Photo"} referrerPolicy="no-referrer" />
+            <div className="nx-photo-lightbox-bar">
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 13.5, fontWeight: 600, color: "var(--text-primary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {active.description || "Verified photo"}
+                </div>
+                <div className="nx-muted" style={{ fontSize: 11.5 }}>{active.user || active.source || "Source"}</div>
+              </div>
+              <div className="nx-row-nowrap" style={{ gap: 6 }}>
+                {(active.pageUrl || active.full) && (
+                  <a href={active.pageUrl || active.full} target="_blank" rel="noopener noreferrer" className="nx-btn sm" style={{ textDecoration: "none" }}>
+                    <ExternalLink size={12} /> Open Source
+                  </a>
+                )}
+                <button type="button" className="nx-btn sm primary" onClick={() => setZoomIdx(null)}>Close</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 

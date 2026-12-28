@@ -3,11 +3,11 @@ import {
   ArrowDown, ArrowUp, BookOpen, Check, Copy, Database, Download, ExternalLink, Pencil,
   Eye, EyeOff, FileSpreadsheet, FileText, Globe, Headphones, Image as ImageIcon,
   Layers, Mic, Paperclip, PanelRightOpen, Plus, QrCode, RefreshCw, Scale, Search,
-  ShieldCheck, SlidersHorizontal, Sparkles, Square, TerminalSquare, ThumbsDown, ThumbsUp,
-  Volume2, Wand2, X, Brain
+  ShieldCheck, SlidersHorizontal, Sparkles, Square, TerminalSquare, ThumbsDown, ThumbsUp, Trash2,
+  Volume2, Wand2, X, Brain, CornerDownRight, MoreHorizontal, Code2, GitBranch, RotateCcw, ListTree, Minimize2, Cpu, ClipboardList
 } from "lucide-react";
 import {
-  api, copyText, downloadMediaUrl, downloadTextFile, extractImageFromPayload,
+  api, copyText, downloadMediaUrl, downloadTextFile, extractArtifactFromCode, extractImageFromPayload,
   fileToBase64, formatNexusModel, NexusApiError, streamChatSSE, uid
 } from "../lib/api";
 import { type NexusPrefs, playCompletionChime, speakWithPrefs } from "../lib/prefs";
@@ -23,7 +23,7 @@ import { Markdown } from "../components/Markdown";
 import { ConnectorLogo } from "../components/ConnectorLogo";
 import {
   ActionCardWidget, ClarifyWidget, CouncilGrid, DiffBlock,
-  FileDownloadCard, FlashcardsWidget, McpAuthCard, PremiumUpgradeCard, QuizWidget, SourcesStrip,
+  FileDownloadCard, FlashcardsWidget, McpAuthCard, PremiumUpgradeCard, QuizWidget, RealPhotoGrid, SourcesStrip,
   TerminalApprovalCard, ThinkingTimeline
 } from "../components/ChatWidgets";
 
@@ -47,6 +47,9 @@ interface Props {
   onOpenConnect?: () => void;
   mcpRefresh?: number;
   onOpenPlans?: () => void;
+  onWorkspaceChanged?: () => void;
+  onBranchChat?: (msgs: ChatMessage[], title: string) => void;
+  onTelemetry?: (info: { agentMode: string; tokens: number; turns: number }) => void;
   toast: ToastFn;
 }
 
@@ -61,6 +64,14 @@ interface PendingAttachment {
 }
 
 const SLASH_CMDS = [
+  { cmd: "/plan ", label: "Plan Mode (Spec First)", desc: "Architecture, files, ordered steps, risks & verification before coding" },
+  { cmd: "/review ", label: "Principal Code Review", desc: "Multi-axis audit: correctness, security, performance & maintainability" },
+  { cmd: "/debug ", label: "Root-Cause Debug", desc: "Reproduce -> isolate root cause -> minimal fix -> verification" },
+  { cmd: "/tdd ", label: "TDD Red-Green-Refactor", desc: "Write failing test first, then minimal passing implementation" },
+  { cmd: "/security ", label: "Security & OWASP Audit", desc: "Check auth, injection, XSS, secrets & edge cases" },
+  { cmd: "/refactor ", label: "Simplify & Refactor", desc: "Reduce complexity and nesting while preserving exact behavior" },
+  { cmd: "/diff ", label: "Unified Git Diff Patch", desc: "Output a clean unified diff patch ready to apply" },
+  { cmd: "/compact", label: "Compact Thread Context", desc: "Compress long conversation into a dense context summary" },
   { cmd: "/image ", label: "Generate AI Image", desc: "Photorealistic art & logos directly in chat" },
   { cmd: "Create a QR code for ", label: "Generate QR Code", desc: "Auto-routed PNG QR right inside chat" },
   { cmd: "/council ", label: "4-Agent Council", desc: "Debate with 3 specialists + consensus" },
@@ -102,11 +113,40 @@ const REFINE_OPTIONS = [
 ];
 
 const SUGGESTIONS = [
-  { label: "QR code in chat", prompt: "https://nexus-a1.apikeyakhilka.workers.dev/app ka QR code bana do" },
-  { label: "Generate neon supercar", prompt: "Create an image of a sleek matte black electric supercar parked on a wet neon-lit Tokyo street at night" },
-  { label: "Excel budget w/ =SUM", prompt: "Mere monthly budget ke liye downloadable excel file bana do: Rent 18000, Food 7000, Travel 3000" },
-  { label: "4-Agent Council debate", prompt: "Cloudflare Workers vs AWS Lambda for an Indian AI startup?", mode: "council" as ChatMode }
+  {
+    kind: "code",
+    label: "Architect & debug",
+    desc: "Compare Cloudflare Workers vs AWS Lambda with trade-offs",
+    prompt: "Cloudflare Workers vs AWS Lambda for an Indian AI startup?",
+    mode: "council" as ChatMode
+  },
+  {
+    kind: "research",
+    label: "Deep research",
+    desc: "Live web synthesis with inline citations & sources",
+    prompt: "Summarize the latest breakthroughs in open-weight AI models in 2026 with a comparison table",
+    mode: "research" as ChatMode
+  },
+  {
+    kind: "sheet",
+    label: "Build a spreadsheet",
+    desc: "Generate a real .xlsx monthly budget with =SUM formulas",
+    prompt: "Mere monthly budget ke liye downloadable excel file bana do: Rent 18000, Food 7000, Travel 3000"
+  },
+  {
+    kind: "create",
+    label: "Create a visual",
+    desc: "Generate studio artwork or instant QR codes in chat",
+    prompt: "Create an image of a sleek matte black electric supercar parked on a wet neon-lit Tokyo street at night"
+  }
 ];
+
+function timeGreeting(): string {
+  const h = new Date().getHours();
+  if (h < 12) return "Good morning. What shall we build?";
+  if (h < 17) return "Good afternoon. What's on your mind?";
+  return "Good evening. What shall we build?";
+}
 
 function deriveSmartTitle(userPrompt: string, aiReply: string): string {
   const cleanedAi = String(aiReply || "")
@@ -201,6 +241,42 @@ async function readCloudHtmlArtifacts(runSessionId: string): Promise<Array<{ nam
   return files.filter((file): file is { name: string; path: string; size: number; content: string } => Boolean(file));
 }
 
+
+type AgentWorkflow = "ask" | "plan" | "agent" | "review";
+
+const WORKFLOW_PREFIXES: Record<AgentWorkflow, string> = {
+  ask: "",
+  plan: "[PLAN MODE — Do NOT jump straight into huge code dumps. First deliver a crisp architecture & implementation plan with exact files/components, `- [ ]` step-by-step checklist, key trade-offs/risks, and verification checks.]\n\n",
+  agent: "[AGENT MODE — Execute autonomously step-by-step with concrete runnable code, shell commands, edge-case handling, and explicit verification commands.]\n\n",
+  review: "[PRINCIPAL CODE REVIEW MODE — Audit systematically across Correctness, Security (OWASP), Performance, and Maintainability. Cite exact lines/symbols, severity (Critical/High/Medium/Low), and minimal concrete fixes.]\n\n"
+};
+
+function detectPrimaryArtifact(content: string): ArtifactPayload | null {
+  if (!content) return null;
+  const re = /```([\w.+-]*)\n([\s\S]*?)```/g;
+  let best: { lang: string; code: string } | null = null;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(content)) !== null) {
+    const lang = (m[1] || "").toLowerCase();
+    const code = m[2] || "";
+    const lines = code.split("\n").length;
+    const isRich = lang === "html" || lang === "svg" || lang === "jsx" || lang === "tsx";
+    if ((isRich && lines >= 8) || lines >= 16) {
+      if (!best || code.length > best.code.length) {
+        best = { lang, code };
+      }
+    }
+  }
+  if (!best) return null;
+  return extractArtifactFromCode(best.code, best.lang);
+}
+
+function estimateContextTokens(msgs: ChatMessage[]): number {
+  let chars = 0;
+  for (const m of msgs) chars += (m.content?.length || 0) + 40;
+  return Math.round(chars / 3.8);
+}
+
 const MODE_LABELS: Record<ChatMode, string> = {
   chat: "Auto",
   big_brain: "Think",
@@ -214,7 +290,7 @@ export function ChatView({
   messages, setMessages, sessionId, conversationId, setConversationId,
   temporary, setTemporary, projectId, onClearProject, onSendToStudio,
   prefs, onOpenArtifact, onChatSaved, onRefreshQuota,
-  pendingPrompt, clearPendingPrompt, onOpenConnect, onOpenPlans, mcpRefresh = 0, toast
+  pendingPrompt, clearPendingPrompt, onOpenConnect, onOpenPlans, mcpRefresh = 0, onWorkspaceChanged, onBranchChat, onTelemetry, toast
 }: Props) {
   const [input, setInput] = useState("");
   const [mode, setMode] = useState<ChatMode>(prefs.defaultMode || "chat");
@@ -227,6 +303,11 @@ export function ChatView({
   const [recording, setRecording] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [refineOpenId, setRefineOpenId] = useState<string | null>(null);
+  const [moreOpenId, setMoreOpenId] = useState<string | null>(null);
+  const [agentWorkflow, setAgentWorkflow] = useState<AgentWorkflow>("ask");
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  const [holdMsg, setHoldMsg] = useState<ChatMessage | null>(null);
+  const msgHoldTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [menuIdx, setMenuIdx] = useState(0);
   const [dragOver, setDragOver] = useState(false);
   const [showScrollPill, setShowScrollPill] = useState(false);
@@ -557,7 +638,30 @@ export function ChatView({
 
   const sendMessage = async (rawText?: string, forceMode?: ChatMode) => {
     const activeAttachment = !rawText ? attachment : null;
-    let text = (rawText ?? input).trim();
+    const rawInput = (rawText ?? input).trim();
+    if (/^\/compact$/i.test(rawInput)) {
+      if (!rawText) setInput("");
+      handleCompactThread();
+      return;
+    }
+    let text = rawInput;
+    if (/^\/plan\s+/i.test(text)) {
+      text = WORKFLOW_PREFIXES.plan + text.replace(/^\/plan\s+/i, "");
+    } else if (/^\/review\s+/i.test(text)) {
+      text = WORKFLOW_PREFIXES.review + text.replace(/^\/review\s+/i, "");
+    } else if (/^\/debug\s+/i.test(text)) {
+      text = "[ROOT-CAUSE DEBUG MODE — Diagnose systematically: (1) Exact root cause, (2) Minimal fix with code, (3) How to verify & regression test.]\n\n" + text.replace(/^\/debug\s+/i, "");
+    } else if (/^\/tdd\s+/i.test(text)) {
+      text = "[TDD MODE — Red-Green-Refactor: (1) Write failing test cases first, (2) Minimal clean implementation to pass, (3) Edge cases & verification command.]\n\n" + text.replace(/^\/tdd\s+/i, "");
+    } else if (/^\/security\s+/i.test(text)) {
+      text = "[SECURITY AUDIT MODE — Audit against OWASP Top 10, auth/session flaws, injection, XSS, secrets, and provide hardened code.]\n\n" + text.replace(/^\/security\s+/i, "");
+    } else if (/^\/refactor\s+/i.test(text)) {
+      text = "[REFACTOR MODE — Simplify structure, reduce nesting, improve naming and modularity while strictly preserving behavior.]\n\n" + text.replace(/^\/refactor\s+/i, "");
+    } else if (/^\/diff\s+/i.test(text)) {
+      text = "[DIFF MODE — Output a clean unified git diff (```diff) with minimal surgical changes and a short summary.]\n\n" + text.replace(/^\/diff\s+/i, "");
+    } else if (!rawText && agentWorkflow !== "ask" && !text.startsWith("/")) {
+      text = WORKFLOW_PREFIXES[agentWorkflow] + text;
+    }
     if (!text && activeAttachment) {
       text = activeAttachment.kind === "image"
         ? "Analyze this image in detail."
@@ -804,11 +908,12 @@ export function ChatView({
               disagreements: Array.isArray(data?.disagreements) ? data.disagreements : [],
               keyTakeaways: Array.isArray(data?.keyTakeaways) ? data.keyTakeaways : [],
               confidence: typeof data?.confidence === "number" ? data.confidence : undefined,
-              premiumOffer: premiumOfferFrom(data),
+              premiumOffer: premiumOfferFrom(data) || (data?.quota?.nearLimit || data?.quota?.degraded ? { reason: data?.quota?.premiumOffer?.reason || `You've reached your ${data?.quota?.tier || "free"} message allowance. Upgrade for higher limits.`, limitType: data?.quota?.limitReached ? "rolling_5h" : "rolling_5h_near" } : undefined),
               card: data?.card,
               clarify: Array.isArray(data?.questions) && data?.intent === "clarify" ? data.questions : undefined,
               flashcards: Array.isArray(data?.cards) && data?.intent === "flashcards" ? data.cards : undefined,
               quiz: Array.isArray(data?.questions) && data?.intent === "quiz" ? data.questions : undefined,
+              photos: Array.isArray(data?.photos) ? data.photos : undefined,
               artifact: art,
               downloadUrl: data?.downloadUrl || (data?.base64 && (data?.action === "doc_export" || data?.intent === "doc_export" || !!data?.fileName) ? (() => {
                 try {
@@ -836,6 +941,7 @@ export function ChatView({
             };
 
             if (data?.conversationId && !temporary) setConversationId(data.conversationId);
+            try { localStorage.removeItem("nx_inflight_conv"); } catch {}
 
             setMessages((prev) => {
               const merged = prev.map((m) =>
@@ -844,6 +950,7 @@ export function ChatView({
                       ...m,
                       ...updatedMsg,
                       imageUrl: updatedMsg.imageUrl || m.imageUrl,
+                      photos: updatedMsg.photos || m.photos,
                       clarify: updatedMsg.clarify || m.clarify,
                       flashcards: updatedMsg.flashcards || m.flashcards,
                       quiz: updatedMsg.quiz || m.quiz,
@@ -1081,6 +1188,97 @@ export function ChatView({
     if (f) void handleAttach(f);
   };
 
+
+  const estTokens = estimateContextTokens(messages);
+  const ctxPct = Math.min(100, Math.round((estTokens / 128000) * 100));
+  const userTurns = messages.filter((m) => m.role === "user");
+
+  useEffect(() => {
+    onTelemetry?.({ agentMode: agentWorkflow, tokens: estTokens, turns: userTurns.length });
+  }, [agentWorkflow, estTokens, userTurns.length, onTelemetry]);
+
+  const handleCompactThread = () => {
+    if (messages.length < 2) {
+      toast("Nothing to compact yet", "info");
+      return;
+    }
+    void sendMessage(
+      "Compact our entire conversation so far into a dense, structured Context Handoff (Goals, Decisions Made, Files/Code State, Open Tasks as `- [ ]` checklist, and Next Step) so we can continue cleanly with minimal tokens."
+    );
+  };
+
+  const handleRewindTo = (msgId: string) => {
+    const idx = messages.findIndex((m) => m.id === msgId);
+    if (idx < 0) return;
+    const target = messages[idx];
+    setMessages(messages.slice(0, idx));
+    setInput(target.content);
+    taRef.current?.focus();
+    toast("Rewound to checkpoint — edit & re-run", "info");
+  };
+
+  const handleBranchFrom = (msgId: string) => {
+    const idx = messages.findIndex((m) => m.id === msgId);
+    if (idx < 0) return;
+    const sliced = messages.slice(0, idx + 1);
+    if (onBranchChat) {
+      onBranchChat(sliced, `Branch: ${(messages[idx].content || "Chat").slice(0, 34)}`);
+    } else {
+      setMessages(sliced);
+      toast("Branched conversation from checkpoint", "ok");
+    }
+  };
+
+  const deleteSingleMsg = (msgId: string) => {
+    setMessages((prev) => {
+      const next = prev.filter((m) => m.id !== msgId);
+      if (!temporary && next.length) onChatSaved(deriveSmartTitle(next[0].content, ""), conversationId, next);
+      return next;
+    });
+    toast("Message removed", "info");
+  };
+
+  const startMsgHold = (msg: ChatMessage) => {
+    if (msgHoldTimer.current) clearTimeout(msgHoldTimer.current);
+    msgHoldTimer.current = setTimeout(() => {
+      setHoldMsg(msg);
+      try { navigator.vibrate?.(12); } catch {}
+    }, 460);
+  };
+  const cancelMsgHold = () => {
+    if (msgHoldTimer.current) {
+      clearTimeout(msgHoldTimer.current);
+      msgHoldTimer.current = null;
+    }
+  };
+
+  useEffect(() => {
+    const onVis = async () => {
+      if (document.visibilityState !== "visible") return;
+      const cid = conversationId;
+      if (!cid || temporary || !loading) return;
+      try {
+        const res = await api({ action: "conversations_get", id: cid });
+        const serverMsgs = res?.conversation?.messages;
+        if (Array.isArray(serverMsgs) && serverMsgs.length > messages.length) {
+          const lastSrv = serverMsgs[serverMsgs.length - 1];
+          if (lastSrv?.role === "assistant" && lastSrv.content) {
+            setMessages((prev) =>
+              prev.map((m, idx) =>
+                idx === prev.length - 1 && m.role === "assistant" && m.streaming
+                  ? { ...m, content: String(lastSrv.content), streaming: false }
+                  : m
+              )
+            );
+            setLoading(false);
+          }
+        }
+      } catch {}
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [conversationId, temporary, loading, messages.length, setMessages]);
+
   const composerEl = (
     <div className="nx-composer-wrap">
       {menuOpen && (
@@ -1305,6 +1503,24 @@ export function ChatView({
                 <X size={11} />
               </button>
             )}
+            <div className="nx-wf-pills" role="group" aria-label="Agent workflow mode">
+              {(["ask", "plan", "agent", "review"] as AgentWorkflow[]).map((wf) => (
+                <button
+                  key={wf}
+                  type="button"
+                  className={`nx-wf-pill${agentWorkflow === wf ? " active" : ""}`}
+                  onClick={() => setAgentWorkflow(wf)}
+                  title={
+                    wf === "ask" ? "Direct answers" :
+                    wf === "plan" ? "Claude Code Plan Mode (spec & checklist before coding)" :
+                    wf === "agent" ? "Codex / Antigravity Autonomous Execution Mode" :
+                    "Principal Engineer Multi-Axis Code Review"
+                  }
+                >
+                  {wf === "ask" ? "Ask" : wf === "plan" ? "Plan" : wf === "agent" ? "Agent" : "Review"}
+                </button>
+              ))}
+            </div>
             {temporary && <span className="nx-chip warn" style={{ padding: "2px 8px", fontSize: 11 }}>Temp</span>}
             {rag && <span className="nx-chip active" style={{ padding: "2px 8px", fontSize: 11 }}>RAG</span>}
           </div>
@@ -1343,14 +1559,24 @@ export function ChatView({
             <span className="nx-muted">Screenshots, PDFs, code, CSV, Markdown</span>
           </div>
         )}
-        <h1 className="nx-hero-title">What should we build today?</h1>
-        <p className="nx-hero-sub">72+ superpowers wired · images, vision, file analysis, streaming, artifacts, research, council &amp; audio.</p>
+        <div className="nx-hero-mark" aria-hidden="true">
+          <Sparkles size={18} />
+        </div>
+        <h1 className="nx-hero-title">{timeGreeting()}</h1>
         {composerEl}
-        <div className="nx-suggestions">
+        <div className="nx-starter-grid">
           {SUGGESTIONS.map((s, i) => (
-            <button key={i} className="nx-chip" onClick={() => void sendMessage(s.prompt, s.mode)}>
-              <Sparkles size={12} color="var(--accent)" />
-              {s.label}
+            <button key={i} className="nx-starter-card" onClick={() => void sendMessage(s.prompt, s.mode)}>
+              <span className="nx-starter-icon" aria-hidden="true">
+                {s.kind === "code" ? <Code2 size={15} /> :
+                 s.kind === "research" ? <Globe size={15} /> :
+                 s.kind === "sheet" ? <FileSpreadsheet size={15} /> :
+                 <ImageIcon size={15} />}
+              </span>
+              <div>
+                <div className="nx-starter-title">{s.label}</div>
+                <div className="nx-starter-desc">{s.desc}</div>
+              </div>
             </button>
           ))}
         </div>
@@ -1372,11 +1598,63 @@ export function ChatView({
           <span className="nx-muted">Instant Vision or RAG document analysis</span>
         </div>
       )}
+      {messages.length >= 2 && (
+        <div className="nx-thread-bar">
+          <div className="nx-row-nowrap" style={{ gap: 8 }}>
+            <div className="nx-outline-wrap">
+              <button
+                className={`nx-thread-pill${outlineOpen ? " active" : ""}`}
+                onClick={() => setOutlineOpen((o) => !o)}
+                title="Jump to any turn in this thread"
+              >
+                <ListTree size={12} /> {userTurns.length} {userTurns.length === 1 ? "turn" : "turns"}
+              </button>
+              {outlineOpen && (
+                <div className="nx-outline-pop">
+                  <div className="nx-nav-label" style={{ padding: "4px 8px" }}>Thread Checkpoints</div>
+                  {userTurns.map((ut, idx) => (
+                    <button
+                      key={ut.id}
+                      onClick={() => {
+                        setOutlineOpen(false);
+                        document.getElementById(`msg-${ut.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+                      }}
+                    >
+                      <span className="nx-badge" style={{ padding: "1px 5px", fontSize: 10 }}>#{idx + 1}</span>
+                      <span className="nx-outline-txt">{(ut.content || "").replace(/^\[.*?\]\s*/, "").slice(0, 62)}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <span className="nx-ctx-pill" title={`Estimated context usage: ~${estTokens.toLocaleString()} / 128,000 tokens`}>
+              <Cpu size={11} />
+              <span>~{estTokens >= 1000 ? `${(estTokens / 1000).toFixed(1)}k` : estTokens} tok</span>
+              <span className="nx-ctx-bar"><i style={{ width: `${Math.max(4, ctxPct)}%` }} /></span>
+            </span>
+          </div>
+          <button
+            className="nx-thread-pill"
+            onClick={handleCompactThread}
+            title="Compact long conversation into a crisp context handoff (/compact)"
+          >
+            <Minimize2 size={11} /> Compact
+          </button>
+        </div>
+      )}
       <div className="nx-chat-scroll" ref={scrollRef} onScroll={handleScroll}>
         <div className="nx-chat-col">
           {messages.map((m) =>
             m.role === "user" ? (
-              <div className="nx-msg-user" key={m.id}>
+              <div
+                className="nx-msg-user"
+                id={`msg-${m.id}`}
+                key={m.id}
+                onContextMenu={(e) => { e.preventDefault(); setHoldMsg(m); }}
+                onTouchStart={() => startMsgHold(m)}
+                onTouchEnd={cancelMsgHold}
+                onTouchMove={cancelMsgHold}
+              >
                 <div className="nx-msg-user-bubble" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                   {m.attachedImage && (
                     <img src={m.attachedImage} alt="Attached" style={{ maxWidth: 220, borderRadius: 10, border: "1px solid var(--border)" }} />
@@ -1386,10 +1664,56 @@ export function ChatView({
                   )}
                   <span>{m.content}</span>
                 </div>
-                <button className="nx-icon-btn nx-msg-edit-btn" title="Edit & reuse prompt" onClick={() => { setInput(m.content); taRef.current?.focus(); }}><Pencil size={12} /></button>
+                <div className="nx-msg-user-actions">
+                  <button
+                    className="nx-icon-btn"
+                    title="Copy prompt"
+                    onClick={async () => {
+                      await copyText(m.content);
+                      toast("Copied prompt", "ok");
+                    }}
+                  >
+                    <Copy size={12} />
+                  </button>
+                  <button
+                    className="nx-icon-btn"
+                    title="Edit & reuse prompt"
+                    onClick={() => { setInput(m.content); taRef.current?.focus(); }}
+                  >
+                    <Pencil size={12} />
+                  </button>
+                  <button
+                    className="nx-icon-btn"
+                    title="Rewind thread to this checkpoint"
+                    onClick={() => handleRewindTo(m.id)}
+                  >
+                    <RotateCcw size={12} />
+                  </button>
+                  <button
+                    className="nx-icon-btn"
+                    title="Branch / fork conversation from here"
+                    onClick={() => handleBranchFrom(m.id)}
+                  >
+                    <GitBranch size={12} />
+                  </button>
+                </div>
               </div>
             ) : (
-              <div className="nx-msg-ai" key={m.id}>
+              <div
+                className="nx-msg-ai"
+                key={m.id}
+                onContextMenu={(e) => {
+                  if ((e.target as HTMLElement)?.closest("a, button, pre, code")) return;
+                  e.preventDefault();
+                  setHoldMsg(m);
+                }}
+                onTouchStart={(e) => {
+                  if ((e.target as HTMLElement)?.closest("a, button, pre")) return;
+                  startMsgHold(m);
+                }}
+                onTouchEnd={cancelMsgHold}
+                onTouchMove={cancelMsgHold}
+              >
                 <div className="nx-msg-ai-head">
                   {m.invokedTitle && (
                     <span className="nx-badge accent"><Sparkles size={11} /> Auto-used: {m.invokedTitle}</span>
@@ -1449,8 +1773,43 @@ export function ChatView({
 
                 {m.streaming && !m.content && !m.imageUrl ? (
                   null
+                ) : m.photos && m.photos.length > 0 ? (
+                  <>
+                    <div style={{ fontSize: 13.5, color: "var(--text-secondary)", marginBottom: 4 }}>
+                      Found <strong style={{ color: "var(--text-primary)" }}>{m.photos.length}</strong> verified photo{m.photos.length === 1 ? "" : "s"} from <strong style={{ color: "var(--text-primary)" }}>{Array.from(new Set(m.photos.map((p) => p.source).filter(Boolean))).join(" + ") || "Web Images"}</strong> — tap any photo to zoom or open its source.
+                    </div>
+                    <RealPhotoGrid photos={m.photos} />
+                  </>
                 ) : m.content ? (
-                  <Markdown text={sanitizeAuthText(m.content, Boolean(m.authorizeUrl))} serif={prefs.proseFont === "serif"} sources={m.sources} onOpenArtifact={onOpenArtifact} toast={toast} />
+                  <>
+                    <Markdown
+                      text={sanitizeAuthText(m.content, Boolean(m.authorizeUrl))}
+                      serif={prefs.proseFont === "serif"}
+                      sources={m.sources}
+                      sessionId={sessionId}
+                      onOpenArtifact={onOpenArtifact}
+                      onFixError={(fixPrompt) => void sendMessage(fixPrompt)}
+                      onWorkspaceChanged={onWorkspaceChanged}
+                      toast={toast}
+                    />
+                    {!m.streaming && !m.artifact && (() => {
+                      const autoArt = detectPrimaryArtifact(m.content);
+                      if (!autoArt) return null;
+                      return (
+                        <button
+                          className="nx-auto-art-card"
+                          onClick={() => onOpenArtifact(autoArt)}
+                        >
+                          <span className="nx-auto-art-icon"><PanelRightOpen size={15} /></span>
+                          <span className="nx-auto-art-copy">
+                            <strong>{autoArt.title}</strong>
+                            <span>Open in Live Workbench · Edit, Preview &amp; Save to /workspace</span>
+                          </span>
+                          <span className="nx-badge accent">{(autoArt.language || autoArt.kind).toUpperCase()}</span>
+                        </button>
+                      );
+                    })()}
+                  </>
                 ) : null}
                 {m.premiumOffer && (
                   <PremiumUpgradeCard
@@ -1612,64 +1971,89 @@ export function ChatView({
                       <button className={`nx-icon-btn${m.feedback === "down" ? " active" : ""}`} title="Needs improvement" onClick={() => void sendFeedback(m, "down")}>
                         <ThumbsDown size={14} />
                       </button>
-                      {m.content && (
-                        <>
-                          <button className="nx-icon-btn" title="Speak aloud (NEXUS Voice)" onClick={() => void runQuickAction(m, "tts_speak")}>
-                            <Volume2 size={14} />
-                          </button>
-                          <button className="nx-icon-btn" title="Generate 3 tone variants" onClick={() => void runQuickAction(m, "variants")}>
-                            <Layers size={14} />
-                          </button>
-                        </>
-                      )}
                       {m.userPrompt && (
                         <button className="nx-icon-btn" title="Regenerate" onClick={() => void sendMessage(m.userPrompt)}>
                           <RefreshCw size={14} />
                         </button>
                       )}
+                      {m.content && (
+                        <button className="nx-icon-btn" title="Speak aloud (NEXUS Voice)" onClick={() => void runQuickAction(m, "tts_speak")}>
+                          <Volume2 size={14} />
+                        </button>
+                      )}
                       {m.content.length > 140 && (
-                        <>
-                          <div className="nx-refine-wrap">
-                            <button
-                              className={`nx-chip${refineOpenId === m.id ? " active" : ""}`}
-                              style={{ marginLeft: 4 }}
-                              onClick={() => setRefineOpenId((cur) => (cur === m.id ? null : m.id))}
-                            >
-                              <Wand2 size={11} /> Refine
-                            </button>
-                            {refineOpenId === m.id && (
-                              <div className="nx-refine-pop">
-                                {REFINE_OPTIONS.map((opt) => (
-                                  <button
-                                    key={opt.label}
-                                    onClick={() => {
-                                      setRefineOpenId(null);
-                                      void sendMessage(opt.prompt);
-                                    }}
-                                  >
-                                    <span>{opt.label}</span>
-                                  </button>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                          <button className="nx-chip" onClick={() => void runQuickAction(m, "doc_export", "pdf")}><FileText size={11} /> PDF</button>
-                          <button className="nx-chip" onClick={() => void runQuickAction(m, "doc_export", "xlsx")}><FileSpreadsheet size={11} /> Excel</button>
-                          <button className="nx-chip" onClick={() => void runQuickAction(m, "audio_overview")}><Headphones size={11} /> Podcast</button>
-                          <button className="nx-chip" onClick={() => void runQuickAction(m, "council")}><Scale size={11} /> Council</button>
-                          <button className="nx-chip" onClick={() => void runQuickAction(m, "flashcards")}><BookOpen size={11} /> Cards</button>
-                          {m.sources?.length ? (
-                            <button className="nx-chip" onClick={() => void runQuickAction(m, "verify_citations")}><ShieldCheck size={11} /> Verify</button>
-                          ) : null}
-                        </>
+                        <div className="nx-refine-wrap">
+                          <button
+                            className={`nx-chip${refineOpenId === m.id ? " active" : ""}`}
+                            style={{ marginLeft: 4 }}
+                            onClick={() => { setMoreOpenId(null); setRefineOpenId((cur) => (cur === m.id ? null : m.id)); }}
+                          >
+                            <Wand2 size={11} /> Refine
+                          </button>
+                          {refineOpenId === m.id && (
+                            <div className="nx-refine-pop">
+                              {REFINE_OPTIONS.map((opt) => (
+                                <button
+                                  key={opt.label}
+                                  onClick={() => {
+                                    setRefineOpenId(null);
+                                    void sendMessage(opt.prompt);
+                                  }}
+                                >
+                                  <span>{opt.label}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      {m.content && (
+                        <div className="nx-more-wrap">
+                          <button
+                            className={`nx-icon-btn${moreOpenId === m.id ? " active" : ""}`}
+                            title="Export & tools"
+                            aria-label="Export and more tools"
+                            onClick={() => { setRefineOpenId(null); setMoreOpenId((cur) => (cur === m.id ? null : m.id)); }}
+                          >
+                            <MoreHorizontal size={15} />
+                          </button>
+                          {moreOpenId === m.id && (
+                            <div className="nx-more-pop">
+                              <button onClick={() => { setMoreOpenId(null); void runQuickAction(m, "variants"); }}>
+                                <Layers size={13} /> 3 Tone Variants
+                              </button>
+                              <button onClick={() => { setMoreOpenId(null); void runQuickAction(m, "doc_export", "pdf"); }}>
+                                <FileText size={13} /> Export as PDF
+                              </button>
+                              <button onClick={() => { setMoreOpenId(null); void runQuickAction(m, "doc_export", "xlsx"); }}>
+                                <FileSpreadsheet size={13} /> Export as Excel
+                              </button>
+                              <button onClick={() => { setMoreOpenId(null); void runQuickAction(m, "audio_overview"); }}>
+                                <Headphones size={13} /> 2-Host Podcast
+                              </button>
+                              <button onClick={() => { setMoreOpenId(null); void runQuickAction(m, "council"); }}>
+                                <Scale size={13} /> 4-Agent Council
+                              </button>
+                              <button onClick={() => { setMoreOpenId(null); void runQuickAction(m, "flashcards"); }}>
+                                <BookOpen size={13} /> Create Flashcards
+                              </button>
+                              {m.sources?.length ? (
+                                <button onClick={() => { setMoreOpenId(null); void runQuickAction(m, "verify_citations"); }}>
+                                  <ShieldCheck size={13} /> Verify Citations
+                                </button>
+                              ) : null}
+                            </div>
+                          )}
+                        </div>
                       )}
                     </div>
 
                     {prefs.showFollowUps && m.relatedQuestions && m.relatedQuestions.length > 0 && (
-                      <div className="nx-next-chips">
-                        {m.relatedQuestions.slice(0, 4).map((rq, ri) => (
-                          <button key={ri} className="nx-chip" onClick={() => void sendMessage(rq)}>
-                            {rq}
+                      <div className="nx-next-list">
+                        {m.relatedQuestions.slice(0, 3).map((rq, ri) => (
+                          <button key={ri} className="nx-next-row" onClick={() => void sendMessage(rq)}>
+                            <CornerDownRight size={13} />
+                            <span>{rq}</span>
                           </button>
                         ))}
                       </div>
@@ -1695,6 +2079,49 @@ export function ChatView({
       )}
 
       <div className="nx-composer-dock">{composerEl}</div>
+
+      {holdMsg && (
+        <div className="nx-confirm-backdrop" style={{ alignItems: "flex-end", paddingBottom: 0 }} onClick={() => setHoldMsg(null)} role="dialog" aria-label="Message actions">
+          <div className="nx-hold-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="nx-hold-head">
+              {holdMsg.role === "user" ? "Your prompt" : "NEXUS reply"} · {(holdMsg.content || "").slice(0, 48)}
+            </div>
+            {holdMsg.content && (
+              <button type="button" onClick={async () => { await copyText(holdMsg.content); setHoldMsg(null); toast("Copied text", "ok"); }}>
+                <Copy size={15} /> Copy {holdMsg.role === "user" ? "prompt" : "response"}
+              </button>
+            )}
+            {holdMsg.role === "user" ? (
+              <button type="button" onClick={() => { setInput(holdMsg.content); setHoldMsg(null); taRef.current?.focus(); }}>
+                <Pencil size={15} /> Edit &amp; reuse
+              </button>
+            ) : holdMsg.userPrompt ? (
+              <button type="button" onClick={() => { const p = holdMsg.userPrompt!; setHoldMsg(null); void sendMessage(p); }}>
+                <RefreshCw size={15} /> Regenerate reply
+              </button>
+            ) : null}
+            {holdMsg.role === "assistant" && holdMsg.content && (
+              <button type="button" onClick={() => { const target = holdMsg; setHoldMsg(null); void runQuickAction(target, "tts_speak"); }}>
+                <Volume2 size={15} /> Speak aloud
+              </button>
+            )}
+            <button type="button" onClick={() => { const id = holdMsg.id; setHoldMsg(null); handleRewindTo(id); }}>
+              <RotateCcw size={15} /> Rewind to here
+            </button>
+            <button type="button" onClick={() => { const id = holdMsg.id; setHoldMsg(null); handleBranchFrom(id); }}>
+              <GitBranch size={15} /> Branch chat from here
+            </button>
+            {holdMsg.role === "assistant" && holdMsg.content && (
+              <button type="button" onClick={() => { const target = holdMsg; setHoldMsg(null); void runQuickAction(target, "doc_export", "pdf"); }}>
+                <FileText size={15} /> Export as PDF
+              </button>
+            )}
+            <button type="button" className="danger" onClick={() => { const id = holdMsg.id; setHoldMsg(null); deleteSingleMsg(id); }}>
+              <Trash2 size={15} /> Delete message
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

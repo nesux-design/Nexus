@@ -1254,3 +1254,244 @@ export function fuseAndRerankSearchResults(query, engineResults = [], opts = {})
     fusedCount: selected.length
   };
 }
+
+function isSafeHttpsImageUrl(raw) {
+  try {
+    const u = new URL(String(raw || "").trim());
+    if (u.protocol !== "https:" && u.protocol !== "http:") return false;
+    const h = u.hostname.toLowerCase();
+    if (!h || h === "localhost" || h.endsWith(".local") || /^(\d+\.){3}\d+$/.test(h)) return false;
+    if (/gstatic\.com\/images\?q=tbn:/i.test(u.href)) return true; // valid Google image thumbnail
+    if (/data:|javascript:/i.test(u.href)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Real-time Google Images search via Serper.dev (POST https://google.serper.dev/images). */
+export async function webSearchSerperImages(query, apiKey, opts = {}) {
+  const key = String(apiKey || "").trim();
+  const q = String(query || "").trim();
+  if (!key || !q) return null;
+  const t = makeTimeoutSignal(opts.timeoutMs || 6500);
+  try {
+    const res = await fetch("https://google.serper.dev/images", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-API-KEY": key },
+      body: JSON.stringify({
+        q,
+        num: Math.min(Math.max(Number(opts.numResults) || 8, 3), 12),
+        gl: opts.region === "global" ? "us" : "in"
+      }),
+      signal: t.signal
+    });
+    if (!res.ok) {
+      if (typeof opts.onHttpError === "function") opts.onHttpError(res.status);
+      return null;
+    }
+    const data = await res.json();
+    const items = Array.isArray(data?.images) ? data.images : [];
+    const photos = [];
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i] || {};
+      const full = String(it.imageUrl || "").trim();
+      const thumb = String(it.thumbnailUrl || full).trim();
+      if (!isSafeHttpsImageUrl(full) && !isSafeHttpsImageUrl(thumb)) continue;
+      const safeFull = isSafeHttpsImageUrl(full) ? full : thumb;
+      const safeThumb = isSafeHttpsImageUrl(thumb) ? thumb : safeFull;
+      const pageUrl = canonicalizeSearchUrl(it.link) || safeFull;
+      photos.push({
+        id: "srp_" + i + "_" + Math.abs(safeFull.length * 31 + i),
+        thumbnail: safeThumb,
+        medium: safeThumb,
+        full: safeFull,
+        hd: safeFull,
+        description: String(it.title || q).slice(0, 200),
+        tags: String(it.title || q).slice(0, 140),
+        likes: 0,
+        user: String(it.source || extractDomain(pageUrl) || "Google Images").slice(0, 80),
+        pageUrl,
+        width: Number(it.imageWidth || it.thumbnailWidth || 0),
+        height: Number(it.imageHeight || it.thumbnailHeight || 0),
+        source: "Google Images"
+      });
+    }
+    if (!photos.length) return null;
+    return { success: true, total: photos.length, photos, query: q, source: "Google Images", engine: "serper_images" };
+  } catch {
+    if (typeof opts.onRequestError === "function") opts.onRequestError();
+    return null;
+  } finally { t.clear(); }
+}
+
+/** Real-time Web Images search via Tavily Search API (include_images + descriptions). */
+export async function webSearchTavilyImages(query, apiKey, opts = {}) {
+  const key = String(apiKey || "").trim();
+  const q = String(query || "").trim();
+  if (!key || !q) return null;
+  const t = makeTimeoutSignal(opts.timeoutMs || 6500);
+  try {
+    const res = await fetch("https://api.tavily.com/search", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        api_key: key,
+        query: q,
+        search_depth: "basic",
+        include_images: true,
+        include_image_descriptions: true,
+        max_results: Math.min(Math.max(Number(opts.numResults) || 8, 3), 10)
+      }),
+      signal: t.signal
+    });
+    if (!res.ok) {
+      if (typeof opts.onHttpError === "function") opts.onHttpError(res.status);
+      return null;
+    }
+    const data = await res.json();
+    const images = Array.isArray(data?.images) ? data.images : [];
+    const results = Array.isArray(data?.results) ? data.results : [];
+    const photos = [];
+    for (let i = 0; i < images.length; i++) {
+      const it = images[i];
+      const url = typeof it === "string" ? it : String(it?.url || "");
+      const desc = typeof it === "string" ? q : String(it?.description || q);
+      if (!isSafeHttpsImageUrl(url)) continue;
+      const pageUrl = canonicalizeSearchUrl(results[i]?.url || results[0]?.url) || url;
+      photos.push({
+        id: "tvl_" + i + "_" + Math.abs(url.length * 17 + i),
+        thumbnail: url,
+        medium: url,
+        full: url,
+        hd: url,
+        description: desc.slice(0, 200),
+        tags: desc.slice(0, 140),
+        likes: 0,
+        user: extractDomain(url) || "Tavily Images",
+        pageUrl,
+        width: 0,
+        height: 0,
+        source: "Tavily Images"
+      });
+    }
+    if (!photos.length) return null;
+    return { success: true, total: photos.length, photos, query: q, source: "Tavily Images", engine: "tavily_images" };
+  } catch {
+    if (typeof opts.onRequestError === "function") opts.onRequestError();
+    return null;
+  } finally { t.clear(); }
+}
+
+/** Real-time Web Images search via Brave Search API (activates when BRAVE_API_KEY is set). */
+export async function webSearchBraveImages(query, apiKey, opts = {}) {
+  const key = String(apiKey || "").trim();
+  const q = String(query || "").trim();
+  if (!key || !q) return null;
+  const t = makeTimeoutSignal(opts.timeoutMs || 6500);
+  try {
+    const count = Math.min(Math.max(Number(opts.numResults) || 8, 3), 12);
+    const res = await fetch(`https://api.search.brave.com/res/v1/images/search?q=${encodeURIComponent(q)}&count=${count}&safesearch=strict`, {
+      headers: { "Accept": "application/json", "X-Subscription-Token": key },
+      signal: t.signal
+    });
+    if (!res.ok) {
+      if (typeof opts.onHttpError === "function") opts.onHttpError(res.status);
+      return null;
+    }
+    const data = await res.json();
+    const results = Array.isArray(data?.results) ? data.results : [];
+    const photos = [];
+    for (let i = 0; i < results.length; i++) {
+      const r = results[i] || {};
+      const full = String(r?.properties?.url || r?.thumbnail?.src || "").trim();
+      const thumb = String(r?.thumbnail?.src || full).trim();
+      if (!isSafeHttpsImageUrl(full) && !isSafeHttpsImageUrl(thumb)) continue;
+      const pageUrl = canonicalizeSearchUrl(r?.url) || (isSafeHttpsImageUrl(full) ? full : thumb);
+      photos.push({
+        id: "brv_" + i + "_" + Math.abs(full.length * 19 + i),
+        thumbnail: isSafeHttpsImageUrl(thumb) ? thumb : full,
+        medium: isSafeHttpsImageUrl(thumb) ? thumb : full,
+        full: isSafeHttpsImageUrl(full) ? full : thumb,
+        hd: isSafeHttpsImageUrl(full) ? full : thumb,
+        description: String(r?.title || q).slice(0, 200),
+        tags: String(r?.title || q).slice(0, 140),
+        likes: 0,
+        user: String(r?.source || extractDomain(pageUrl) || "Brave Images").slice(0, 80),
+        pageUrl,
+        width: Number(r?.properties?.width || r?.thumbnail?.width || 0),
+        height: Number(r?.properties?.height || r?.thumbnail?.height || 0),
+        source: "Brave Images"
+      });
+    }
+    if (!photos.length) return null;
+    return { success: true, total: photos.length, photos, query: q, source: "Brave Images", engine: "brave_images" };
+  } catch {
+    if (typeof opts.onRequestError === "function") opts.onRequestError();
+    return null;
+  } finally { t.clear(); }
+}
+
+/**
+ * Ranks & deduplicates real photos by subject relevance (fixes "Virat Kohli"
+ * returning "Rohit Sharma" first), source quality, and logo/portrait suitability.
+ */
+export function rankRealPhotosByRelevance(query, photos, maxResults = 8) {
+  const arr = Array.isArray(photos) ? photos : [];
+  if (!arr.length) return [];
+  const qNorm = String(query || "").toLowerCase().trim();
+  const stop = new Set(["real", "actual", "official", "photo", "photos", "pic", "pics", "picture", "image", "images", "portrait", "headshot", "dikhao", "dikha", "batao", "ka", "ki", "ke", "of", "the", "latest", "hd", "4k", "free"]);
+  const tokens = qNorm.replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((w) => w.length >= 2 && !stop.has(w));
+  const corePhrase = tokens.join(" ");
+  const wantsLogo = /\b(logo|icon|symbol|emblem|brand\s*mark)\b/i.test(qNorm);
+
+  const seenUrls = new Set();
+  const scored = [];
+  for (const p of arr) {
+    if (!p) continue;
+    const url = String(p.full || p.medium || p.thumbnail || "").trim();
+    if (!url || !isSafeHttpsImageUrl(url)) continue;
+    const urlKey = url.split("?")[0].toLowerCase();
+    if (seenUrls.has(urlKey)) continue;
+    seenUrls.add(urlKey);
+
+    const hay = `${p.description || ""} ${p.pageUrl || ""} ${p.full || ""}`.toLowerCase();
+    const titleLow = String(p.description || "").toLowerCase();
+    let score = 0;
+
+    if (p.source === "Google Images") score += 4.2;
+    else if (p.source === "Brave Images") score += 3.6;
+    else if (p.source === "Tavily Images") score += 3.3;
+    else if (p.source === "Unsplash" || p.source === "Pixabay") score += 3.0;
+    else if (p.source === "Wikimedia Commons") score += 2.6;
+    else if (p.source === "Wikipedia") score += 2.5;
+    else score += 1.8;
+
+    if (corePhrase.length >= 3) {
+      if (titleLow === corePhrase) score += 8.0;
+      else if (titleLow.startsWith(corePhrase)) score += 6.0;
+      else if (titleLow.includes(corePhrase)) score += 4.5;
+      else if (hay.includes(corePhrase)) score += 2.8;
+    }
+    if (tokens.length) {
+      let matched = 0;
+      for (const tok of tokens) {
+        if (titleLow.includes(tok)) { score += 1.8; matched++; }
+        else if (hay.includes(tok)) { score += 0.9; matched++; }
+      }
+      if (matched === 0) score -= 5.0;
+      else if (matched === tokens.length) score += 2.5;
+    }
+    if (/list of |disambiguation|category:/i.test(titleLow)) score -= 2.5;
+    if (wantsLogo && /\b(logo|svg|png|brand|vector|transparent)\b/i.test(hay)) score += 2.4;
+    if (wantsLogo && /\.(svg|png)(\?|$)/i.test(url)) score += 1.5;
+    if (p.width >= 400 && p.height >= 250) score += 0.8;
+    if (p.width > 0 && p.width < 120) score -= 3.0;
+    if (url.startsWith("https://")) score += 0.4;
+
+    scored.push({ p, score });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, maxResults).map((s) => s.p);
+}
+

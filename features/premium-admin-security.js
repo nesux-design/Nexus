@@ -405,36 +405,64 @@ export async function consumeCredits(env, auth, actionKey, customCost = null) {
 }
 
 export async function checkRollingMessageQuota(env, auth, userRow) {
-  if (isVerifiedAdminAuth(auth)) return { allowed: true, unlimited: true, degraded: false, tier: "ultra", role: "admin" };
+  if (isVerifiedAdminAuth(auth)) return { allowed: true, unlimited: true, degraded: false, nearLimit: false, limitReached: false, tier: "ultra", role: "admin" };
   const tier = resolveTier((userRow && userRow.plan) || auth?.plan || "free");
+  const nextTier = tier.id === "free"
+    ? "NEXUS Go (₹319/mo)"
+    : (tier.id === "go" || tier.id === "plus")
+      ? "NEXUS Pro (₹1,599/mo)"
+      : tier.id === "pro"
+        ? "NEXUS Ultra (₹4,999/mo)"
+        : null;
   const r5 = await read5h(env.KV, auth.userId, "messages");
   const wkKey = `wkq:${auth.userId}:messages:${weekKey()}`;
   const wkUsed = Number(await env.KV.get(wkKey).catch(() => "0")) || 0;
 
   if (tier.rolling5hMessages !== Infinity && r5.total >= tier.rolling5hMessages) {
+    const reason = nextTier
+      ? `You've hit your ${tier.name} 5-hour cap (${r5.total}/${tier.rolling5hMessages}). Continuing on fast fallback — upgrade to ${nextTier} for higher limits.`
+      : `You've reached your ${tier.name} 5-hour message window (${r5.total}/${tier.rolling5hMessages}). Continuing on fast fallback until reset.`;
     return {
-      allowed: true, degraded: true, reason: "rolling_5h_window_reached",
+      allowed: true, degraded: true, limitReached: true, nearLimit: true, reason: "rolling_5h_window_reached",
       fallbackModel: tier.softFallbackModel,
-      rolling5h: { used: r5.total, limit: tier.rolling5hMessages, remaining: 0, resetAt: r5.resetAt },
-      weekly: { used: wkUsed, limit: tier.weeklyMessages, remaining: Math.max(0, tier.weeklyMessages - wkUsed) },
-      tier: tier.id
+      rolling5h: { used: r5.total, limit: tier.rolling5hMessages, remaining: 0, percentUsed: 100, resetAt: r5.resetAt },
+      weekly: { used: wkUsed, limit: tier.weeklyMessages, remaining: Math.max(0, tier.weeklyMessages - wkUsed), percentUsed: tier.weeklyMessages === Infinity ? 0 : Math.min(100, Math.round((wkUsed / tier.weeklyMessages) * 100)) },
+      tier: tier.id,
+      nextTier,
+      premiumOffer: nextTier ? { reason, limitType: "rolling_5h", tier: tier.id, nextTier, used: r5.total, limit: tier.rolling5hMessages, resetAt: r5.resetAt } : null
     };
   }
   if (tier.weeklyMessages !== Infinity && wkUsed >= tier.weeklyMessages) {
+    const reason = nextTier
+      ? `You've hit your ${tier.name} weekly cap (${wkUsed}/${tier.weeklyMessages}). Continuing on fast fallback — upgrade to ${nextTier} for more messages & credits.`
+      : `You've reached your ${tier.name} weekly allowance (${wkUsed}/${tier.weeklyMessages}).`;
     return {
-      allowed: true, degraded: true, reason: "weekly_allowance_reached",
+      allowed: true, degraded: true, limitReached: true, nearLimit: true, reason: "weekly_allowance_reached",
       fallbackModel: tier.softFallbackModel,
-      rolling5h: { used: r5.total, limit: tier.rolling5hMessages, remaining: Math.max(0, tier.rolling5hMessages - r5.total), resetAt: r5.resetAt },
-      weekly: { used: wkUsed, limit: tier.weeklyMessages, remaining: 0 },
-      tier: tier.id
+      rolling5h: { used: r5.total, limit: tier.rolling5hMessages, remaining: Math.max(0, tier.rolling5hMessages - r5.total), percentUsed: tier.rolling5hMessages === Infinity ? 0 : Math.min(100, Math.round((r5.total / tier.rolling5hMessages) * 100)), resetAt: r5.resetAt },
+      weekly: { used: wkUsed, limit: tier.weeklyMessages, remaining: 0, percentUsed: 100 },
+      tier: tier.id,
+      nextTier,
+      premiumOffer: nextTier ? { reason, limitType: "weekly", tier: tier.id, nextTier, used: wkUsed, limit: tier.weeklyMessages } : null
     };
   }
   await bump5h(env.KV, r5).catch(() => {});
   await env.KV.put(wkKey, String(wkUsed + 1), { expirationTtl: 8 * 86400 }).catch(() => {});
+  const nextR5 = r5.total + 1;
+  const nextWk = wkUsed + 1;
+  const r5Pct = tier.rolling5hMessages === Infinity ? 0 : Math.min(100, Math.round((nextR5 / tier.rolling5hMessages) * 100));
+  const wkPct = tier.weeklyMessages === Infinity ? 0 : Math.min(100, Math.round((nextWk / tier.weeklyMessages) * 100));
+  const nearLimit = Boolean(nextTier && (r5Pct >= 80 || wkPct >= 85));
+  const nearReason = nearLimit
+    ? (r5Pct >= 80
+      ? `Only ${Math.max(0, tier.rolling5hMessages - nextR5)} messages left in your 5-hour ${tier.name} window (${nextR5}/${tier.rolling5hMessages}). Upgrade to ${nextTier} for higher limits.`
+      : `You've used ${wkPct}% of your weekly ${tier.name} allowance (${nextWk}/${tier.weeklyMessages}). Upgrade to ${nextTier} to stay uninterrupted.`)
+    : null;
   return {
-    allowed: true, degraded: false, tier: tier.id,
-    rolling5h: { used: r5.total + 1, limit: tier.rolling5hMessages, remaining: Math.max(0, tier.rolling5hMessages - (r5.total + 1)), resetAt: r5.resetAt },
-    weekly: { used: wkUsed + 1, limit: tier.weeklyMessages, remaining: Math.max(0, tier.weeklyMessages - (wkUsed + 1)) }
+    allowed: true, degraded: false, limitReached: false, nearLimit, tier: tier.id, nextTier,
+    rolling5h: { used: nextR5, limit: tier.rolling5hMessages, remaining: Math.max(0, tier.rolling5hMessages - nextR5), percentUsed: r5Pct, resetAt: r5.resetAt },
+    weekly: { used: nextWk, limit: tier.weeklyMessages, remaining: Math.max(0, tier.weeklyMessages - nextWk), percentUsed: wkPct },
+    premiumOffer: nearReason ? { reason: nearReason, limitType: r5Pct >= 80 ? "rolling_5h_near" : "weekly_near", tier: tier.id, nextTier, used: r5Pct >= 80 ? nextR5 : nextWk, limit: r5Pct >= 80 ? tier.rolling5hMessages : tier.weeklyMessages, resetAt: r5.resetAt } : null
   };
 }
 

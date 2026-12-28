@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Bot, Compass, Download, EyeOff, FolderOpen, Headphones, LogIn, LogOut, MessageSquare,
-  Moon, PanelLeft, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Sun, TerminalSquare, Trash2, UserCheck, Wrench
+  Moon, MoreHorizontal, PanelLeft, Pencil, Pin, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Sun, TerminalSquare, Trash2, UserCheck, Wrench
 } from "lucide-react";
 import { api, downloadTextFile, loadCredentials, loadLocalChats, saveLocalChats, uid } from "./lib/api";
 import {
@@ -15,6 +15,7 @@ import { deleteServerChat, mergeChatLists, pullServerChats, pushServerChat } fro
 import { NexusMark } from "./components/Icons";
 import { AuthScreen } from "./components/AuthScreen";
 import { ArtifactPane } from "./components/ArtifactPane";
+import { WorkspaceDrawer } from "./components/WorkspaceDrawer";
 import { CommandPalette } from "./components/CommandPalette";
 import { ChatView } from "./views/ChatView";
 import { DiscoverView } from "./views/DiscoverView";
@@ -35,6 +36,7 @@ interface LocalChatRecord {
   title: string;
   updatedAt: string;
   messages: ChatMessage[];
+  pinned?: boolean;
 }
 
 const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: any }> = [
@@ -125,7 +127,15 @@ export function App() {
   const [studioEditImage, setStudioEditImage] = useState<string | null>(null);
   const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
   const [artifact, setArtifact] = useState<ArtifactPayload | null>(null);
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [wsRefresh, setWsRefresh] = useState(0);
+  const [telemetry, setTelemetry] = useState({ agentMode: "ask", tokens: 0, turns: 0 });
   const [quota, setQuota] = useState<QuotaSummary | null>(null);
+  const [chatMenuId, setChatMenuId] = useState<string | null>(null);
+  const [renameTarget, setRenameTarget] = useState<LocalChatRecord | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<LocalChatRecord | null>(null);
+  const chatHoldTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [toasts, setToasts] = useState<Array<{ id: string; msg: string; kind: "info" | "ok" | "err" }>>([]);
 
   const updatePrefs = useCallback((patch: Partial<NexusPrefs>) => {
@@ -242,15 +252,16 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!acctMenuOpen) return;
+    if (!acctMenuOpen && !chatMenuId) return;
     const onDocClick = (e: MouseEvent) => {
       if (profileWrapRef.current && !profileWrapRef.current.contains(e.target as Node)) {
         setAcctMenuOpen(false);
       }
+      if (chatMenuId) setChatMenuId(null);
     };
     document.addEventListener("mousedown", onDocClick);
     return () => document.removeEventListener("mousedown", onDocClick);
-  }, [acctMenuOpen]);
+  }, [acctMenuOpen, chatMenuId]);
 
   useEffect(() => {
     applyPrefsToDom(prefs);
@@ -414,6 +425,42 @@ export function App() {
       void deleteServerChat(target.convId || target.id);
     }
     if (activeLocalId === id) startNewChat();
+    toast("Chat deleted", "info");
+  };
+
+  const togglePinChat = (id: string) => {
+    setChats((prev) => {
+      const next = prev.map((c) => (c.id === id ? { ...c, pinned: !c.pinned } : c));
+      saveLocalChats(next, chatScope);
+      return next;
+    });
+    setChatMenuId(null);
+  };
+
+  const submitRenameChat = () => {
+    if (!renameTarget) return;
+    const clean = renameDraft.trim().slice(0, 90);
+    if (!clean) return;
+    setChats((prev) => {
+      const next = prev.map((c) => (c.id === renameTarget.id ? { ...c, title: clean } : c));
+      saveLocalChats(next, chatScope);
+      return next;
+    });
+    if (authUserRef.current && renameTarget.messages?.length) {
+      void pushServerChat(renameTarget.convId || renameTarget.id, clean, renameTarget.messages);
+    }
+    setRenameTarget(null);
+    toast("Chat renamed", "ok");
+  };
+
+  const exportChatRecord = (c: LocalChatRecord) => {
+    downloadTextFile(
+      `${c.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 32) || "chat"}.md`,
+      buildChatsMarkdown([{ title: c.title, updatedAt: c.updatedAt, messages: c.messages || [] }]),
+      "text/markdown"
+    );
+    setChatMenuId(null);
+    toast("Exported chat as Markdown", "ok");
   };
 
   const clearLocalChats = () => {
@@ -446,9 +493,10 @@ export function App() {
     toast("Exported chat as Markdown", "ok");
   };
 
-  const filteredChats = chatSearch.trim()
+  const filteredChats = (chatSearch.trim()
     ? chats.filter((c) => c.title.toLowerCase().includes(chatSearch.trim().toLowerCase()))
-    : chats;
+    : chats
+  ).slice().sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
 
   const creds = loadCredentials();
   const displayName = authUser?.displayName || prefs.displayName.trim() || (guestMode ? "Guest" : creds.userId);
@@ -536,14 +584,53 @@ export function App() {
                   />
                 </div>
               )}
-              {filteredChats.slice(0, 18).map((c) => (
-                <div className={`nx-chat-row${section === "chat" && activeLocalId === c.id ? " active" : ""}`} key={c.id}>
+              {filteredChats.slice(0, 24).map((c) => (
+                <div
+                  className={`nx-chat-row${section === "chat" && activeLocalId === c.id ? " active" : ""}`}
+                  key={c.id}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setChatMenuId(c.id);
+                  }}
+                  onTouchStart={() => {
+                    if (chatHoldTimer.current) clearTimeout(chatHoldTimer.current);
+                    chatHoldTimer.current = setTimeout(() => setChatMenuId(c.id), 450);
+                  }}
+                  onTouchEnd={() => { if (chatHoldTimer.current) { clearTimeout(chatHoldTimer.current); chatHoldTimer.current = null; } }}
+                  onTouchMove={() => { if (chatHoldTimer.current) { clearTimeout(chatHoldTimer.current); chatHoldTimer.current = null; } }}
+                >
                   <button className="nx-chat-row-btn" onClick={() => openChat(c)}>
-                    {c.title}
+                    {c.pinned && <Pin size={11} className="nx-chat-row-pin" />}
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.title}</span>
                   </button>
-                  <button className="nx-chat-del" title="Delete chat" onClick={() => deleteChat(c.id)}>
-                    <Trash2 size={13} />
+                  <button
+                    type="button"
+                    className={`nx-chat-row-more${chatMenuId === c.id ? " open" : ""}`}
+                    title="Chat options"
+                    aria-label="Chat options"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setChatMenuId((cur) => (cur === c.id ? null : c.id));
+                    }}
+                  >
+                    <MoreHorizontal size={14} />
                   </button>
+                  {chatMenuId === c.id && (
+                    <div className="nx-chat-menu-pop" role="menu" onClick={(e) => e.stopPropagation()}>
+                      <button type="button" role="menuitem" onClick={() => togglePinChat(c.id)}>
+                        <Pin size={13} /> {c.pinned ? "Unpin chat" : "Pin chat"}
+                      </button>
+                      <button type="button" role="menuitem" onClick={() => { setChatMenuId(null); setRenameTarget(c); setRenameDraft(c.title); }}>
+                        <Pencil size={13} /> Rename
+                      </button>
+                      <button type="button" role="menuitem" onClick={() => exportChatRecord(c)}>
+                        <Download size={13} /> Export Markdown
+                      </button>
+                      <button type="button" role="menuitem" className="danger" onClick={() => { setChatMenuId(null); setDeleteTarget(c); }}>
+                        <Trash2 size={13} /> Delete
+                      </button>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -650,7 +737,14 @@ export function App() {
                 <EyeOff size={12} /> {temporary ? "Temp ON" : "Temp"}
               </button>
             )}
-            <button className="nx-icon-btn" title="Search & Tools" onClick={() => setPaletteOpen(true)}>
+            <button
+              className={`nx-chip${workspaceOpen ? " active" : ""}`}
+              onClick={() => setWorkspaceOpen((v) => !v)}
+              title="Toggle /workspace File Explorer (⌘⇧F)"
+            >
+              <FolderOpen size={12} /> Files
+            </button>
+            <button className="nx-icon-btn" title="Command Palette (⌘K)" onClick={() => setPaletteOpen(true)}>
               <Search size={15} />
             </button>
             {!sidebarOpen && (
@@ -663,62 +757,121 @@ export function App() {
 
         <div className="nx-workspace">
           <main className="nx-stage">
-            <div key={section} className="nx-view-enter">
-              {section === "chat" && (
-                <ChatView
-                  messages={messages}
-                  setMessages={setMessages}
-                  sessionId={activeLocalId}
-                  conversationId={conversationId}
-                  setConversationId={setConversationId}
-                  temporary={temporary}
-                  setTemporary={setTemporary}
-                  projectId={projectId}
-                  onClearProject={() => setProjectId(null)}
-                  onSendToStudio={(imgUrl) => { setStudioEditImage(imgUrl); navigate("studio"); }}
-                  prefs={prefs}
-                  onOpenArtifact={setArtifact}
-                  onChatSaved={handleChatSaved}
-                  onRefreshQuota={refreshQuota}
-                  pendingPrompt={pendingPrompt}
-                  clearPendingPrompt={() => setPendingPrompt(null)}
-                  onOpenConnect={() => navigate("connect")}
-                  onOpenPlans={() => { setSettingsInitTab("plans"); navigate("settings"); }}
-                  mcpRefresh={mcpRefresh}
-                  toast={toast}
-                />
-              )}
-              {section === "discover" && <DiscoverView toast={toast} />}
-              {section === "library" && <LibraryView onOpenArtifact={setArtifact} onUseProject={(id, name) => { setProjectId(id); toast(`Active project: ${name}`, "ok"); navigate("chat"); }} toast={toast} />}
-              {section === "automate" && <AutomateView toast={toast} />}
-              {section === "studio" && <StudioView initialEditImage={studioEditImage} clearInitialEditImage={() => setStudioEditImage(null)} toast={toast} />}
-              {section === "terminal" && <TerminalView sessionId={activeLocalId} toast={toast} />}
-              {section === "lab" && <ApexLabView onRunInChat={runInChat} toast={toast} />}
-              {section === "connect" && <ConnectView onRunInChat={runInChat} refreshSignal={mcpRefresh} toast={toast} />}
-              {section === "settings" && (
-                <SettingsView
-                  prefs={prefs}
-                  updatePrefs={updatePrefs}
-                  quota={quota}
-                  onRefreshQuota={refreshQuota}
-                  chats={chats}
-                  onClearLocalChats={clearLocalChats}
-                  sessionId={activeLocalId}
-                  toast={toast}
-                  authUser={authUser}
-                  authConfig={authConfig}
-                  initialTab={settingsInitTab}
-                  clearInitialTab={() => setSettingsInitTab(null)}
-                  onOpenAuth={() => setShowAuthModal(true)}
-                  onAuthUserUpdated={(u) => setAuthUser(u)}
-                  onSignOut={() => void handleSignOut()}
-                />
-              )}
+            <div
+              className="nx-view-enter"
+              style={{ display: section === "chat" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0 }}
+            >
+              <ChatView
+                messages={messages}
+                setMessages={setMessages}
+                sessionId={activeLocalId}
+                conversationId={conversationId}
+                setConversationId={setConversationId}
+                temporary={temporary}
+                setTemporary={setTemporary}
+                projectId={projectId}
+                onClearProject={() => setProjectId(null)}
+                onSendToStudio={(imgUrl) => { setStudioEditImage(imgUrl); navigate("studio"); }}
+                prefs={prefs}
+                onOpenArtifact={setArtifact}
+                onChatSaved={handleChatSaved}
+                onRefreshQuota={refreshQuota}
+                pendingPrompt={pendingPrompt}
+                clearPendingPrompt={() => setPendingPrompt(null)}
+                onOpenConnect={() => navigate("connect")}
+                onOpenPlans={() => { setSettingsInitTab("plans"); navigate("settings"); }}
+                mcpRefresh={mcpRefresh}
+                onWorkspaceChanged={() => setWsRefresh((n) => n + 1)}
+                onBranchChat={(branchedMsgs, title) => {
+                  const newId = uid("chat");
+                  setActiveLocalId(newId);
+                  setConversationId(null);
+                  setMessages(branchedMsgs);
+                  handleChatSaved(title, null, branchedMsgs);
+                  toast(`Created branch: ${title}`, "ok");
+                }}
+                onTelemetry={setTelemetry}
+                toast={toast}
+              />
             </div>
+            {section !== "chat" && (
+              <div key={section} className="nx-view-enter">
+                {section === "discover" && <DiscoverView toast={toast} />}
+                {section === "library" && <LibraryView onOpenArtifact={setArtifact} onUseProject={(id, name) => { setProjectId(id); toast(`Active project: ${name}`, "ok"); navigate("chat"); }} toast={toast} />}
+                {section === "automate" && <AutomateView toast={toast} />}
+                {section === "studio" && <StudioView initialEditImage={studioEditImage} clearInitialEditImage={() => setStudioEditImage(null)} toast={toast} />}
+                {section === "terminal" && <TerminalView sessionId={activeLocalId} toast={toast} />}
+                {section === "lab" && <ApexLabView onRunInChat={runInChat} toast={toast} />}
+                {section === "connect" && <ConnectView onRunInChat={runInChat} refreshSignal={mcpRefresh} toast={toast} />}
+                {section === "settings" && (
+                  <SettingsView
+                    prefs={prefs}
+                    updatePrefs={updatePrefs}
+                    quota={quota}
+                    onRefreshQuota={refreshQuota}
+                    chats={chats}
+                    onClearLocalChats={clearLocalChats}
+                    sessionId={activeLocalId}
+                    toast={toast}
+                    authUser={authUser}
+                    authConfig={authConfig}
+                    initialTab={settingsInitTab}
+                    clearInitialTab={() => setSettingsInitTab(null)}
+                    onOpenAuth={() => setShowAuthModal(true)}
+                    onAuthUserUpdated={(u) => setAuthUser(u)}
+                    onSignOut={() => void handleSignOut()}
+                  />
+                )}
+              </div>
+            )}
           </main>
 
-          {artifact && <ArtifactPane artifact={artifact} onClose={() => setArtifact(null)} toast={toast} />}
+          {workspaceOpen && (
+            <WorkspaceDrawer
+              open={workspaceOpen}
+              onClose={() => setWorkspaceOpen(false)}
+              onOpenArtifact={setArtifact}
+              onInjectFileToChat={(filePath, content) => {
+                runInChat(`Analyze and work with \`${filePath}\`:\n\n\`\`\`\n${content.slice(0, 8000)}\n\`\`\``);
+              }}
+              refreshSignal={wsRefresh}
+              toast={toast}
+            />
+          )}
+
+          {artifact && (
+            <ArtifactPane
+              artifact={artifact}
+              onClose={() => setArtifact(null)}
+              onFixInChat={(prompt) => runInChat(prompt)}
+              onWorkspaceChanged={() => setWsRefresh((n) => n + 1)}
+              toast={toast}
+            />
+          )}
         </div>
+
+        <footer className="nx-ide-statusbar" aria-label="Workspace telemetry">
+          <div className="nx-row-nowrap" style={{ gap: 10 }}>
+            <span className="nx-status-item">
+              <span className="nx-status-dot" /> Sandbox Ready (Py3.12 · Node)
+            </span>
+            {section === "chat" && (
+              <span className="nx-status-item">
+                Mode: <strong>{telemetry.agentMode.toUpperCase()}</strong>
+              </span>
+            )}
+            {section === "chat" && telemetry.tokens > 0 && (
+              <span className="nx-status-item">
+                Context: ~{telemetry.tokens >= 1000 ? `${(telemetry.tokens / 1000).toFixed(1)}k` : telemetry.tokens} / 128k tok
+              </span>
+            )}
+          </div>
+          <div className="nx-row-nowrap" style={{ gap: 10 }}>
+            <button className="nx-status-btn" onClick={() => setWorkspaceOpen((v) => !v)}>⌘⇧F Files</button>
+            <button className="nx-status-btn" onClick={() => setPaletteOpen(true)}>⌘K Palette</button>
+            <button className="nx-status-btn" onClick={() => navigate("terminal")}>Terminal</button>
+          </div>
+        </footer>
       </div>
 
       <CommandPalette
@@ -726,6 +879,8 @@ export function App() {
         onClose={() => setPaletteOpen(false)}
         onNavigate={navigate}
         onPrompt={runInChat}
+        onToggleWorkspace={() => setWorkspaceOpen((v) => !v)}
+        onToggleTheme={toggleTheme}
       />
 
       {(showGate || showAuthModal) && (
@@ -748,6 +903,56 @@ export function App() {
         title="NEXUS isolated terminal runtime"
         style={{ display: "none" }}
       />
+
+      {renameTarget && (
+        <div className="nx-confirm-backdrop" onClick={() => setRenameTarget(null)} role="dialog" aria-label="Rename chat">
+          <div className="nx-confirm-card" onClick={(e) => e.stopPropagation()}>
+            <strong style={{ fontSize: 15 }}>Rename chat</strong>
+            <input
+              className="nx-input"
+              autoFocus
+              value={renameDraft}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") submitRenameChat();
+                if (e.key === "Escape") setRenameTarget(null);
+              }}
+              placeholder="Enter chat title…"
+              maxLength={90}
+            />
+            <div className="nx-row" style={{ justifyContent: "flex-end", gap: 8 }}>
+              <button type="button" className="nx-btn sm" onClick={() => setRenameTarget(null)}>Cancel</button>
+              <button type="button" className="nx-btn sm primary" onClick={submitRenameChat}>Save</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deleteTarget && (
+        <div className="nx-confirm-backdrop" onClick={() => setDeleteTarget(null)} role="dialog" aria-label="Delete chat confirmation">
+          <div className="nx-confirm-card" onClick={(e) => e.stopPropagation()}>
+            <strong style={{ fontSize: 15 }}>Delete this chat?</strong>
+            <div className="nx-muted" style={{ fontSize: 13, lineHeight: 1.45 }}>
+              &ldquo;{deleteTarget.title}&rdquo; will be removed from this device and your synced history.
+            </div>
+            <div className="nx-row" style={{ justifyContent: "flex-end", gap: 8 }}>
+              <button type="button" className="nx-btn sm" onClick={() => setDeleteTarget(null)}>Cancel</button>
+              <button
+                type="button"
+                className="nx-btn sm"
+                style={{ background: "var(--err)", color: "#fff", borderColor: "var(--err)" }}
+                onClick={() => {
+                  const id = deleteTarget.id;
+                  setDeleteTarget(null);
+                  deleteChat(id);
+                }}
+              >
+                Delete
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="nx-toast-stack" aria-live="polite">
         {toasts.map((t) => (

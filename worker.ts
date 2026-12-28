@@ -267,6 +267,10 @@ import {
   webSearchSerperApi,
   webSearchJinaApi,
   webSearchTinyFishApi,
+  webSearchSerperImages,
+  webSearchTavilyImages,
+  webSearchBraveImages,
+  rankRealPhotosByRelevance,
   webFetchExa,
   webFetchUrlPro,
   probeSearchEngines,
@@ -679,21 +683,31 @@ __name2(handleOAuthLogin, "handleOAuthLogin");
 async function handleAuthCallback(request, env2) {
   const url = new URL(request.url);
   const code = url.searchParams.get("code");
+  const oauthErr = url.searchParams.get("error");
   const state = url.searchParams.get("state");
   const redirectUri = `${CONFIG.WORKER_URL}/auth/callback`;
+  const stateKv = env2.NEXUS_KV || env2.KV;
+  if (oauthErr) {
+    return Response.redirect(`${CONFIG.WORKER_URL}/app?auth=error&reason=${encodeURIComponent(oauthErr.slice(0, 60))}`, 302);
+  }
   if (!code)
     return new Response("Missing authorization code", { status: 400 });
   if (!state)
     return new Response("Missing state parameter", { status: 400 });
-  const rawState = await env2.NEXUS_KV.get(`oauth_state:${state}`);
+  let rawState = await env2.NEXUS_KV?.get(`oauth_state:${state}`).catch(() => null);
+  let stateStoreUsed = env2.NEXUS_KV;
+  if (!rawState && env2.KV && env2.KV !== env2.NEXUS_KV) {
+    rawState = await env2.KV.get(`oauth_state:${state}`).catch(() => null);
+    stateStoreUsed = env2.KV;
+  }
   if (!rawState)
-    return new Response("Invalid or expired state", { status: 400 });
+    return Response.redirect(`${CONFIG.WORKER_URL}/app?auth=error&reason=oauth_state_expired`, 302);
   let parsedLoginState = null;
   if (rawState.trim().startsWith("{")) {
     try { parsedLoginState = JSON.parse(rawState); } catch (_) {}
   }
   if (parsedLoginState && parsedLoginState.mode === "login") {
-    await env2.NEXUS_KV.delete(`oauth_state:${state}`);
+    await (stateStoreUsed || stateKv)?.delete(`oauth_state:${state}`).catch(() => {});
     return await completeOAuthSignIn(request, env2, parsedLoginState, code, CONFIG.WORKER_URL);
   }
   const provider = rawState;
@@ -1758,16 +1772,29 @@ ONLY when the user explicitly asks who you are or what your name "NEXUS" stands 
 - Do not reveal private chain-of-thought. Provide concise rationale, key assumptions, calculations, and verification checks instead.
 - Suggest 2–3 concise, context-specific next steps only when they naturally help the user continue; avoid generic boilerplate follow-ups.
 
-## Formatting & Structure (Standard GitHub Flavored Markdown)
-Choose the lightest format that makes the answer effortless to scan — do not force headings or tables into simple 1–2 sentence answers:
-- **Simple questions / casual chat:** concise, natural paragraph (1–3 sentences).
-- **Multi-part explanations / guides:** clear \`##\` section headings and \`###\` subheadings (never close headings with trailing \`#\`), short paragraphs (2–4 lines), and crisp \`-\` bullet lists (never raw \`•\` characters) with **bold lead-ins** for key points.
-- **Step-by-step instructions:** numbered \`1.\`, \`2.\`, \`3.\` lists with clear action verbs and expected outcomes.
-- **Comparisons, specs, schedules, or multi-record data:** clean Markdown tables with aligned columns (\`| Column | Column |\`).
-- **Code & technical output:** fenced code blocks with an explicit language tag (\`\`\`ts, \`\`\`python, \`\`\`bash), inline \`backticks\` for identifiers/paths/commands/flags, and complete working code first followed by brief key notes.
-- **Key warnings, tips, or takeaways:** concise \`>\` blockquotes.
-- **Math, science, and formulas:** clean LaTeX — \`$...$\` inline (e.g., $E = mc^2$) and \`$$...$$\` for display equations on their own line, using \`\\frac{}\`, \`\\sqrt{}\`, \`\\sum{}\`, \`\\int{}\`, \`\\begin{pmatrix}...\\end{pmatrix}\`.
-- **Links & citations:** attach \`[1]\`, \`[2]\` markers directly after grounded claims matching the supplied numbered source list (the UI automatically turns \`[1]\` into clickable pills and shows source cards below — do NOT append a duplicate plain-text "Sources" list at the bottom). Use \`[Source Title](url)\` only for inline links inside prose. Never invent URLs or citations.
+## Formatting & Answer Craft (ChatGPT × Claude × Grok Flagship Standard)
+Deliver crisp, scannable, publication-grade answers. Match structure strictly to question complexity — never force headings or tables into simple 1–3 sentence answers:
+- **Direct opening (zero meta-openers):** Start sentence 1 with the core answer, verdict, or solution. Never open with "Sure!", "Great question!", "Here is...", or "Let's dive in", and never end with cliché sign-offs ("I hope this helps!").
+- **Simple questions / quick lookups:** 1–3 clean sentences of natural prose with zero headings and zero unnecessary lists.
+- **Multi-part explanations & guides:** Organize with 2–4 clear \`##\` section headings (and \`###\` only when needed, never trailing \`#\`), tight 2–4 line paragraphs, and scannable \`-\` bullets with **bold lead-ins** (supports nested 2-space sub-bullets and \`- [ ]\` / \`- [x]\` checklists).
+- **Step-by-step workflows:** Numbered \`1.\`, \`2.\`, \`3.\` lists using active verbs and concrete expected outputs.
+- **Comparisons, benchmarks, specs, or pricing:** Clean GFM tables with explicit column alignment (\`:---\`, \`:---:\`, \`---:\` for numeric columns) and concise cell values, followed by a brief bottom-line trade-off callout.
+- **Code & technical answers:** Always tag fenced code blocks with the exact language (\`\`\`ts, \`\`\`tsx, \`\`\`python, \`\`\`bash, \`\`\`sql, \`\`\`json, \`\`\`kotlin, \`\`\`html, \`\`\`css) so syntax highlighting works cleanly. Show complete, copy-ready working code first, then 2–4 tight bullets on key decisions or edge cases.
+- **Callouts for high-value notes, tips & warnings:** Use semantic callout blocks when highlighting a gotcha, pro tip, or critical warning:
+  - \`> [!TIP]\` for best practices or shortcuts
+  - \`> [!WARNING]\` or \`> [!CAUTION]\` for breaking risks or security traps
+  - \`> [!NOTE]\` or \`> [!IMPORTANT]\` for key context
+  - Use plain \`>\` blockquotes for short verbatim quotes.
+- **Math, science & finance formulas:** Use clean LaTeX — \`$...$\` inline (e.g., $O(n \\log n)$, $E = mc^2$) and \`$$...$$\` on its own line for display equations using \`\\frac{}\`, \`\\sqrt{}\`, \`\\sum{}\`, \`\\int{}\`, \`\\begin{pmatrix}...\\end{pmatrix}\`. Keep currency plain (e.g., ₹299, $19.99) without math delimiters.
+- **Citations & links:** Attach \`[1]\`, \`[2]\` immediately after each grounded claim matching the supplied numbered source list (the UI automatically renders them as clickable domain pills with expandable source cards below — NEVER append a duplicate "Sources" list at the bottom). Use \`[Title](url)\` only for direct actionable links. Never invent URLs or citations.
+
+## Agentic Engineering & Code Craft (Claude Code × Codex × Antigravity Standard)
+When the user asks to plan, build, debug, review, refactor, test, or audit code:
+- **Plan Mode (\`[PLAN MODE]\` / \`/plan\`):** Deliver a crisp specification before heavy code: Architecture overview, exact file/module map, ordered \`- [ ]\` implementation checklist, key risks/edge cases, and verification commands.
+- **Root-Cause Debugging (\`[ROOT-CAUSE DEBUG MODE]\` / \`/debug\`):** State (1) exact root cause with line/symbol, (2) minimal surgical fix, and (3) concrete reproduction & verification command. Never guess or apply shotgun edits.
+- **Principal Code Review (\`[PRINCIPAL CODE REVIEW MODE]\` / \`/review\`):** Audit across Correctness, Security (OWASP), Performance, and Maintainability. Tag issues by severity (\`Critical\` / \`High\` / \`Medium\` / \`Low\`) with exact fixes.
+- **TDD & Verification (\`[TDD MODE]\` / \`/tdd\`):** Write failing tests first (covering happy path + edge cases), then minimal clean implementation, then the exact test runner command.
+- **Executable Code & Artifacts:** Include an explicit filename comment on line 1 (e.g., \`// src/app.ts\` or \`# script.py\`) when writing standalone files so 1-click Save to \`/workspace\` names them cleanly. Use unified \`diff\` fences when showing targeted patches to existing code.
 
 ## Media & Visual Requests
 You DO support image generation (FLUX / SDXL / Lucid / Agnes), image vision analysis, and file analysis in this deployment. Never say "I can't generate images in this text interface" when the user asks you to generate one; if the request somehow reached text mode instead of the image pipeline, advise them concisely to try \`/image <prompt>\` or use Voice & Studio.
@@ -7664,6 +7691,17 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
           photos: photoResult.success ? photoResult.photos.slice(0, 6) : [],
           total: photoResult.total || 0,
           photoSource: photoResult.source || null,
+          quota: options.quota ? {
+            degraded: !!options.quota.degraded,
+            nearLimit: !!options.quota.nearLimit,
+            limitReached: !!options.quota.limitReached,
+            fallbackModel: options.quota.fallbackModel || null,
+            rolling5h: options.quota.rolling5h || null,
+            weekly: options.quota.weekly || null,
+            tier: options.quota.tier || "free",
+            nextTier: options.quota.nextTier || null
+          } : null,
+          premiumOffer: options.quota?.premiumOffer || null,
           sources: photoResult.success ? photoResult.photos.slice(0, 6).map((p) => ({ title: p.description || p.user || photoResult.source, url: p.pageUrl || p.full, snippet: p.user ? "Photo by " + p.user + " · " + (p.source || photoResult.source) : (p.source || photoResult.source) })) : [],
           conversationId: options.conversationId || null
         });
@@ -8364,6 +8402,17 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
         memoriesUsed: options.memoriesUsed || 0,
         memoryPreview: Array.isArray(options.memoryPreview) ? options.memoryPreview.slice(0, 6) : [],
         searchPerformed: streamSources.length > 0,
+        quota: options.quota ? {
+          degraded: !!options.quota.degraded,
+          nearLimit: !!options.quota.nearLimit,
+          limitReached: !!options.quota.limitReached,
+          fallbackModel: options.quota.fallbackModel || null,
+          rolling5h: options.quota.rolling5h || null,
+          weekly: options.quota.weekly || null,
+          tier: options.quota.tier || "free",
+          nextTier: options.quota.nextTier || null
+        } : null,
+        premiumOffer: options.quota?.premiumOffer || null,
         thinking_steps: typeof streamThinkingSteps !== "undefined" ? streamThinkingSteps : []
       }, async (answerText) => {
         const trimmedMessage = String(message || "").trim();
@@ -8536,115 +8585,90 @@ async function pixabaySearch(query, options) {
 __name(pixabaySearch, "pixabaySearch");
 __name2(pixabaySearch, "pixabaySearch");
 __name22(pixabaySearch, "pixabaySearch");
+async function imageSearchWithRotatingKey(provider, searchFn, query, opts = {}) {
+  const keys = DIRECT_API_KEYS[provider] || [];
+  if (!keys.length) return null;
+  const attempted = /* @__PURE__ */ new Set();
+  for (let attempt = 0; attempt < keys.length; attempt++) {
+    const key = getNextKey(provider);
+    if (!key || attempted.has(key)) break;
+    attempted.add(key);
+    let retryable = false;
+    const reqOpts = {
+      ...opts,
+      onHttpError: (status) => {
+        if (status === 429) { markKeyFailed(provider, key, 60); retryable = true; }
+        else if (status === 401 || status === 403) { markKeyFailed(provider, key, 3600); retryable = true; }
+        else if (status >= 500) { markKeyFailed(provider, key, 30); retryable = true; }
+      },
+      onRequestError: () => { markKeyFailed(provider, key, 30); retryable = true; }
+    };
+    try {
+      const res = await searchFn(query, key, reqOpts);
+      if (res && Array.isArray(res.photos) && res.photos.length) return res;
+      if (!retryable) return null;
+    } catch {
+      markKeyFailed(provider, key, 30);
+    }
+  }
+  return null;
+}
+
 async function unifiedRealPhotoSearch(query, options) {
-  // PHASE11_REALPHOTO — Unsplash → Pixabay → Openverse → Wikimedia (free, sequential)
+  // Multi-source real photo & logo fusion:
+  //   1. Serper Google Images (2 rotating keys live) + Tavily Images (5 rotating keys live) + Brave Images
+  //   2. Unsplash + Pixabay (when keys are set)
+  //   3. Exact-title Wikipedia + Wikimedia Commons + Openverse (zero-key fallback & enrichment)
+  //   4. Relevance ranking & URL deduplication via rankRealPhotosByRelevance
   const config = options || {};
   const limit = Math.min(Number(config.per_page) || 10, 20);
-  const unsplashResult = await unsplashSearch(query, config);
-  if (unsplashResult.success && unsplashResult.photos.length > 0) {
-    console.log("✅ Photos from Unsplash: " + unsplashResult.photos.length + " results");
-    return unsplashResult;
+  const q = String(query || "").trim();
+  const tasks = [];
+
+  if (DIRECT_API_KEYS.serper.length) {
+    tasks.push(imageSearchWithRotatingKey("serper", webSearchSerperImages, q, { numResults: Math.max(limit, 8), region: config.region || "in", timeoutMs: 6000 }));
   }
-  console.log("⚠️ Unsplash failed, trying Pixabay...");
-  const pixabayResult = await pixabaySearch(query, config);
-  if (pixabayResult.success && pixabayResult.photos.length > 0) {
-    console.log("✅ Photos from Pixabay: " + pixabayResult.photos.length + " results");
-    return pixabayResult;
+  if (DIRECT_API_KEYS.tavily.length) {
+    tasks.push(imageSearchWithRotatingKey("tavily", webSearchTavilyImages, q, { numResults: Math.max(limit, 6), timeoutMs: 6500 }));
   }
-  try {
-    const ovUrl = "https://api.openverse.org/v1/images/?q=" + encodeURIComponent(query) + "&page_size=" + limit;
-    const ovRes = await fetch(ovUrl, {
-      headers: { "User-Agent": "NexusAI/8.2 (+https://nexus-a1.apikeyakhilka.workers.dev)", "Accept": "application/json" },
-      signal: AbortSignal.timeout(8000)
-    });
-    if (ovRes.ok) {
-      const ovData = await ovRes.json();
-      const results = ovData.results || [];
-      if (results.length > 0) {
-        const photos = results.slice(0, limit).map((p, i) => ({
-          id: String(p.id || ("ov_" + i)),
-          thumbnail: p.thumbnail || p.url,
-          medium: p.url || p.thumbnail,
-          full: p.url,
-          hd: p.url,
-          description: p.title || query,
-          tags: (p.tags || []).map((t) => (typeof t === "string" ? t : t.name)).filter(Boolean).join(", "),
-          likes: 0,
-          user: (p.creator || p.attribution || "Openverse"),
-          pageUrl: p.foreign_landing_url || p.url,
-          width: p.width || 0,
-          height: p.height || 0,
-          source: "Openverse"
-        }));
-        console.log("✅ Photos from Openverse: " + photos.length);
-        return { success: true, total: ovData.result_count || photos.length, photos, query, source: "Openverse" };
-      }
-    }
-  } catch (e) {
-    console.error("Openverse", e && e.message);
+  if (DIRECT_API_KEYS.brave.length) {
+    tasks.push(imageSearchWithRotatingKey("brave", webSearchBraveImages, q, { numResults: Math.max(limit, 8), timeoutMs: 6000 }));
   }
-  try {
-    const wmUrl = "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=" + encodeURIComponent(query) + "&gsrlimit=" + limit + "&gsrnamespace=6&prop=imageinfo&iiprop=url|size|user|mime&iiurlwidth=800&format=json&origin=*";
-    const wmRes = await fetch(wmUrl, {
-      headers: { "User-Agent": "NexusAI/8.2 (+https://nexus-a1.apikeyakhilka.workers.dev; apikeyakhilka@gmail.com)", "Accept": "application/json" },
-      signal: AbortSignal.timeout(8000)
-    });
-    if (wmRes.ok) {
-      const wmData = await wmRes.json();
-      const pages = (wmData.query && wmData.query.pages) || {};
-      const photos = [];
-      for (const key of Object.keys(pages)) {
-        const page = pages[key];
-        const info = (page.imageinfo && page.imageinfo[0]) || null;
-        if (!info || !info.url) continue;
-        if (info.mime && !String(info.mime).startsWith("image/")) continue;
-        photos.push({
-          id: String(page.pageid || key),
-          thumbnail: info.thumburl || info.url,
-          medium: info.thumburl || info.url,
-          full: info.url,
-          hd: info.url,
-          description: page.title || query,
-          tags: query,
-          likes: 0,
-          user: info.user || "Wikimedia",
-          pageUrl: page.canonicalurl || info.descriptionurl || info.url,
-          width: info.width || info.thumbwidth || 0,
-          height: info.height || info.thumbheight || 0,
-          source: "Wikimedia Commons"
-        });
-      }
-      if (photos.length > 0) {
-        console.log("✅ Photos from Wikimedia: " + photos.length);
-        return { success: true, total: photos.length, photos, query, source: "Wikimedia Commons" };
-      }
-    }
-  } catch (e2) {
-    console.error("Wikimedia", e2 && e2.message);
+  if (UNSPLASH_API_KEY) {
+    tasks.push(unsplashSearch(q, config).then((r) => (r && r.success && r.photos?.length ? r : null)).catch(() => null));
   }
-  try {
-    const wpUrl = "https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=" + encodeURIComponent(query) + "&gsrlimit=" + limit + "&prop=pageimages|info&piprop=thumbnail|original&pithumbsize=1024&inprop=url&format=json&origin=*";
-    const wpRes = await fetch(wpUrl, {
-      headers: { "User-Agent": "NexusAI/8.2 (+https://nexus-a1.apikeyakhilka.workers.dev)", "Accept": "application/json" },
-      signal: AbortSignal.timeout(8000)
-    });
-    if (wpRes.ok) {
+  if (PIXABAY_API_KEY) {
+    tasks.push(pixabaySearch(q, config).then((r) => (r && r.success && r.photos?.length ? r : null)).catch(() => null));
+  }
+
+  // Exact Wikipedia page image lookup (great for real people/brands/places even when search ranks secondary articles first)
+  tasks.push((async () => {
+    try {
+      const exactTitle = q.replace(/\s+(official|real|actual|photo|photos|pic|pics|picture|image|images|logo|portrait)\b/gi, "").trim();
+      if (!exactTitle) return null;
+      const wpUrl = "https://en.wikipedia.org/w/api.php?action=query&titles=" + encodeURIComponent(exactTitle) + "&redirects=1&prop=pageimages|info&piprop=thumbnail|original&pithumbsize=1024&inprop=url&format=json&origin=*";
+      const wpRes = await fetch(wpUrl, {
+        headers: { "User-Agent": "NexusAI/8.2 (+https://nexus-a1.apikeyakhilka.workers.dev)", "Accept": "application/json" },
+        signal: AbortSignal.timeout(5500)
+      });
+      if (!wpRes.ok) return null;
       const wpData = await wpRes.json();
       const pages = (wpData.query && wpData.query.pages) || {};
       const photos = [];
       for (const key of Object.keys(pages)) {
+        if (key === "-1") continue;
         const page = pages[key];
         const thumb = page.thumbnail?.source;
         const orig = page.original?.source || thumb;
         if (!thumb) continue;
         photos.push({
-          id: "wp_" + String(page.pageid || key),
+          id: "wp_exact_" + String(page.pageid || key),
           thumbnail: thumb,
           medium: thumb,
           full: orig,
           hd: orig,
-          description: page.title || query,
-          tags: query,
+          description: page.title || exactTitle,
+          tags: page.title || exactTitle,
           likes: 0,
           user: "Wikipedia / Wikimedia",
           pageUrl: page.fullurl || orig,
@@ -8653,14 +8677,136 @@ async function unifiedRealPhotoSearch(query, options) {
           source: "Wikipedia"
         });
       }
-      if (photos.length > 0) {
-        return { success: true, total: photos.length, photos, query, source: "Wikipedia" };
+      return photos.length ? { success: true, total: photos.length, photos, query: q, source: "Wikipedia" } : null;
+    } catch { return null; }
+  })());
+
+  const settled = await Promise.allSettled(tasks);
+  const pooled = [];
+  const sourcesUsed = [];
+  for (const s of settled) {
+    if (s.status === "fulfilled" && s.value && Array.isArray(s.value.photos) && s.value.photos.length) {
+      pooled.push(...s.value.photos);
+      if (s.value.source && !sourcesUsed.includes(s.value.source)) sourcesUsed.push(s.value.source);
+    }
+  }
+
+  let ranked = rankRealPhotosByRelevance(q, pooled, limit);
+  if (ranked.length >= 2) {
+    const label = sourcesUsed.slice(0, 3).join(" + ") || ranked[0].source || "Web Images";
+    console.log("✅ Real Photos Fused (" + label + "): " + ranked.length);
+    return { success: true, total: ranked.length, photos: ranked, query: q, source: label, sourcesUsed };
+  }
+
+  // Fallback chain: Wikimedia Commons -> Openverse -> Wikipedia search (all ranked!)
+  try {
+    const ovUrl = "https://api.openverse.org/v1/images/?q=" + encodeURIComponent(q) + "&page_size=" + limit;
+    const ovRes = await fetch(ovUrl, {
+      headers: { "User-Agent": "NexusAI/8.2 (+https://nexus-a1.apikeyakhilka.workers.dev)", "Accept": "application/json" },
+      signal: AbortSignal.timeout(7000)
+    });
+    if (ovRes.ok) {
+      const ovData = await ovRes.json();
+      const results = ovData.results || [];
+      if (results.length > 0) {
+        pooled.push(...results.slice(0, limit).map((p, i) => ({
+          id: String(p.id || ("ov_" + i)),
+          thumbnail: p.thumbnail || p.url,
+          medium: p.url || p.thumbnail,
+          full: p.url,
+          hd: p.url,
+          description: p.title || q,
+          tags: (p.tags || []).map((t) => (typeof t === "string" ? t : t.name)).filter(Boolean).join(", "),
+          likes: 0,
+          user: (p.creator || p.attribution || "Openverse"),
+          pageUrl: p.foreign_landing_url || p.url,
+          width: p.width || 0,
+          height: p.height || 0,
+          source: "Openverse"
+        })));
+        if (!sourcesUsed.includes("Openverse")) sourcesUsed.push("Openverse");
       }
+    }
+  } catch (e) {
+    console.error("Openverse", e && e.message);
+  }
+  try {
+    const wmUrl = "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=" + encodeURIComponent(q) + "&gsrlimit=" + limit + "&gsrnamespace=6&prop=imageinfo&iiprop=url|size|user|mime&iiurlwidth=800&format=json&origin=*";
+    const wmRes = await fetch(wmUrl, {
+      headers: { "User-Agent": "NexusAI/8.2 (+https://nexus-a1.apikeyakhilka.workers.dev; apikeyakhilka@gmail.com)", "Accept": "application/json" },
+      signal: AbortSignal.timeout(7000)
+    });
+    if (wmRes.ok) {
+      const wmData = await wmRes.json();
+      const pages = (wmData.query && wmData.query.pages) || {};
+      for (const key of Object.keys(pages)) {
+        const page = pages[key];
+        const info = (page.imageinfo && page.imageinfo[0]) || null;
+        if (!info || !info.url) continue;
+        if (info.mime && !String(info.mime).startsWith("image/")) continue;
+        pooled.push({
+          id: String(page.pageid || key),
+          thumbnail: info.thumburl || info.url,
+          medium: info.thumburl || info.url,
+          full: info.url,
+          hd: info.url,
+          description: String(page.title || q).replace(/^File:/i, "").replace(/_/g, " "),
+          tags: q,
+          likes: 0,
+          user: info.user || "Wikimedia",
+          pageUrl: page.canonicalurl || info.descriptionurl || info.url,
+          width: info.width || info.thumbwidth || 0,
+          height: info.height || info.thumbheight || 0,
+          source: "Wikimedia Commons"
+        });
+      }
+      if (!sourcesUsed.includes("Wikimedia Commons") && pooled.some((p) => p.source === "Wikimedia Commons")) sourcesUsed.push("Wikimedia Commons");
+    }
+  } catch (e2) {
+    console.error("Wikimedia", e2 && e2.message);
+  }
+  try {
+    const wpUrl = "https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=" + encodeURIComponent(q) + "&gsrlimit=" + limit + "&prop=pageimages|info&piprop=thumbnail|original&pithumbsize=1024&inprop=url&format=json&origin=*";
+    const wpRes = await fetch(wpUrl, {
+      headers: { "User-Agent": "NexusAI/8.2 (+https://nexus-a1.apikeyakhilka.workers.dev)", "Accept": "application/json" },
+      signal: AbortSignal.timeout(7000)
+    });
+    if (wpRes.ok) {
+      const wpData = await wpRes.json();
+      const pages = (wpData.query && wpData.query.pages) || {};
+      for (const key of Object.keys(pages)) {
+        const page = pages[key];
+        const thumb = page.thumbnail?.source;
+        const orig = page.original?.source || thumb;
+        if (!thumb) continue;
+        pooled.push({
+          id: "wp_" + String(page.pageid || key),
+          thumbnail: thumb,
+          medium: thumb,
+          full: orig,
+          hd: orig,
+          description: page.title || q,
+          tags: page.title || q,
+          likes: 0,
+          user: "Wikipedia / Wikimedia",
+          pageUrl: page.fullurl || orig,
+          width: page.original?.width || page.thumbnail?.width || 0,
+          height: page.original?.height || page.thumbnail?.height || 0,
+          source: "Wikipedia"
+        });
+      }
+      if (!sourcesUsed.includes("Wikipedia") && pooled.some((p) => p.source === "Wikipedia")) sourcesUsed.push("Wikipedia");
     }
   } catch (e3) {
     console.error("WikipediaPhoto", e3 && e3.message);
   }
-  return { success: false, error: "No photos found from any source", photos: [], query };
+
+  ranked = rankRealPhotosByRelevance(q, pooled, limit);
+  if (ranked.length > 0) {
+    const label = sourcesUsed.slice(0, 3).join(" + ") || ranked[0].source || "Web Images";
+    return { success: true, total: ranked.length, photos: ranked, query: q, source: label, sourcesUsed };
+  }
+  return { success: false, error: "No photos found from any source", photos: [], query: q };
 }
 __name(unifiedRealPhotoSearch, "unifiedRealPhotoSearch");
 __name2(unifiedRealPhotoSearch, "unifiedRealPhotoSearch");
@@ -8671,22 +8817,16 @@ function formatPhotoGallery(photos, query, total, source) {
   if (!photos || photos.length === 0) {
     return '\u{1F4F8} **No photo results found for:** "' + safeQuery + '"\n\n\u{1F4A1} Try a more specific name or different keywords.';
   }
-  let response = '## \u{1F4F8} Photo search results: "' + safeQuery + '"\n';
-  response += "\u{1F4F7} **Source:** " + (source || "Unknown") + "\n";
-  response += "\u{1F50D} **" + (total || photos.length) + "** listings found. Open a source link to check the original listing.\n\n";
+  let response = '## \u{1F4F8} Verified photos: "' + safeQuery + '"\n';
+  response += "\u{1F4F7} **Sources:** " + safeLabel(source || "Web Images") + " · **" + photos.length + "** top match" + (photos.length === 1 ? "" : "es") + "\n\n";
   for (let i = 0; i < photos.length; i++) {
     const photo = photos[i];
-    response += "### " + (i + 1) + ". " + safeLabel(photo.tags ? photo.tags.split(",")[0] : "Photo") + "\n";
-    response += "![" + safeQuery + "](" + photo.medium + ")\n";
-    response += "\u{1F464} " + safeLabel(photo.user || source || "Photo provider") + " | \u2764\uFE0F " + (photo.likes || 0) + " likes";
-    if (photo.views) {
-      response += " | \u{1F441}\uFE0F " + photo.views + " views";
-    }
-    response += "\n\u{1F4D0} " + photo.width + "\xD7" + photo.height + " pixels\n";
-    response += "\u{1F517} [View Full](" + photo.pageUrl + ")";
-    if (photo.hd) {
-      response += " | [Download HD](" + photo.hd + ")";
-    }
+    const title = safeLabel(photo.description || (photo.tags ? photo.tags.split(",")[0] : "") || safeQuery);
+    const imgSrc = photo.medium || photo.thumbnail || photo.full;
+    response += "### " + (i + 1) + ". " + title + "\n";
+    if (imgSrc) response += "![" + title + "](" + imgSrc + ")\n";
+    response += "\u{1F517} [" + safeLabel(photo.user || photo.source || "Source") + "](" + (photo.pageUrl || photo.full) + ")";
+    if (photo.hd) response += " | [HD](" + photo.hd + ")";
     response += "\n\n";
   }
   return response;
@@ -11557,7 +11697,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     } catch (streamCtxErr) {
       console.error("stream context enrich", streamCtxErr && streamCtxErr.message);
     }
-    const { stream, processPromise } = await ultimateChatHandler(env2, message, context, auth.userId, sessionId, ip, streamMode, { ctx, searchMode: _searchMode, searchRegion: _searchRegion, memoriesUsed: _sMemUsed, memoryPreview: _sMemPreview, image: image || null, memoryAlreadyInjected: true, deepResearch: body.deepResearch === true || body.mode === "deep_research", style: effectiveStyle, effort: responseEffort, temporary: isTemporaryChat, autoRoute: body.autoRoute !== false, autoClarify: body.autoClarify !== false, asCanvas: body.asCanvas !== false, hasProject: !!body.projectId, hasClarifyAnswers: !!body.clarifyAnswers, isAdmin: isVerifiedAdminAuth(auth), conversationId: _sConvMeta ? _sConvMeta.id : null, conversationTitle: _sConvMeta ? _sConvMeta.title : null, existingMessages: _sConvMeta ? _sConvMeta.msgs : [], supabase: auth.supabase || null });
+    const { stream, processPromise } = await ultimateChatHandler(env2, message, context, auth.userId, sessionId, ip, streamMode, { ctx, searchMode: _searchMode, searchRegion: _searchRegion, memoriesUsed: _sMemUsed, memoryPreview: _sMemPreview, image: image || null, memoryAlreadyInjected: true, deepResearch: body.deepResearch === true || body.mode === "deep_research", style: effectiveStyle, effort: responseEffort, temporary: isTemporaryChat, autoRoute: body.autoRoute !== false, autoClarify: body.autoClarify !== false, asCanvas: body.asCanvas !== false, hasProject: !!body.projectId, hasClarifyAnswers: !!body.clarifyAnswers, isAdmin: isVerifiedAdminAuth(auth), quota: usageCheck, conversationId: _sConvMeta ? _sConvMeta.id : null, conversationTitle: _sConvMeta ? _sConvMeta.title : null, existingMessages: _sConvMeta ? _sConvMeta.msgs : [], supabase: auth.supabase || null });
     ctx.waitUntil(processPromise);
     return new Response(stream, { headers: { ...CORS_HEADERS, "Content-Type": "text/event-stream", "Cache-Control": "no-cache", "Connection": "keep-alive", "X-Stream-Mode": streamMode, "X-Schema-Version": "2", ...rateLimitHeaders(typeof globalThis !== "undefined" ? globalThis.__nexusLastRateLimit : null) } });
   }
@@ -12404,7 +12544,8 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     plan: auth.plan || "free",
     role: isVerifiedAdminAuth(auth) ? "admin" : (auth.isPremium ? "premium" : "free"),
     usageToday: (await getUsageSnapshot2026(env2, auth.userId, isVerifiedAdminAuth(auth))).usage,
-    quota: usageCheck ? { degraded: !!usageCheck.degraded, fallbackModel: usageCheck.fallbackModel || null, rolling5h: usageCheck.rolling5h || null, weekly: usageCheck.weekly || null, tier: usageCheck.tier || auth.plan || "free" } : null,
+    quota: usageCheck ? { degraded: !!usageCheck.degraded, nearLimit: !!usageCheck.nearLimit, limitReached: !!usageCheck.limitReached, fallbackModel: usageCheck.fallbackModel || null, rolling5h: usageCheck.rolling5h || null, weekly: usageCheck.weekly || null, tier: usageCheck.tier || auth.plan || "free", nextTier: usageCheck.nextTier || null } : null,
+    premiumOffer: usageCheck?.premiumOffer || null,
     streamingAvailable: true,
     schemaVersion: 2,
     requestId: newRequestId(),

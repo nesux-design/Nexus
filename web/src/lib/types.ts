@@ -169,6 +169,21 @@ export interface ChatMessage {
   };
   terminalImages?: Array<{ name: string; dataUrl: string }>;
   terminalFiles?: Array<{ name: string; path: string; size: number; content?: string }>;
+  photos?: RealPhotoItem[];
+}
+
+export interface RealPhotoItem {
+  id?: string;
+  thumbnail?: string;
+  medium?: string;
+  full?: string;
+  hd?: string;
+  description?: string;
+  user?: string;
+  pageUrl?: string;
+  width?: number;
+  height?: number;
+  source?: string;
 }
 
 export interface ConversationSummary {
