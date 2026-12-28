@@ -245,6 +245,53 @@ export async function handleSessionUsageCost(env, auth, userRow, body) {
   });
 }
 
+function checkJsSyntaxZeroEval(code) {
+  const s = String(code || "");
+  const stack = [];
+  const match = { ")": "(", "]": "[", "}": "{" };
+  let quote = null;
+  let line = 1;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    const next = s[i + 1];
+    if (ch === "\n") line++;
+    if (quote) {
+      if (ch === "\\") { i++; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      while (i < s.length && s[i] !== "\n") i++;
+      line++;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      const end = s.indexOf("*/", i + 2);
+      if (end === -1) return `Unclosed block comment starting near line ${line}`;
+      i = end + 1;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "(" || ch === "[" || ch === "{") {
+      stack.push({ ch, line });
+    } else if (ch === ")" || ch === "]" || ch === "}") {
+      const top = stack.pop();
+      if (!top || top.ch !== match[ch]) {
+        return `Unexpected '${ch}' near line ${line}`;
+      }
+    }
+  }
+  if (quote) return `Unclosed string literal (${quote})`;
+  if (stack.length) {
+    const un = stack[stack.length - 1];
+    return `Unclosed '${un.ch}' opened near line ${un.line}`;
+  }
+  return null;
+}
+
 /** Deterministic Antigravity-style HTML/JS/Accessibility/Safety verifier for Artifacts & Preview Apps. */
 export function verifyHtmlAppStatic(rawHtml) {
   const html = String(rawHtml || "");
@@ -312,20 +359,21 @@ export function verifyHtmlAppStatic(rawHtml) {
     add("info", "PLACEHOLDER_TEXT", "Placeholder 'Lorem ipsum' copy detected.");
   }
 
-  // Check inline JS syntax safely without executing
+  // Zero-eval JS syntax check (Cloudflare Workers disallow `new Function()` / `eval()` at runtime)
   const scriptBlocks = [...html.matchAll(/<script\b(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)];
   for (let i = 0; i < scriptBlocks.length; i++) {
     const code = scriptBlocks[i][1] || "";
     if (!code.trim()) continue;
-    // Skip type="application/json" or ES modules with import/export
     const fullOpen = scriptBlocks[i][0].slice(0, scriptBlocks[i][0].indexOf(">") + 1);
-    if (/type\s*=\s*["'](?:application\/(?:ld\+)?json|module)["']/i.test(fullOpen)) continue;
-    try {
-      // Syntax check via AsyncFunction/Function construction (never invokes it)
-      // eslint-disable-next-line no-new-func
-      new Function(code);
-    } catch (e) {
-      add("error", "JS_SYNTAX_ERROR", `Inline script #${i + 1} syntax error: ${String(e?.message || e).slice(0, 140)}`);
+    if (/type\s*=\s*["'](?:application\/(?:ld\+)?json)["']/i.test(fullOpen)) {
+      try { JSON.parse(code); } catch (e) {
+        add("error", "JSON_SYNTAX_ERROR", `Inline JSON script #${i + 1} invalid: ${String(e?.message || e).slice(0, 120)}`);
+      }
+      continue;
+    }
+    const syntaxErr = checkJsSyntaxZeroEval(code);
+    if (syntaxErr) {
+      add("error", "JS_SYNTAX_ERROR", `Inline script #${i + 1} syntax error: ${syntaxErr}`);
     }
   }
 

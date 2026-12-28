@@ -16497,10 +16497,11 @@ async function handleDeeperSearchAction(env2, auth, body) {
     sources.push({ title: String((s && s.title) || url || "Source"), url, snippet: stripHtmlTagsLite((s && (s.snippet || s.content || s.text || s.description)) || "").slice(0, 500), platform: (s && s.platform) || "Web" });
   };
 
-  // Round 1: Parallel web search + Live Social Pulse (HN + StackOverflow + Reddit)
+  const _dsCls = classifySearchQuery(query);
+  // Round 1: Parallel deep web search + Live Social Pulse (only when community discourse is relevant)
   const [web1, social] = await Promise.allSettled([
-    Promise.race([performWebSearch(query), new Promise((_, rej) => setTimeout(() => rej(new Error("web1_timeout")), 12000))]),
-    fetchSocialPulse(query)
+    Promise.race([performWebSearch(query, { searchMode: "deep" }), new Promise((_, rej) => setTimeout(() => rej(new Error("web1_timeout")), 14000))]),
+    _dsCls.isSchoolTextbook ? Promise.resolve([]) : fetchSocialPulse(query)
   ]);
   const enrichWebSrc = (s, fallbackContent) => {
     if (!s) return null;
@@ -16512,7 +16513,7 @@ async function handleDeeperSearchAction(env2, auth, body) {
   let webHits = 0;
   if (web1.status === "fulfilled" && web1.value && web1.value.content) {
     const w1Txt = String(web1.value.content);
-    scratchpad += "## Round 1 — Web Findings\n" + w1Txt.slice(0, 3500) + "\n\n";
+    scratchpad += "## Round 1 — Web Findings & Full Page Excerpts\n" + w1Txt.slice(0, 10500) + "\n\n";
     for (const s of (web1.value.sources || [])) { pushSrc(enrichWebSrc(s, w1Txt)); webHits++; }
   }
   const socialItems = (social.status === "fulfilled" && Array.isArray(social.value)) ? social.value : [];
@@ -16525,31 +16526,33 @@ async function handleDeeperSearchAction(env2, auth, body) {
   const curDate = getCurrentDate();
   let gapQueries = [];
   try {
-    const gapPrompt = "You are DeeperSearch planner. Today is " + curDate.full + " (year " + curDate.year + "). Never use outdated years like 2023/2024 unless the query asks for them. Given query: " + JSON.stringify(query) + "\nFindings so far:\n" + scratchpad.slice(0, 1800) + "\nReturn ONLY a JSON array of exactly 2 concise follow-up web search queries that fill missing facts, benchmarks, or criticisms.";
+    const gapPrompt = "You are DeeperSearch planner. Today is " + curDate.full + " (year " + curDate.year + "). Never use outdated years like 2023/2024 unless the query asks for them. Given query: " + JSON.stringify(query) + "\nFindings so far:\n" + scratchpad.slice(0, 2200) + "\nReturn ONLY a JSON array of exactly 2 concise follow-up web search queries that fill missing facts, exact chapter lists, benchmarks, or criticisms.";
     const gapOut = await quantumAIOrchestrator(gapPrompt, [{ role: "user", content: gapPrompt }], { webSearch: false, priority: "speed", taskType: "general", env2 });
     const parsed = tryParseJSON(String((gapOut && gapOut.response) || "").replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim());
     if (Array.isArray(parsed)) gapQueries = parsed.map(String).filter((x) => x.length >= 4).slice(0, 2);
   } catch (_) {}
   if (!gapQueries.length) {
-    gapQueries = [query + " benchmarks numbers " + curDate.year, query + " criticisms limitations real world experience"];
+    gapQueries = _dsCls.isSchoolTextbook
+      ? [query + " part 1 part 2 full chapter list " + curDate.year, query + " official syllabus index " + curDate.year]
+      : [query + " benchmarks numbers " + curDate.year, query + " criticisms limitations real world experience"];
   }
 
   // Round 2: Parallel gap-fill searches
   const round2 = await Promise.allSettled(
-    gapQueries.map((gq) => Promise.race([performWebSearch(gq), new Promise((_, rej) => setTimeout(() => rej(new Error("gap_timeout")), 10000))]))
+    gapQueries.map((gq) => Promise.race([performWebSearch(gq, { searchMode: "fusion" }), new Promise((_, rej) => setTimeout(() => rej(new Error("gap_timeout")), 11000))]))
   );
   for (let i = 0; i < round2.length; i++) {
     const r = round2[i];
     if (r.status === "fulfilled" && r.value && r.value.content) {
       const rTxt = String(r.value.content);
-      scratchpad += "## Round 2 — Gap Fill: " + gapQueries[i] + "\n" + rTxt.slice(0, 2400) + "\n\n";
+      scratchpad += "## Round 2 — Gap Fill: " + gapQueries[i] + "\n" + rTxt.slice(0, 3800) + "\n\n";
       for (const s of (r.value.sources || [])) { pushSrc(enrichWebSrc(s, rTxt)); webHits++; }
     }
   }
 
   const numbered = sources.slice(0, 14).map((s, i) => "[" + (i + 1) + "] (" + s.platform + ") " + s.title + " — " + s.url + (s.snippet ? "\n    " + s.snippet.slice(0, 220) : "")).join("\n");
-  const sys = getMasterPrompt() + "\n\nYou are running DeeperSearch (iterative multi-round research + live community sentiment).\nRequired GFM format:\n1. 3-sentence Executive Summary.\n2. `## Key Findings` (bullets + comparison table where helpful, inline `[1]`, `[2]` citations).\n3. `## Community Sentiment & Discourse` (summarize what developers/users say on Hacker News / StackOverflow / Reddit, or note if limited).\n4. `## Gaps & Caveats`.\n5. `## Sources` with clickable `[Title](url)` links.\nNever invent numbers or URLs. Today: " + getCurrentDate().full;
-  const usr = "**Query:** " + query + "\n\n**Scratchpad:**\n" + scratchpad.slice(0, 7500) + "\n\n**Numbered Sources:**\n" + numbered;
+  const sys = getMasterPrompt() + "\n\nYou are running DeeperSearch (iterative multi-round research).\nRequired GFM format:\n1. 3-sentence Executive Summary.\n2. `## Key Findings` (bullets + clean table with ONLY verified entries from the scratchpad — NEVER invent missing rows or blend older editions; separate inline citations like `[1][2]`, never grouped `[1, 2]`).\n" + (_dsCls.isSchoolTextbook ? "" : "3. `## Community Sentiment & Discourse` (summarize what developers/users say, or note if limited).\n") + "4. `## Gaps & Caveats`.\nNever invent numbers or URLs. Today: " + getCurrentDate().full;
+  const usr = "**Query:** " + query + "\n\n**Scratchpad:**\n" + scratchpad.slice(0, 15500) + "\n\n**Numbered Sources:**\n" + numbered;
   const synth = await quantumAIOrchestrator(sys + "\n\n" + usr, [{ role: "system", content: sys }, { role: "user", content: usr }], { webSearch: false, priority: "quality", taskType: "general", env2 });
   const report = String((synth && synth.response) || "").replace(/\u3010[^\u3011]*\u3011/g, "").trim();
   const citations = verifyClaimsAgainstSources(report, sources.slice(0, 14));
