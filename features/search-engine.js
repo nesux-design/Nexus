@@ -75,20 +75,23 @@ export function classifyPersonLookup(query) {
   const personTarget = String(targetAfterPrefix || targetBeforeSuffix || (informalNameLike ? informalAboutTarget : "")).replace(/[?!.]+$/, "").replace(/^(?:the|a|an)\s+/i, "").trim();
   const firstTargetWord = personTarget.match(/[\p{L}\p{M}][\p{L}\p{M}'’.-]*/u)?.[0]?.toLowerCase() || "";
   const isPersonLookup = !!personTarget && !PERSON_QUERY_STOP_WORDS.has(firstTargetWord);
-  const visualNoun = "(?:photo|picture|image|pic|tasveer|tasvir|logo)";
+  const visualNoun = "(?:photo|photos|picture|pictures|image|images|pic|pics|tasveer|tasvir|logo)";
   const realWord = "(?:real|actual|verified|official|original|asli)";
-  const visualTarget = q.match(new RegExp(`\\b${realWord}\\s+${visualNoun}\\s+(?:of|for|ki|ka|ke)\\s+(.+)$`, "i"))?.[1]
-    || q.match(new RegExp(`\\b(?:find|show|search\\s+for|get|display|give)\\s+(?:me\\s+)?(?:a\\s+)?(?:${realWord}\\s+)?${visualNoun}\\s+(?:of|for|ki|ka|ke)\\s+(.+)$`, "i"))?.[1]
-    || q.match(new RegExp(`\\b(?:find|show|search\\s+for|get|display)\\s+(?:me\\s+)?(?:the\\s+)?(.+?)\\s+${visualNoun}\\s*[?!.]*$`, "i"))?.[1]
+  const hiShowTail = "(?:\\s+(?:dikhao|dikha\\s*do|dikha\\s*de|dikhana|bhejo|bhej\\s*do|nikalo|nikal\\s*do|laao|do|de|search\\s*karo|khojo))?";
+  const visualTarget = q.match(new RegExp(`\\b${realWord}\\s+${visualNoun}\\s+(?:of|for|ki|ka|ke)\\s+(.+?)${hiShowTail}\\s*[?!.]*$`, "i"))?.[1]
+    || q.match(new RegExp(`\\b(?:find|show|search\\s+for|get|display|give)\\s+(?:me\\s+)?(?:a\\s+)?(?:${realWord}\\s+)?${visualNoun}\\s+(?:of|for|ki|ka|ke)\\s+(.+?)\\s*[?!.]*$`, "i"))?.[1]
+    || q.match(new RegExp(`\\b(?:find|show|search\\s+for|get|display)\\s+(?:me\\s+)?(?:the\\s+)?(.+?)\\s+(?:${realWord}\\s+)?${visualNoun}\\s*[?!.]*$`, "i"))?.[1]
     || q.match(new RegExp(`\\b${visualNoun}\\s+(?:of|for)\\s+(.+?)\\s+${realWord}\\b`, "i"))?.[1]
     || q.match(new RegExp(`^${visualNoun}\\s+(?:of|for)\\s+(.+?)\\s*[?!.]*$`, "i"))?.[1]
-    || q.match(new RegExp(`^(.+?)\\s+(?:ki|ka|ke)\\s+${realWord}\\s+${visualNoun}\\s*[?!.]*$`, "i"))?.[1]
-    || q.match(new RegExp(`^(.+?)\\s+(?:ki|ka|ke)\\s+${visualNoun}\\s*[?!.]*$`, "i"))?.[1];
+    || q.match(new RegExp(`^(.+?)\\s+(?:ki|ka|ke)\\s+(?:${realWord}\\s+)?${visualNoun}${hiShowTail}\\s*[?!.]*$`, "i"))?.[1]
+    || q.match(new RegExp(`^(.+?)\\s+${realWord}\\s+${visualNoun}${hiShowTail}\\s*[?!.]*$`, "i"))?.[1];
   const realPhotoTarget = String(visualTarget || "").replace(/[?!.]+$/, "").replace(/^(?:the|a|an)\s+/i, "").trim();
+  const hasCreateVerb = /\b(?:generate|create|make|draw|design|paint|illustrate|sketch|bana|banao|banado|bna|bnado)\b/i.test(q);
+  const hasRealWord = new RegExp(`\\b${realWord}\\b`, "i").test(q);
   const isRealPhotoLookup = !!realPhotoTarget
-    && !/^(?:my|our|your|their|mere|meri|mera|hamare|hamari|tumhare|tumhari|father|dad|papa|mother|mom|mummy|brother|sister|friend|bhai|behen)\b/i.test(realPhotoTarget)
+    && !/^(?:my|our|your|their|mere|meri|mera|hamare|hamari|tumhare|tumhari|father|dad|papa|mother|mom|mummy|brother|sister|friend|bhai|behen|ek|a|an)\b/i.test(realPhotoTarget)
     && !/^(?:how\s+to|how\s+do|can\s+you|make|create|design|draw|generate|bana|banao|banado)\b/i.test(realPhotoTarget)
-    && !(/\b(?:generate|create|make|draw|design|paint|illustrate|sketch)\b/i.test(q) && !new RegExp(`\\b${realWord}\\b`, "i").test(q));
+    && !(hasCreateVerb && !hasRealWord);
   const target = isRealPhotoLookup ? realPhotoTarget : personTarget;
   return { isPersonLookup: (isPersonLookup && !/^(?:my|our|your|their|mere|meri|mera|hamare|hamari|tumhare|tumhari)\b/i.test(personTarget)) || isRealPhotoLookup, isRealPhotoLookup, target };
 }
