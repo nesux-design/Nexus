@@ -194,8 +194,9 @@ export function classifySearchQuery(query) {
     .replace(/\b(web\s*search|google\s*search|online\s*search|internet\s*(?:par|pe|search)|search\s*karke|search\s*karo|karke\s*do|khojo|khoj\s*na|google\s*it)\b/ig, " ")
     .replace(/\s+/g, " ")
     .trim() || q;
+  const wantsLogo = /\b(logo|icon|symbol|emblem)\b/i.test(q);
   const cleanQuery = personLookup.target
-    ? (personLookup.isRealPhotoLookup ? `${personLookup.target} official photo` : `${personLookup.target} biography profile`)
+    ? (personLookup.isRealPhotoLookup ? `${personLookup.target} ${wantsLogo ? "official logo" : "official photo"}` : `${personLookup.target} biography profile`)
     : baseCleanQuery;
 
   const wikiQuery = cleanQuery
