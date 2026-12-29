@@ -5247,5 +5247,12 @@ html[data-theme="light"] .nx-term-console-col {
   background: color-mix(in srgb, var(--bg-surface) 94%, var(--accent-soft) 6%);
 }
 
-
-
+@media (max-width: 480px) {
+  .nx-subtabs {
+    gap: 2px;
+  }
+  .nx-subtab {
+    padding: 8px 9px;
+    font-size: 12px;
+  }
+}
