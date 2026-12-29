@@ -150,10 +150,38 @@ export async function getJson<T = any>(path: string): Promise<T> {
 
 export interface StreamCallbacks {
   onDelta: (fullText: string) => void;
-  onThinking?: (stepText: string) => void;
+  onThinking?: (step: string | import("./types").ThinkingStep) => void;
+  onThinkingText?: (thoughtText: string) => void;
   onCard?: (cardType: string, payload: any) => void;
   onImage?: (payload: any) => void;
   onFinal?: (payload: any) => void;
+}
+
+/**
+ * Separates inline <think>...</think>, <thought>...</thought>, or <reasoning>...</reasoning>
+ * blocks (including unclosed streaming tags) from the visible assistant answer.
+ */
+export function splitThinkingFromText(raw: string): { answer: string; thinking: string } {
+  const input = String(raw || "");
+  if (!/<(?:think|thought|reasoning)\b/i.test(input)) {
+    return { answer: input, thinking: "" };
+  }
+  const thoughts: string[] = [];
+  let answer = input.replace(/<(think|thought|reasoning)\b[^>]*>([\s\S]*?)<\/\1>/gi, (_, _tag, inner) => {
+    const clean = String(inner || "").trim();
+    if (clean) thoughts.push(clean);
+    return "";
+  });
+  const openMatch = answer.match(/<(think|thought|reasoning)\b[^>]*>([\s\S]*)$/i);
+  if (openMatch) {
+    const tail = String(openMatch[2] || "").trim();
+    if (tail) thoughts.push(tail);
+    answer = answer.slice(0, openMatch.index);
+  }
+  return {
+    answer: answer.replace(/^\s+/, ""),
+    thinking: thoughts.join("\n\n").trim()
+  };
 }
 
 export function extractImageFromPayload(d: any): string | undefined {
@@ -354,8 +382,23 @@ export async function streamChatSSE(
     if (!raw || raw === "[DONE]") return;
     try {
       const evt = JSON.parse(raw);
-      if (evt.type === "thinking" && (evt.reason || evt.content)) {
-        cb.onThinking?.(String(evt.reason || evt.content));
+      if (evt.type === "thinking" && (evt.reason || evt.content || evt.title)) {
+        if (evt.title || evt.connector || evt.tool || typeof evt.durationMs === "number") {
+          cb.onThinking?.({
+            title: String(evt.title || evt.reason || "Step"),
+            detail: evt.detail ? String(evt.detail) : (evt.content ? String(evt.content) : ""),
+            status: evt.status ? String(evt.status) : undefined,
+            durationMs: typeof evt.durationMs === "number" ? evt.durationMs : undefined,
+            connector: evt.connector ? String(evt.connector) : undefined,
+            tool: evt.tool ? String(evt.tool) : undefined,
+            tag: evt.tag ? String(evt.tag) : undefined,
+            raw: evt.raw ? String(evt.raw) : undefined
+          });
+        } else {
+          cb.onThinking?.(String(evt.reason || evt.content));
+        }
+      } else if (evt.type === "thinking_delta" && typeof (evt.text ?? evt.thought ?? evt.content) === "string") {
+        cb.onThinkingText?.(String(evt.text ?? evt.thought ?? evt.content));
       } else if (evt.type === "image") {
         imagePayload = evt;
         cb.onImage?.(evt);
@@ -364,29 +407,50 @@ export async function streamChatSSE(
       } else if (evt.type === "token" && typeof evt.text === "string" && evt.text.length) {
         sawToken = true;
         acc += evt.text;
-        cb.onDelta(acc);
+        const split = splitThinkingFromText(acc);
+        if (split.thinking) cb.onThinkingText?.(split.thinking);
+        cb.onDelta(split.answer);
       } else if (evt.type === "chunk" && !sawToken && typeof (evt.text ?? evt.content) === "string") {
         acc += String(evt.text ?? evt.content);
-        cb.onDelta(acc);
+        const split = splitThinkingFromText(acc);
+        if (split.thinking) cb.onThinkingText?.(split.thinking);
+        cb.onDelta(split.answer);
       } else if (typeof evt.delta === "string" && evt.delta.length) {
         acc += evt.delta;
-        cb.onDelta(acc);
+        const split = splitThinkingFromText(acc);
+        if (split.thinking) cb.onThinkingText?.(split.thinking);
+        cb.onDelta(split.answer);
       } else if (typeof evt.token === "string" && evt.token.length) {
         acc += evt.token;
-        cb.onDelta(acc);
+        const split = splitThinkingFromText(acc);
+        if (split.thinking) cb.onThinkingText?.(split.thinking);
+        cb.onDelta(split.answer);
       } else if (evt.type === "done" || evt.type === "complete" || evt.type === "final" || evt.done === true) {
         const meta = evt.metadata && typeof evt.metadata === "object" ? evt.metadata : {};
-        const fullText = typeof evt.fullResponse === "string" ? evt.fullResponse : (typeof evt.response === "string" ? evt.response : (typeof meta.response === "string" ? meta.response : acc));
-        finalPayload = { ...(imagePayload || {}), ...meta, ...evt, response: fullText, latency: evt.stats?.time || meta.latency };
-        if (fullText) {
-          acc = fullText;
-          cb.onDelta(acc);
+        const rawFull = typeof evt.fullResponse === "string" ? evt.fullResponse : (typeof evt.response === "string" ? evt.response : (typeof meta.response === "string" ? meta.response : acc));
+        const split = splitThinkingFromText(rawFull);
+        const combinedThinking = [typeof evt.thinking === "string" ? evt.thinking : (typeof meta.thinking === "string" ? meta.thinking : ""), split.thinking].filter(Boolean).join("\n\n").trim();
+        if (combinedThinking) cb.onThinkingText?.(combinedThinking);
+        finalPayload = {
+          ...(imagePayload || {}),
+          ...meta,
+          ...evt,
+          response: split.answer,
+          ...(combinedThinking ? { thinking: combinedThinking } : {}),
+          latency: evt.stats?.time || meta.latency
+        };
+        if (split.answer) {
+          acc = rawFull;
+          cb.onDelta(split.answer);
         }
       } else if (typeof evt.response === "string" && !evt.delta) {
-        finalPayload = { ...(imagePayload || {}), ...evt };
+        const split = splitThinkingFromText(evt.response);
+        const combinedThinking = [typeof evt.thinking === "string" ? evt.thinking : "", split.thinking].filter(Boolean).join("\n\n").trim();
+        if (combinedThinking) cb.onThinkingText?.(combinedThinking);
+        finalPayload = { ...(imagePayload || {}), ...evt, response: split.answer, ...(combinedThinking ? { thinking: combinedThinking } : {}) };
         if (!acc) {
           acc = evt.response;
-          cb.onDelta(acc);
+          cb.onDelta(split.answer);
         }
       }
     } catch {
@@ -405,9 +469,10 @@ export async function streamChatSSE(
   buf += dec.decode();
   if (buf.trim()) processLine(buf);
 
+  const fallbackSplit = splitThinkingFromText(acc);
   const out = finalPayload
-    ? { ...(imagePayload || {}), ...finalPayload, response: finalPayload.response || acc }
-    : { ...(imagePayload || {}), response: acc };
+    ? { ...(imagePayload || {}), ...finalPayload, response: finalPayload.response || fallbackSplit.answer }
+    : { ...(imagePayload || {}), response: fallbackSplit.answer, ...(fallbackSplit.thinking ? { thinking: fallbackSplit.thinking } : {}) };
   cb.onFinal?.(out);
   return out;
 }

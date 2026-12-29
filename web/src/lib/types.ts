@@ -133,6 +133,7 @@ export interface ChatMessage {
   relatedQuestions?: string[];
   nextActions?: NextActionItem[];
   thinkingSteps?: ThinkingStep[];
+  thinkingText?: string;
   agents?: CouncilAgent[];
   disagreements?: string[];
   keyTakeaways?: string[];

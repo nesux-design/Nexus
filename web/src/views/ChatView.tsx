@@ -361,6 +361,20 @@ export function ChatView({
   const toolsPopRef = useRef<HTMLDivElement | null>(null);
   const streamStartRef = useRef<Record<string, number>>({});
   const nearBottomRef = useRef(true);
+  const [thinkToggle, setThinkToggle] = useState<{ open: boolean; epoch: number }>({ open: false, epoch: 0 });
+
+  useEffect(() => {
+    const onToggleAll = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "o") {
+        const el = e.target as HTMLElement | null;
+        if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA")) return;
+        e.preventDefault();
+        setThinkToggle((cur) => ({ open: !cur.open, epoch: cur.epoch + 1 }));
+      }
+    };
+    window.addEventListener("keydown", onToggleAll);
+    return () => window.removeEventListener("keydown", onToggleAll);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -1011,15 +1025,20 @@ export function ChatView({
           image: activeAttachment?.kind === "image" ? activeAttachment.dataUrl : null
         },
         {
-          onThinking: (stepText) => {
+          onThinking: (incoming) => {
             if (!streamStartRef.current[aiId]) streamStartRef.current[aiId] = t0;
             const now = Date.now();
             const stepDur = Math.max(0, now - lastStepAt);
             lastStepAt = now;
+            const isObj = typeof incoming === "object" && incoming !== null;
+            const stepText = isObj ? String(incoming.title || incoming.detail || "") : String(incoming || "");
+            const baseStep: ThinkingStep = isObj ? incoming : parseThinkingStep(stepText);
             const parsed = {
-              ...parseThinkingStep(stepText),
-              durationMs: stepDur >= 80 ? stepDur : undefined,
-              ...(activeAppSnap && /mcp|connection|running|retrying|authoriz|tool/i.test(stepText)
+              ...baseStep,
+              durationMs: typeof baseStep.durationMs === "number" && baseStep.durationMs > 0
+                ? baseStep.durationMs
+                : (stepDur >= 80 ? stepDur : undefined),
+              ...(!baseStep.connector && activeAppSnap && /mcp|connection|running|retrying|authoriz|tool/i.test(stepText)
                 ? { connector: activeAppSnap.id, tag: "MCP" }
                 : {})
             };
@@ -1027,6 +1046,17 @@ export function ChatView({
               prev.map((m) =>
                 m.id === aiId
                   ? { ...m, thinkingSteps: [...(m.thinkingSteps || []), parsed] }
+                  : m
+              )
+            );
+          },
+          onThinkingText: (thoughtText) => {
+            if (!thoughtText) return;
+            if (!streamStartRef.current[aiId]) streamStartRef.current[aiId] = t0;
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === aiId
+                  ? { ...m, thinkingText: thoughtText }
                   : m
               )
             );
@@ -1096,6 +1126,7 @@ export function ChatView({
               relatedQuestions: Array.isArray(data?.relatedQuestions) ? data.relatedQuestions : [],
               nextActions: Array.isArray(data?.nextActions) ? data.nextActions : [],
               thinkingSteps: Array.isArray(data?.thinking_steps) ? data.thinking_steps : [],
+              thinkingText: typeof data?.thinking === "string" ? data.thinking.trim() : undefined,
               agents: Array.isArray(data?.agents) ? data.agents : [],
               disagreements: Array.isArray(data?.disagreements) ? data.disagreements : [],
               keyTakeaways: Array.isArray(data?.keyTakeaways) ? data.keyTakeaways : [],
@@ -1154,7 +1185,17 @@ export function ChatView({
                       clarify: updatedMsg.clarify || m.clarify,
                       flashcards: updatedMsg.flashcards || m.flashcards,
                       quiz: updatedMsg.quiz || m.quiz,
-                      thinkingSteps: updatedMsg.thinkingSteps?.length ? updatedMsg.thinkingSteps : m.thinkingSteps
+                      thinkingText: updatedMsg.thinkingText || m.thinkingText,
+                      thinkingSteps: (() => {
+                        const finalSteps = updatedMsg.thinkingSteps || [];
+                        const liveSteps = m.thinkingSteps || [];
+                        if (!finalSteps.length) return liveSteps;
+                        if (liveSteps.length > finalSteps.length) {
+                          const hasFinalTitles = new Set(finalSteps.map((s) => String(s.title || "").toLowerCase()));
+                          return [...liveSteps, ...finalSteps.filter((s) => !hasFinalTitles.has(String(s.title || "").toLowerCase()))];
+                        }
+                        return finalSteps;
+                      })()
                     }
                   : m
               );
@@ -2186,14 +2227,17 @@ export function ChatView({
                   {prefs.showTimestamps && m.createdAt ? <span className="nx-muted" style={{ fontSize: 11 }}>{new Date(m.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span> : null}
                 </div>
 
-                {(m.streaming || (m.thinkingSteps && m.thinkingSteps.length > 0)) && (
+                {(m.streaming || m.thinkingText || (m.thinkingSteps && m.thinkingSteps.length > 0)) && (
                   <ThinkingTimeline
                     steps={m.thinkingSteps || []}
+                    thinkingText={m.thinkingText}
                     defaultOpen={prefs.expandThinking}
                     showTerminalOutput={prefs.terminalShowOutput !== false}
                     streaming={Boolean(m.streaming)}
                     latencyMs={m.latencyMs}
                     startedAt={streamStartRef.current[m.id]}
+                    forceOpenState={thinkToggle.open}
+                    forceOpenEpoch={thinkToggle.epoch}
                   />
                 )}
 

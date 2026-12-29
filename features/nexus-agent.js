@@ -813,8 +813,8 @@ export async function handleNexusAgentStep(env, auth, userRow, body, deps = {}) 
     if (!safePath) return errRes("PATH_BLOCKED", "Path traversal outside /workspace is forbidden.", 400);
     cleanArgs.path = safePath;
     cleanArgs.summary = sanitizeText(rawArgs.summary || "Patch file", 160);
-    cleanArgs.oldString = String(rawArgs.oldString || "").slice(0, 12000);
-    cleanArgs.newString = String(rawArgs.newString || "").slice(0, 16000);
+    cleanArgs.oldString = String(rawArgs.oldString ?? rawArgs.old_string ?? "").slice(0, 12000);
+    cleanArgs.newString = String(rawArgs.newString ?? rawArgs.new_string ?? "").slice(0, 16000);
   } else if (tool === "glob_files") {
     cleanArgs.pattern = sanitizeText(rawArgs.pattern || "*", 120);
   } else if (tool === "grep_search") {
@@ -850,7 +850,8 @@ export async function handleNexusAgentStep(env, auth, userRow, body, deps = {}) 
       ? rawArgs.options.slice(0, 5).map((o) => sanitizeText(String(o || ""), 100)).filter(Boolean)
       : ["Proceed with recommended option", "Show plan first"];
   } else if (tool === "mcp_call") {
-    cleanArgs.connector = sanitizeText(rawArgs.connector || "", 64);
+    const rawConn = sanitizeText(rawArgs.connector || "", 64);
+    cleanArgs.connector = rawConn.startsWith("custom:") ? `custom/${rawConn.slice(7)}` : rawConn;
     cleanArgs.tool = sanitizeText(rawArgs.tool || "", 128);
     cleanArgs.arguments = rawArgs.arguments && typeof rawArgs.arguments === "object" ? rawArgs.arguments : {};
   } else if (tool === "finish") {

@@ -17080,9 +17080,11 @@ async function handleHistorySearchAction(env2, auth, body) {
 async function handleBigBrainAction(env2, auth, body) {
   const message = String(body.message || body.prompt || body.query || "").trim();
   if (!message) return apiError("MESSAGE_REQUIRED", "message is required", 400);
+  const tStart = Date.now();
   const styleHint = getResponseStylePrompt(body.style || "normal");
   const sys = getMasterPrompt() + (styleHint ? "\n\n" + styleHint : "") + "\n\n**BIG BRAIN DRAFT:** Solve carefully, show exact reasoning steps where helpful, and check edge cases.";
   const draftOut = await quantumAIOrchestrator(sys + "\n\n" + message, [{ role: "system", content: sys }, { role: "user", content: message }], { webSearch: false, priority: "quality", taskType: /code|bug|function|sql|api|typescript|python|js/i.test(message) ? "code" : "general", env2 });
+  const draftMs = Date.now() - tStart;
   const draft = String((draftOut && draftOut.response) || "").trim();
   if (!draft) return apiError("BIG_BRAIN_FAILED", "Draft generation failed", 502);
 
@@ -17090,6 +17092,7 @@ async function handleBigBrainAction(env2, auth, body) {
   let confidence = 0.85;
   let needsRevision = false;
   let critiqueSummary = "Passed self-verification without material defects.";
+  const tCrit = Date.now();
   try {
     const critPrompt = "You are a strict independent reviewer. Audit this draft answer for factual errors, math/logic mistakes, broken code, missed edge cases, or unclear formatting.\nQuestion: " + JSON.stringify(message) + "\nDraft:\n" + draft.slice(0, 6000) + '\nReturn ONLY valid JSON: {"needsRevision":true/false,"confidence":0.0-1.0,"summary":"1-line verdict","issues":["specific issue 1"]}';
     const critOut = await quantumAIOrchestrator(critPrompt, [{ role: "user", content: critPrompt }], { webSearch: false, priority: "speed", taskType: "general", env2 });
@@ -17101,12 +17104,15 @@ async function handleBigBrainAction(env2, auth, body) {
       if (parsed.summary) critiqueSummary = String(parsed.summary);
     }
   } catch (_) {}
+  const critMs = Date.now() - tCrit;
 
   let finalAnswer = draft;
   let revised = false;
   let passes = 2;
+  let refMs = 0;
   if (needsRevision) {
     passes = 3;
+    const tRef = Date.now();
     try {
       const refSys = getMasterPrompt() + "\n\nRevise the draft to fix every listed issue cleanly. Output ONLY the improved final answer in crisp GFM (do not mention the review process).";
       const refUsr = "Question: " + message + "\n\nDraft:\n" + draft.slice(0, 6000) + "\n\nIssues to fix:\n" + issues.map((x) => "- " + x).join("\n");
@@ -17114,13 +17120,28 @@ async function handleBigBrainAction(env2, auth, body) {
       const refTxt = String((refOut && refOut.response) || "").trim();
       if (refTxt.length >= 2) { finalAnswer = refTxt; revised = true; }
     } catch (_) {}
+    refMs = Date.now() - tRef;
   }
+
+  const thinking_steps = [
+    { title: "Initial reasoning pass", detail: "Drafted structured solution and checked edge cases", status: "done", tag: "think", durationMs: draftMs },
+    { title: "Self-critique review", detail: critiqueSummary, status: issues.length ? "done" : "done", tag: "verify", durationMs: critMs, raw: issues.length ? issues.map((x, idx) => `${idx + 1}. ${x}`).join("\n") : undefined },
+    ...(needsRevision ? [{ title: revised ? "Refined final answer" : "Refinement skipped", detail: revised ? `Resolved ${issues.length} critique point${issues.length === 1 ? "" : "s"}` : "Kept initial draft after review", status: revised ? "done" : "blocked", tag: "refine", durationMs: refMs }] : [])
+  ];
+  const thinking = [
+    critiqueSummary,
+    ...(issues.length ? ["\nKey points checked:", ...issues.map((x) => `- ${x}`)] : []),
+    `\nConfidence: ${Math.round(confidence * 100)}% · ${passes} verification passes`
+  ].join("\n");
 
   return jsonResponse({
     success: true,
     action: "big_brain",
     response: finalAnswer,
     effort: "xhigh",
+    latency: Date.now() - tStart,
+    thinking,
+    thinking_steps,
     verificationTrace: { mode: "big_brain", passes, issuesFound: issues, verdict: critiqueSummary, revised, confidence },
     presentation: buildPresentationHint(finalAnswer, [], null, []),
     model: (draftOut && draftOut.model) || "auto",

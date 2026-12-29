@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Bot, Compass, Cpu, Download, EyeOff, FolderOpen, Headphones, LogIn, LogOut, MessageSquare,
-  Moon, MoreHorizontal, PanelLeft, Pencil, Pin, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Sun, TerminalSquare, Trash2, UserCheck, Wrench
+  Bot, Check, CheckSquare, Compass, Cpu, Download, EyeOff, FolderOpen, Headphones, LogIn, LogOut, MessageSquare,
+  Moon, MoreHorizontal, PanelLeft, Pencil, Pin, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Sun, TerminalSquare, Trash2, UserCheck, Wrench, X
 } from "lucide-react";
 import { api, downloadTextFile, loadCredentials, loadLocalChats, saveLocalChats, uid } from "./lib/api";
 import {
@@ -138,6 +138,10 @@ export function App() {
   const [renameTarget, setRenameTarget] = useState<LocalChatRecord | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<LocalChatRecord | null>(null);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedChatIds, setSelectedChatIds] = useState<string[]>([]);
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [showAllChats, setShowAllChats] = useState(false);
   const chatHoldTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [toasts, setToasts] = useState<Array<{ id: string; msg: string; kind: "info" | "ok" | "err" }>>([]);
 
@@ -262,7 +266,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!acctMenuOpen && !chatMenuId) return;
+    if (!acctMenuOpen && !chatMenuId && !selectMode && !bulkDeleteOpen) return;
     const onDocClick = (e: MouseEvent) => {
       const el = e.target as HTMLElement | null;
       if (profileWrapRef.current && !profileWrapRef.current.contains(e.target as Node)) {
@@ -272,9 +276,20 @@ export function App() {
         setChatMenuId(null);
       }
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (chatMenuId) setChatMenuId(null);
+      else if (acctMenuOpen) setAcctMenuOpen(false);
+      else if (bulkDeleteOpen) setBulkDeleteOpen(false);
+      else if (selectMode) exitSelectMode();
+    };
     document.addEventListener("mousedown", onDocClick);
-    return () => document.removeEventListener("mousedown", onDocClick);
-  }, [acctMenuOpen, chatMenuId]);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [acctMenuOpen, chatMenuId, selectMode, bulkDeleteOpen]);
 
   useEffect(() => {
     applyPrefsToDom(prefs);
@@ -428,13 +443,55 @@ export function App() {
     if (window.innerWidth <= 900) setSidebarOpen(false);
   };
 
+  const enterSelectMode = (initialId?: string) => {
+    setChatMenuId(null);
+    setSelectMode(true);
+    setSelectedChatIds(initialId ? [initialId] : []);
+  };
+
+  const exitSelectMode = () => {
+    setSelectMode(false);
+    setSelectedChatIds([]);
+    setBulkDeleteOpen(false);
+  };
+
+  const toggleSelectChat = (id: string) => {
+    setSelectedChatIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const deleteSelectedChats = (ids: string[]) => {
+    if (!ids.length) return;
+    const idSet = new Set(ids);
+    const targets = chats.filter((c) => idSet.has(c.id));
+    if (authUserRef.current && targets.length) {
+      try {
+        const tKey = `nx_del_chats:${authUserRef.current.id}`;
+        const cur: string[] = JSON.parse(localStorage.getItem(tKey) || "[]");
+        const deadIds = targets.flatMap((t) => [t.id, ...(t.convId ? [t.convId] : [])]);
+        const nextT = [...new Set([...deadIds, ...(Array.isArray(cur) ? cur : [])])].slice(0, 200);
+        localStorage.setItem(tKey, JSON.stringify(nextT));
+      } catch {}
+    }
+    setChats((prev) => {
+      const next = prev.filter((c) => !idSet.has(c.id));
+      saveLocalChats(next, chatScope);
+      return next;
+    });
+    if (authUserRef.current && targets.length) {
+      void Promise.allSettled(targets.map((t) => deleteServerChat(t.convId || t.id)));
+    }
+    if (idSet.has(activeLocalId)) startNewChat();
+    exitSelectMode();
+    toast(`Deleted ${targets.length} chat${targets.length === 1 ? "" : "s"}`, "info");
+  };
+
   const deleteChat = (id: string) => {
     const target = chats.find((c) => c.id === id);
     if (authUserRef.current && target) {
       try {
         const tKey = `nx_del_chats:${authUserRef.current.id}`;
         const cur: string[] = JSON.parse(localStorage.getItem(tKey) || "[]");
-        const nextT = [...new Set([target.id, ...(target.convId ? [target.convId] : []), ...(Array.isArray(cur) ? cur : [])])].slice(0, 120);
+        const nextT = [...new Set([target.id, ...(target.convId ? [target.convId] : []), ...(Array.isArray(cur) ? cur : [])])].slice(0, 200);
         localStorage.setItem(tKey, JSON.stringify(nextT));
       } catch {}
     }
@@ -579,17 +636,61 @@ export function App() {
             <div className="nx-nav-group">
               <div className="nx-nav-label" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <span>Recent ({filteredChats.length})</span>
-                {authUser && (
-                  <button
-                    className="nx-icon-btn"
-                    style={{ width: 22, height: 22, padding: 0 }}
-                    title="Sync chats across devices"
-                    onClick={() => void syncServerChats(authUser.id)}
-                  >
-                    <RefreshCw size={12} className={syncingChats ? "nx-spin" : ""} />
-                  </button>
-                )}
+                <span className="nx-row-nowrap" style={{ gap: 2 }}>
+                  {chats.length > 0 && (
+                    <button
+                      className="nx-icon-btn"
+                      style={{ width: 22, height: 22, padding: 0, color: selectMode ? "var(--accent)" : undefined }}
+                      title={selectMode ? "Exit selection" : "Select multiple chats"}
+                      aria-label={selectMode ? "Exit selection" : "Select multiple chats"}
+                      onClick={() => (selectMode ? exitSelectMode() : enterSelectMode())}
+                    >
+                      {selectMode ? <X size={12} /> : <CheckSquare size={12} />}
+                    </button>
+                  )}
+                  {authUser && (
+                    <button
+                      className="nx-icon-btn"
+                      style={{ width: 22, height: 22, padding: 0 }}
+                      title="Sync chats across devices"
+                      onClick={() => void syncServerChats(authUser.id)}
+                    >
+                      <RefreshCw size={12} className={syncingChats ? "nx-spin" : ""} />
+                    </button>
+                  )}
+                </span>
               </div>
+              {selectMode && (
+                <div className="nx-bulk-bar" role="toolbar" aria-label="Bulk chat actions">
+                  <span className="nx-muted" style={{ fontWeight: 560, fontVariantNumeric: "tabular-nums" }}>
+                    {selectedChatIds.length} selected
+                  </span>
+                  <div className="nx-bulk-bar-actions">
+                    <button
+                      type="button"
+                      className="nx-bulk-btn"
+                      onClick={() => {
+                        const visibleIds = filteredChats.map((c) => c.id);
+                        const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedChatIds.includes(id));
+                        setSelectedChatIds(allSelected ? [] : visibleIds);
+                      }}
+                    >
+                      {filteredChats.length > 0 && filteredChats.every((c) => selectedChatIds.includes(c.id)) ? "None" : "All"}
+                    </button>
+                    <button
+                      type="button"
+                      className="nx-bulk-btn danger"
+                      disabled={selectedChatIds.length === 0}
+                      onClick={() => setBulkDeleteOpen(true)}
+                    >
+                      <Trash2 size={11} /> Delete
+                    </button>
+                    <button type="button" className="nx-bulk-btn" onClick={exitSelectMode}>
+                      Done
+                    </button>
+                  </div>
+                </div>
+              )}
               {chats.length === 0 && authUser && (
                 <div className="nx-muted" style={{ padding: "4px 8px", fontSize: 11.8 }}>
                   {syncingChats ? "Syncing cloud chats…" : "No synced chats yet"}
@@ -606,38 +707,52 @@ export function App() {
                   />
                 </div>
               )}
-              {filteredChats.slice(0, 24).map((c) => (
+              {(showAllChats || selectMode ? filteredChats : filteredChats.slice(0, 24)).map((c) => {
+                const isChecked = selectedChatIds.includes(c.id);
+                return (
                 <div
-                  className={`nx-chat-row${section === "chat" && activeLocalId === c.id ? " active" : ""}`}
+                  className={`nx-chat-row${section === "chat" && activeLocalId === c.id ? " active" : ""}${selectMode && isChecked ? " selected" : ""}`}
                   key={c.id}
                   onContextMenu={(e) => {
                     e.preventDefault();
-                    setChatMenuId(c.id);
+                    if (!selectMode) setChatMenuId(c.id);
                   }}
                   onTouchStart={() => {
+                    if (selectMode) return;
                     if (chatHoldTimer.current) clearTimeout(chatHoldTimer.current);
                     chatHoldTimer.current = setTimeout(() => setChatMenuId(c.id), 450);
                   }}
                   onTouchEnd={() => { if (chatHoldTimer.current) { clearTimeout(chatHoldTimer.current); chatHoldTimer.current = null; } }}
                   onTouchMove={() => { if (chatHoldTimer.current) { clearTimeout(chatHoldTimer.current); chatHoldTimer.current = null; } }}
                 >
-                  <button className="nx-chat-row-btn" onClick={() => openChat(c)}>
-                    {c.pinned && <Pin size={11} className="nx-chat-row-pin" />}
+                  <button
+                    className="nx-chat-row-btn"
+                    onClick={() => (selectMode ? toggleSelectChat(c.id) : openChat(c))}
+                    aria-pressed={selectMode ? isChecked : undefined}
+                  >
+                    {selectMode && (
+                      <span className={`nx-chat-check${isChecked ? " checked" : ""}`} aria-hidden="true">
+                        {isChecked ? <Check size={10} strokeWidth={3} /> : null}
+                      </span>
+                    )}
+                    {!selectMode && c.pinned && <Pin size={11} className="nx-chat-row-pin" />}
                     <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.title}</span>
                   </button>
-                  <button
-                    type="button"
-                    className={`nx-chat-row-more${chatMenuId === c.id ? " open" : ""}`}
-                    title="Chat options"
-                    aria-label="Chat options"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setChatMenuId((cur) => (cur === c.id ? null : c.id));
-                    }}
-                  >
-                    <MoreHorizontal size={14} />
-                  </button>
-                  {chatMenuId === c.id && (
+                  {!selectMode && (
+                    <button
+                      type="button"
+                      className={`nx-chat-row-more${chatMenuId === c.id ? " open" : ""}`}
+                      title="Chat options"
+                      aria-label="Chat options"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setChatMenuId((cur) => (cur === c.id ? null : c.id));
+                      }}
+                    >
+                      <MoreHorizontal size={14} />
+                    </button>
+                  )}
+                  {!selectMode && chatMenuId === c.id && (
                     <div className="nx-chat-menu-pop" role="menu" onClick={(e) => e.stopPropagation()}>
                       <button type="button" role="menuitem" onClick={() => togglePinChat(c.id)}>
                         <Pin size={13} /> {c.pinned ? "Unpin chat" : "Pin chat"}
@@ -648,13 +763,22 @@ export function App() {
                       <button type="button" role="menuitem" onClick={() => exportChatRecord(c)}>
                         <Download size={13} /> Export Markdown
                       </button>
+                      <button type="button" role="menuitem" onClick={() => enterSelectMode(c.id)}>
+                        <CheckSquare size={13} /> Select multiple
+                      </button>
                       <button type="button" role="menuitem" className="danger" onClick={() => { setChatMenuId(null); setDeleteTarget(c); }}>
                         <Trash2 size={13} /> Delete
                       </button>
                     </div>
                   )}
                 </div>
-              ))}
+                );
+              })}
+              {!selectMode && filteredChats.length > 24 && (
+                <button type="button" className="nx-chat-show-more" onClick={() => setShowAllChats((v) => !v)}>
+                  {showAllChats ? "Show fewer" : `Show all ${filteredChats.length} chats`}
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -980,6 +1104,30 @@ export function App() {
                 }}
               >
                 Delete
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {bulkDeleteOpen && selectedChatIds.length > 0 && (
+        <div className="nx-confirm-backdrop" onClick={() => setBulkDeleteOpen(false)} role="dialog" aria-label="Bulk delete chats confirmation">
+          <div className="nx-confirm-card" onClick={(e) => e.stopPropagation()}>
+            <strong style={{ fontSize: 15 }}>
+              Delete {selectedChatIds.length} selected chat{selectedChatIds.length === 1 ? "" : "s"}?
+            </strong>
+            <div className="nx-muted" style={{ fontSize: 13, lineHeight: 1.45 }}>
+              These conversations will be removed from this device and your synced cloud history. This cannot be undone.
+            </div>
+            <div className="nx-row" style={{ justifyContent: "flex-end", gap: 8 }}>
+              <button type="button" className="nx-btn sm" onClick={() => setBulkDeleteOpen(false)}>Cancel</button>
+              <button
+                type="button"
+                className="nx-btn sm"
+                style={{ background: "var(--err)", color: "#fff", borderColor: "var(--err)" }}
+                onClick={() => deleteSelectedChats(selectedChatIds)}
+              >
+                Delete {selectedChatIds.length}
               </button>
             </div>
           </div>

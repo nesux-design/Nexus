@@ -127,23 +127,37 @@ function formatDuration(ms?: number): string {
 
 export function ThinkingTimeline({
   steps,
+  thinkingText,
   defaultOpen = false,
   showTerminalOutput = true,
   streaming = false,
   latencyMs,
-  startedAt
+  startedAt,
+  forceOpenState,
+  forceOpenEpoch
 }: {
   steps: ThinkingStep[];
+  thinkingText?: string;
   defaultOpen?: boolean;
   showTerminalOutput?: boolean;
   streaming?: boolean;
   latencyMs?: number;
   startedAt?: number;
+  forceOpenState?: boolean;
+  forceOpenEpoch?: number;
 }) {
   const hasTerminal = steps.some((s) => Boolean(s.terminal));
+  const cleanProse = String(thinkingText || "").trim();
   const [open, setOpen] = useState(defaultOpen || streaming || (hasTerminal && showTerminalOutput));
   const [expandedIdx, setExpandedIdx] = useState<number | null>(null);
   const [liveMs, setLiveMs] = useState(0);
+  const [copiedThought, setCopiedThought] = useState(false);
+
+  useEffect(() => {
+    if (typeof forceOpenEpoch === "number" && forceOpenEpoch > 0 && typeof forceOpenState === "boolean") {
+      setOpen(forceOpenState);
+    }
+  }, [forceOpenEpoch, forceOpenState]);
 
   useEffect(() => {
     if (!streaming) {
@@ -156,107 +170,148 @@ export function ThinkingTimeline({
     return () => window.clearInterval(id);
   }, [streaming, defaultOpen, startedAt, hasTerminal, showTerminalOutput]);
 
-  if (!steps.length && !streaming) return null;
+  if (!steps.length && !cleanProse && !streaming) return null;
   const shownMs = streaming ? liveMs : (latencyMs || 0);
-  const secs = shownMs > 0 ? `${(shownMs / 1000).toFixed(1)}s` : "";
+  const secsNum = shownMs > 0 ? shownMs / 1000 : 0;
+  const secsLabel = secsNum >= 10
+    ? `${Math.round(secsNum)} seconds`
+    : secsNum >= 1
+      ? `${secsNum.toFixed(1)}s`
+      : secsNum > 0
+        ? `${Math.round(shownMs)}ms`
+        : "";
   const count = steps.length;
   const lastStep = count ? steps[count - 1] : null;
   const hasBlocked = steps.some((s) => s.status === "blocked");
   const hasError = steps.some((s) => s.status === "error");
 
-  const summaryTags: string[] = [];
-  for (const s of steps) {
-    const t = s.connector
-      ? String(s.connector).replace(/^custom[/:]/i, "")
-      : s.terminal
-        ? "terminal"
-        : s.tag || "";
-    if (t && !summaryTags.includes(t) && summaryTags.length < 3) summaryTags.push(t);
-  }
+  const activeVerb = lastStep?.title && !/^thinking$/i.test(lastStep.title)
+    ? lastStep.title
+    : "Thinking";
 
   const headerLabel = streaming
-    ? `${lastStep?.title && lastStep.title !== "Thinking" ? lastStep.title : "Thinking"}…${secs ? ` ${secs}` : ""}`
-    : secs
-      ? `Thought for ${secs}${count > 0 ? ` · ${count} step${count === 1 ? "" : "s"}` : ""}`
-      : `Thought through ${count} step${count === 1 ? "" : "s"}`;
+    ? `${activeVerb}…`
+    : secsLabel
+      ? `Thought for ${secsLabel}`
+      : count > 0
+        ? `Thought through ${count} step${count === 1 ? "" : "s"}`
+        : "Thought process";
+
+  const metaCount = !streaming && count > 1
+    ? `${count} steps`
+    : !streaming && count === 1 && cleanProse
+      ? "1 step"
+      : "";
+
+  const copyPayload = [
+    cleanProse,
+    ...steps.map((s) => [s.title, s.tool ? `(${s.tool})` : "", s.detail ? `— ${s.detail}` : ""].filter(Boolean).join(" "))
+  ].filter(Boolean).join("\n");
+
+  const proseBlocks = cleanProse ? cleanProse.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean) : [];
 
   return (
-    <div className={`nx-trace-box${streaming ? " live" : ""}${hasBlocked ? " blocked" : ""}${hasError ? " error" : ""}`}>
-      <button className="nx-trace-toggle" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
-        <span className="nx-trace-lead">
-          {streaming ? (
-            <span className="nx-trace-pulse" aria-hidden="true" />
-          ) : hasError ? (
-            <XCircle size={13} color="var(--err)" />
-          ) : hasBlocked ? (
-            <Lock size={13} color="var(--warn)" />
-          ) : (
-            <CheckCircle2 size={13} color="var(--ok)" />
-          )}
-          <span className="nx-trace-title">{headerLabel}</span>
-          {!open && summaryTags.length > 0 && (
-            <span className="nx-trace-tags">
-              {summaryTags.map((tg) => (
-                <span key={tg} className="nx-trace-tag-pill">{tg}</span>
-              ))}
-            </span>
-          )}
-        </span>
-        <span className="nx-row-nowrap" style={{ gap: 6, flexShrink: 0 }}>
-          {streaming && <Loader2 size={12} className="nx-spin" color="var(--accent)" />}
-          {open ? <ChevronDown size={14} color="var(--text-muted)" /> : <ChevronRight size={14} color="var(--text-muted)" />}
-        </span>
-      </button>
+    <div className={`nx-think${streaming ? " live" : ""}${hasError ? " is-error" : hasBlocked ? " is-blocked" : ""}`}>
+      <div className="nx-think-head">
+        <button
+          type="button"
+          className="nx-think-toggle"
+          onClick={() => setOpen((o) => !o)}
+          aria-expanded={open}
+          title="Toggle reasoning (Ctrl+O toggles all)"
+        >
+          <span className="nx-think-lead">
+            {streaming ? (
+              <span className="nx-think-orb" aria-hidden="true" />
+            ) : hasError ? (
+              <XCircle size={13} className="nx-think-ico err" />
+            ) : hasBlocked ? (
+              <Lock size={12.5} className="nx-think-ico warn" />
+            ) : (
+              <Sparkles size={12.5} className="nx-think-ico" />
+            )}
+            <span className={`nx-think-label${streaming ? " shimmer" : ""}`}>{headerLabel}</span>
+            {streaming && secsLabel && <span className="nx-think-meta">{secsLabel}</span>}
+            {!open && metaCount && <span className="nx-think-meta">· {metaCount}</span>}
+            {!open && !streaming && hasError && <span className="nx-think-meta err">· issue</span>}
+            {!open && !streaming && !hasError && hasBlocked && <span className="nx-think-meta warn">· paused</span>}
+          </span>
+          <ChevronRight size={13.5} className={`nx-think-chev${open ? " open" : ""}`} />
+        </button>
+        {open && copyPayload && (
+          <button
+            type="button"
+            className="nx-think-copy"
+            title="Copy thought summary"
+            onClick={async (e) => {
+              e.stopPropagation();
+              await copyText(copyPayload);
+              setCopiedThought(true);
+              setTimeout(() => setCopiedThought(false), 1400);
+            }}
+          >
+            {copiedThought ? <Check size={11.5} /> : <Copy size={11.5} />}
+          </button>
+        )}
+      </div>
+
       <div className={`nx-trace-collapse${open ? " open" : ""}`}>
         <div className="nx-trace-inner">
-          <div className="nx-trace-rail">
-            {steps.map((s, i) => {
-              const { Icon } = stepMeta(s);
-              const isLast = i === steps.length - 1;
-              const st = s.status || (streaming && isLast ? "running" : "done");
-              const dur = formatDuration(s.durationMs || s.terminal?.durationMs);
-              const hasMore = Boolean(s.raw) || (s.detail && s.detail.length > 96);
-              const isExp = expandedIdx === i;
-              return (
-                <div className={`nx-trace-step st-${st}`} key={i}>
-                  <span className="nx-trace-node">
-                    {s.connector ? (
-                      <ConnectorLogo id={s.connector} name={s.connector} size={16} />
-                    ) : (
-                      <Icon size={12} />
-                    )}
-                  </span>
-                  <div className="nx-trace-body">
-                    <div className="nx-trace-step-head">
-                      <span className="nx-trace-step-title">{s.title || `Step ${i + 1}`}</span>
-                      {s.tool && <code className="nx-trace-tool-pill">{s.tool}</code>}
-                      {dur && <span className="nx-trace-dur">{dur}</span>}
-                    </div>
-                    {s.detail && !s.terminal && (
-                      <div
-                        className={`nx-trace-step-detail${hasMore ? " clickable" : ""}${isExp ? " expanded" : ""}`}
-                        onClick={hasMore ? () => setExpandedIdx(isExp ? null : i) : undefined}
-                      >
-                        {s.detail}
+          <div className="nx-think-rail">
+            {proseBlocks.length > 0 && (
+              <div className="nx-think-prose">
+                {proseBlocks.map((para, idx) => (
+                  <p key={idx}>{para}</p>
+                ))}
+              </div>
+            )}
+
+            {steps.length > 0 && (
+              <div className="nx-think-steps">
+                {steps.map((s, i) => {
+                  const { Icon } = stepMeta(s);
+                  const isLast = i === steps.length - 1;
+                  const st = s.status || (streaming && isLast ? "running" : "done");
+                  const dur = formatDuration(s.durationMs || s.terminal?.durationMs);
+                  const hasMore = Boolean(s.raw) || (s.detail && s.detail.length > 100);
+                  const isExp = expandedIdx === i;
+                  return (
+                    <div className={`nx-think-step st-${st}`} key={i}>
+                      <span className="nx-think-step-ico">
+                        {st === "running" ? (
+                          <Loader2 size={11.5} className="nx-spin" />
+                        ) : s.connector ? (
+                          <ConnectorLogo id={s.connector} name={s.connector} size={15} />
+                        ) : st === "error" ? (
+                          <XCircle size={12} />
+                        ) : st === "blocked" ? (
+                          <Lock size={11.5} />
+                        ) : (
+                          <Icon size={12} />
+                        )}
+                      </span>
+                      <div className="nx-think-step-body">
+                        <div className="nx-think-step-head">
+                          <span className="nx-think-step-title">{s.title || `Step ${i + 1}`}</span>
+                          {s.tool && <code className="nx-think-tool">{s.tool}</code>}
+                          {dur && <span className="nx-think-dur">{dur}</span>}
+                        </div>
+                        {s.detail && !s.terminal && (
+                          <div
+                            className={`nx-think-step-detail${hasMore ? " clickable" : ""}${isExp ? " expanded" : ""}`}
+                            onClick={hasMore ? () => setExpandedIdx(isExp ? null : i) : undefined}
+                          >
+                            {s.detail}
+                          </div>
+                        )}
+                        {isExp && s.raw && <pre className="nx-think-raw">{s.raw}</pre>}
+                        {s.terminal && <TerminalRunBlock run={s.terminal} defaultOpen={showTerminalOutput} />}
                       </div>
-                    )}
-                    {isExp && s.raw && <pre className="nx-trace-raw">{s.raw}</pre>}
-                    {s.terminal && <TerminalRunBlock run={s.terminal} defaultOpen={showTerminalOutput} />}
-                  </div>
-                  <span className="nx-trace-status">
-                    {st === "running" ? (
-                      <Loader2 size={12} className="nx-spin" />
-                    ) : st === "blocked" ? (
-                      <Lock size={12} color="var(--warn)" />
-                    ) : st === "error" ? (
-                      <XCircle size={12} color="var(--err)" />
-                    ) : (
-                      <CheckCircle2 size={12} color="var(--ok)" />
-                    )}
-                  </span>
-                </div>
-              );
-            })}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       </div>

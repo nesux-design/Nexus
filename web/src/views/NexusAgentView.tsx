@@ -733,225 +733,241 @@ export function NexusAgentView({
       .map((p) => ({ path: p, content: sharedBrowserShell.fs.readFile(p) || "" }))
       .filter((f) => f.content);
 
-    for (let i = 0; i < maxLoop; i++) {
-      if (stopRef.current) {
-        toast("Agent loop stopped", "info");
-        break;
-      }
-      const filesSnapshot = Array.from(sharedBrowserShell.fs.files.entries())
-        .filter(([p]) => p.startsWith("/workspace/"))
-        .map(([path, content]) => ({ path, size: content.length }));
-
-      const res = await api({
-        action: "nexus_agent_step",
-        goal: activeGoal,
-        mode,
-        permissionMode,
-        stepIndex: i,
-        files: filesSnapshot,
-        attachedFiles: attachedPayload,
-        projectInstructions: nexusMd,
-        connectedApps,
-        todos: currentTodos,
-        compactSummary,
-        history: historyRef.current
-      });
-
-      if (res?.code === "PREMIUM_REQUIRED" || res?.status === 403) {
-        toast(res?.error || "Upgrade to Go, Pro, or Ultra to run autonomous loops", "err");
-        setRunning(false);
-        onOpenPlans();
-        return;
-      }
-      if (!res?.success || !res?.decision) {
-        toast(res?.error || "Agent step failed", "err");
-        break;
-      }
-
-      sessionTokens += Number(res.approxTokens || 0);
-      setApproxTokens(sessionTokens);
-
-      const { tool, thought, args } = res.decision;
-      const stepId = `st_${Date.now()}_${i}`;
-      setSteps((prev) => [...prev, { id: stepId, stepNum: i + 1, tool, thought, args: args || {}, status: "running" }]);
-
-      let observation = "";
-      if (tool === "list_files") {
-        const list = Array.from(sharedBrowserShell.fs.files.entries())
+    try {
+      for (let i = 0; i < maxLoop; i++) {
+        if (stopRef.current) {
+          toast("Agent loop stopped", "info");
+          break;
+        }
+        const filesSnapshot = Array.from(sharedBrowserShell.fs.files.entries())
           .filter(([p]) => p.startsWith("/workspace/"))
-          .map(([p, c]) => `${p} (${c.length}B)`);
-        observation = list.length ? `Files:\n${list.join("\n")}` : "/workspace is empty.";
-        setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation } : s)));
-      } else if (tool === "glob_files") {
-        const pat = String(args?.pattern || "*");
-        const matches = Array.from(sharedBrowserShell.fs.files.keys()).filter((p) => p.startsWith("/workspace/") && globMatch(p, pat));
-        observation = matches.length ? `Matches (${matches.length}):\n${matches.join("\n")}` : `No files matched "${pat}".`;
-        setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation } : s)));
-      } else if (tool === "grep_search") {
-        const q = String(args?.query || "");
-        const cs = Boolean(args?.caseSensitive);
-        const target = args?.path ? String(args.path) : "/workspace/";
-        const hits: string[] = [];
-        for (const [p, c] of sharedBrowserShell.fs.files.entries()) {
-          if (!p.startsWith(target)) continue;
-          const lines = c.split("\n");
-          for (let li = 0; li < lines.length && hits.length < 40; li++) {
-            const hay = cs ? lines[li] : lines[li].toLowerCase();
-            const needle = cs ? q : q.toLowerCase();
-            if (needle && hay.includes(needle)) hits.push(`${p}:${li + 1}: ${lines[li].trim().slice(0, 140)}`);
+          .map(([path, content]) => ({ path, size: content.length }));
+
+        let res: any;
+        try {
+          res = await api({
+            action: "nexus_agent_step",
+            goal: activeGoal,
+            mode,
+            permissionMode,
+            stepIndex: i,
+            files: filesSnapshot,
+            attachedFiles: attachedPayload,
+            projectInstructions: nexusMd,
+            connectedApps,
+            todos: currentTodos,
+            compactSummary,
+            history: historyRef.current
+          });
+        } catch (err: any) {
+          if (err?.status === 403 || err?.payload?.code === "PREMIUM_REQUIRED") {
+            toast(err?.message || "Upgrade to Go, Pro, or Ultra to run autonomous loops", "err");
+            onOpenPlans();
+            return;
           }
+          toast(err?.message || "Network error during agent step", "err");
+          break;
         }
-        observation = hits.length ? hits.join("\n") : `No matches for "${q}".`;
-        setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation } : s)));
-      } else if (tool === "read_file") {
-        const fp = String(args?.path || "/workspace/index.html");
-        const content = sharedBrowserShell.fs.readFile(fp);
-        if (content != null) {
-          const allLines = content.split("\n");
-          const sL = Math.max(1, Number(args?.startLine || 1));
-          const eL = Math.min(allLines.length, Number(args?.endLine || allLines.length));
-          const numbered = allLines.slice(sL - 1, eL).map((ln, idx) => `${sL + idx}: ${ln}`).join("\n");
-          observation = numbered.slice(0, 6500);
-          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation: `Read lines ${sL}–${eL} (${content.length}B) from ${fp}` } : s)));
-        } else {
-          observation = `File not found: ${fp}`;
-          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "error", observation } : s)));
+
+        if (res?.code === "PREMIUM_REQUIRED" || res?.status === 403) {
+          toast(res?.error || "Upgrade to Go, Pro, or Ultra to run autonomous loops", "err");
+          onOpenPlans();
+          return;
         }
-      } else if (tool === "write_file" || tool === "edit_file") {
-        const fp = String(args?.path || "/workspace/index.html");
-        const prevContent = sharedBrowserShell.fs.readFile(fp);
-        const existed = prevContent != null;
-        let nextContent = "";
-        if (tool === "edit_file") {
-          const oldStr = String(args?.oldString || "");
-          const newStr = String(args?.newString || "");
-          if (!existed || !oldStr || !(prevContent || "").includes(oldStr)) {
-            observation = !existed ? `Cannot edit missing file: ${fp}` : `oldString not found in ${fp}. Read the file again and match exact lines.`;
-            setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "error", observation } : s)));
-            historyRef.current.push({ tool, args, observation });
-            continue;
-          }
-          nextContent = (prevContent || "").replace(oldStr, newStr);
-        } else {
-          nextContent = String(args?.content || "");
+        if (!res?.success || !res?.decision) {
+          toast(res?.error || "Agent step failed", "err");
+          break;
         }
-        const diff = computeSimpleDiff(prevContent || "", nextContent);
-        let approved = permissionMode === "accept_edits" || permissionMode === "auto";
-        if (!approved) {
-          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "awaiting_approval", diff, observation: `Approve ${tool} on ${fp}?` } : s)));
-          approved = await waitForApproval();
-        }
-        if (!approved || stopRef.current) {
-          observation = `User skipped ${tool} on ${fp}.`;
-          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "skipped", observation } : s)));
-        } else {
-          sharedBrowserShell.fs.writeFile(fp, nextContent);
-          refreshWorkspace();
-          observation = `Applied ${tool} to ${fp} (+${diff.additions} / -${diff.deletions}).`;
-          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation, diff, previousContent: prevContent, fileExistedBefore: existed } : s)));
-          if (autoQaHook && /\.html?$/i.test(fp)) {
-            const qaRes = await runFourQaSubagents(nextContent);
-            lastQaScore = qaRes.score;
-            observation += `\n[Auto-QA Hook] Score ${qaRes.score}/100 (${qaRes.grade})${qaRes.passed ? " PASS" : " — issues found"}`;
-          }
-        }
-      } else if (tool === "todo_write") {
-        const nextTodos: TodoItem[] = Array.isArray(args?.todos) ? args.todos : [];
-        currentTodos = nextTodos;
-        setTodos(nextTodos);
-        observation = `Updated todo plan (${nextTodos.filter((t) => t.status === "completed").length}/${nextTodos.length} completed).`;
-        setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation } : s)));
-      } else if (tool === "run_command") {
-        const cmd = String(args?.command || "ls -la /workspace");
-        let approved = permissionMode === "auto";
-        if (!approved) {
-          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "awaiting_approval", observation: `Approve shell command: ${cmd}` } : s)));
-          approved = await waitForApproval();
-        }
-        if (!approved || stopRef.current) {
-          observation = "User skipped this command.";
-          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "skipped", observation } : s)));
-        } else {
-          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "running", observation: `Executing: ${cmd}` } : s)));
-          try {
-            const shellRes = await sharedBrowserShell.exec(cmd);
-            const combined = [shellRes.stdout, shellRes.stderr].filter(Boolean).join("\n").trim() || "(no output)";
-            observation = `Exit code ${shellRes.exitCode}:\n${combined.slice(0, 2200)}`;
-            setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: shellRes.exitCode === 0 ? "done" : "error", observation } : s)));
-            refreshWorkspace();
-          } catch (e: any) {
-            observation = `Command error: ${e?.message || "failed"}`;
-            setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "error", observation } : s)));
-          }
-        }
-      } else if (tool === "web_search") {
-        const q = String(args?.query || activeGoal);
-        const sr = await api({ action: "web_search", query: q }).catch(() => null);
-        const results = Array.isArray(sr?.results || sr?.sources) ? (sr.results || sr.sources).slice(0, 5) : [];
-        observation = results.length
-          ? results.map((r: any, idx: number) => `${idx + 1}. ${r.title} (${r.url})\n${String(r.snippet || "").slice(0, 180)}`).join("\n\n")
-          : "No web results returned.";
-        setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation: `Found ${results.length} sources for "${q}"`, sources: results } : s)));
-      } else if (tool === "web_fetch") {
-        const u = String(args?.url || "");
-        const fr = await api({ action: "web_fetch", url: u, purpose: args?.purpose }).catch(() => null);
-        observation = fr?.content ? String(fr.content).slice(0, 3500) : `Fetch failed: ${fr?.error || "unavailable"}`;
-        setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: fr?.success ? "done" : "error", observation: fr?.success ? `Read ${fr.content.length} chars from ${u}` : observation } : s)));
-      } else if (tool === "spawn_subagent") {
-        const role = String(args?.role || "explore");
-        const task = String(args?.task || activeGoal);
-        const sub = await api({ action: "nexus_agent_subagent", role, task, workspaceContext: workspaceSnapshot() });
-        const out = sub?.output || sub?.error || "Subagent returned empty response.";
-        sessionTokens += Number(sub?.approxTokens || 0);
+
+        sessionTokens += Number(res.approxTokens || 0);
         setApproxTokens(sessionTokens);
-        observation = `[Subagent ${role}]\n${out.slice(0, 2200)}`;
-        setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: sub?.success ? "done" : "error", subagentRole: role, subagentMarkdown: out, observation: out.slice(0, 140) } : s)));
-      } else if (tool === "ask_user") {
-        const question = String(args?.question || "Choose how to continue:");
-        const options = Array.isArray(args?.options) ? args.options : ["Continue", "Show plan first"];
-        setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "awaiting_answer", question, options } : s)));
-        const ans = await waitForAnswer();
-        setCustomAnswer("");
-        observation = `User answered: ${ans}`;
-        setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation } : s)));
-      } else if (tool === "mcp_call") {
-        const connector = String(args?.connector || "");
-        const tName = String(args?.tool || "");
-        const tArgs = args?.arguments || {};
-        let approved = false;
-        setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "awaiting_approval", observation: `Approve MCP ${connector}.${tName}` } : s)));
-        approved = await waitForApproval();
-        if (!approved || stopRef.current) {
-          observation = `Skipped MCP call ${connector}.${tName}`;
-          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "skipped", observation } : s)));
-        } else {
-          const mr = await api({ action: "mcp_tools_call", connector, name: tName, arguments: tArgs });
-          observation = String(mr?.normalized?.text || mr?.error || JSON.stringify(mr?.data || mr)).slice(0, 2000);
-          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: mr?.success !== false && !mr?.isError ? "done" : "error", observation } : s)));
+
+        const { tool, thought, args } = res.decision;
+        const stepId = `st_${Date.now()}_${i}`;
+        setSteps((prev) => [...prev, { id: stepId, stepNum: i + 1, tool, thought, args: args || {}, status: "running" }]);
+
+        let observation = "";
+        if (tool === "list_files") {
+          const list = Array.from(sharedBrowserShell.fs.files.entries())
+            .filter(([p]) => p.startsWith("/workspace/"))
+            .map(([p, c]) => `${p} (${c.length}B)`);
+          observation = list.length ? `Files:\n${list.join("\n")}` : "/workspace is empty.";
+          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation } : s)));
+        } else if (tool === "glob_files") {
+          const pat = String(args?.pattern || "*");
+          const matches = Array.from(sharedBrowserShell.fs.files.keys()).filter((p) => p.startsWith("/workspace/") && globMatch(p, pat));
+          observation = matches.length ? `Matches (${matches.length}):\n${matches.join("\n")}` : `No files matched "${pat}".`;
+          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation } : s)));
+        } else if (tool === "grep_search") {
+          const q = String(args?.query || "");
+          const cs = Boolean(args?.caseSensitive);
+          const target = args?.path ? String(args.path) : "/workspace/";
+          const hits: string[] = [];
+          for (const [p, c] of sharedBrowserShell.fs.files.entries()) {
+            if (!p.startsWith(target)) continue;
+            const lines = c.split("\n");
+            for (let li = 0; li < lines.length && hits.length < 40; li++) {
+              const hay = cs ? lines[li] : lines[li].toLowerCase();
+              const needle = cs ? q : q.toLowerCase();
+              if (needle && hay.includes(needle)) hits.push(`${p}:${li + 1}: ${lines[li].trim().slice(0, 140)}`);
+            }
+          }
+          observation = hits.length ? hits.join("\n") : `No matches for "${q}".`;
+          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation } : s)));
+        } else if (tool === "read_file") {
+          const fp = String(args?.path || "/workspace/index.html");
+          const content = sharedBrowserShell.fs.readFile(fp);
+          if (content != null) {
+            const allLines = content.split("\n");
+            const sL = Math.max(1, Number(args?.startLine || 1));
+            const eL = Math.min(allLines.length, Number(args?.endLine || allLines.length));
+            const numbered = allLines.slice(sL - 1, eL).map((ln, idx) => `${sL + idx}: ${ln}`).join("\n");
+            observation = numbered.slice(0, 6500);
+            setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation: `Read lines ${sL}–${eL} (${content.length}B) from ${fp}` } : s)));
+          } else {
+            observation = `File not found: ${fp}`;
+            setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "error", observation } : s)));
+          }
+        } else if (tool === "write_file" || tool === "edit_file") {
+          const fp = String(args?.path || "/workspace/index.html");
+          const prevContent = sharedBrowserShell.fs.readFile(fp);
+          const existed = prevContent != null;
+          let nextContent = "";
+          if (tool === "edit_file") {
+            const oldStr = String(args?.oldString || "");
+            const newStr = String(args?.newString || "");
+            if (!existed || !oldStr || !(prevContent || "").includes(oldStr)) {
+              observation = !existed ? `Cannot edit missing file: ${fp}` : `oldString not found in ${fp}. Read the file again and match exact lines.`;
+              setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "error", observation } : s)));
+              historyRef.current.push({ tool, args, observation });
+              continue;
+            }
+            nextContent = (prevContent || "").replace(oldStr, () => newStr);
+          } else {
+            nextContent = String(args?.content || "");
+          }
+          const diff = computeSimpleDiff(prevContent || "", nextContent);
+          let approved = permissionMode === "accept_edits" || permissionMode === "auto";
+          if (!approved) {
+            setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "awaiting_approval", diff, observation: `Approve ${tool} on ${fp}?` } : s)));
+            approved = await waitForApproval();
+          }
+          if (!approved || stopRef.current) {
+            observation = `User skipped ${tool} on ${fp}.`;
+            setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "skipped", observation } : s)));
+          } else {
+            sharedBrowserShell.fs.writeFile(fp, nextContent);
+            refreshWorkspace();
+            observation = `Applied ${tool} to ${fp} (+${diff.additions} / -${diff.deletions}).`;
+            setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation, diff, previousContent: prevContent, fileExistedBefore: existed } : s)));
+            if (autoQaHook && /\.html?$/i.test(fp)) {
+              const qaRes = await runFourQaSubagents(nextContent);
+              lastQaScore = qaRes.score;
+              observation += `\n[Auto-QA Hook] Score ${qaRes.score}/100 (${qaRes.grade})${qaRes.passed ? " PASS" : " — issues found"}`;
+            }
+          }
+        } else if (tool === "todo_write") {
+          const nextTodos: TodoItem[] = Array.isArray(args?.todos) ? args.todos : [];
+          currentTodos = nextTodos;
+          setTodos(nextTodos);
+          observation = `Updated todo plan (${nextTodos.filter((t) => t.status === "completed").length}/${nextTodos.length} completed).`;
+          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation } : s)));
+        } else if (tool === "run_command") {
+          const cmd = String(args?.command || "ls -la /workspace");
+          let approved = permissionMode === "auto";
+          if (!approved) {
+            setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "awaiting_approval", observation: `Approve shell command: ${cmd}` } : s)));
+            approved = await waitForApproval();
+          }
+          if (!approved || stopRef.current) {
+            observation = "User skipped this command.";
+            setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "skipped", observation } : s)));
+          } else {
+            setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "running", observation: `Executing: ${cmd}` } : s)));
+            try {
+              const shellRes = await sharedBrowserShell.exec(cmd);
+              const combined = [shellRes.stdout, shellRes.stderr].filter(Boolean).join("\n").trim() || "(no output)";
+              observation = `Exit code ${shellRes.exitCode}:\n${combined.slice(0, 2200)}`;
+              setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: shellRes.exitCode === 0 ? "done" : "error", observation } : s)));
+              refreshWorkspace();
+            } catch (e: any) {
+              observation = `Command error: ${e?.message || "failed"}`;
+              setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "error", observation } : s)));
+            }
+          }
+        } else if (tool === "web_search") {
+          const q = String(args?.query || activeGoal);
+          const sr = await api({ action: "web_search", query: q }).catch(() => null);
+          const results = Array.isArray(sr?.results || sr?.sources) ? (sr.results || sr.sources).slice(0, 5) : [];
+          observation = results.length
+            ? results.map((r: any, idx: number) => `${idx + 1}. ${r.title} (${r.url})\n${String(r.snippet || "").slice(0, 180)}`).join("\n\n")
+            : "No web results returned.";
+          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation: `Found ${results.length} sources for "${q}"`, sources: results } : s)));
+        } else if (tool === "web_fetch") {
+          const u = String(args?.url || "");
+          const fr = await api({ action: "web_fetch", url: u, purpose: args?.purpose }).catch(() => null);
+          observation = fr?.content ? String(fr.content).slice(0, 3500) : `Fetch failed: ${fr?.error || "unavailable"}`;
+          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: fr?.success ? "done" : "error", observation: fr?.success ? `Read ${fr.content.length} chars from ${u}` : observation } : s)));
+        } else if (tool === "spawn_subagent") {
+          const role = String(args?.role || "explore");
+          const task = String(args?.task || activeGoal);
+          const sub = await api({ action: "nexus_agent_subagent", role, task, workspaceContext: workspaceSnapshot() }).catch((e: any) => ({ success: false, error: e?.message || "Subagent error" }));
+          const out = sub?.output || sub?.error || "Subagent returned empty response.";
+          sessionTokens += Number(sub?.approxTokens || 0);
+          setApproxTokens(sessionTokens);
+          observation = `[Subagent ${role}]\n${out.slice(0, 2200)}`;
+          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: sub?.success ? "done" : "error", subagentRole: role, subagentMarkdown: out, observation: out.slice(0, 140) } : s)));
+        } else if (tool === "ask_user") {
+          const question = String(args?.question || "Choose how to continue:");
+          const options = Array.isArray(args?.options) ? args.options : ["Continue", "Show plan first"];
+          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "awaiting_answer", question, options } : s)));
+          const ans = await waitForAnswer();
+          setCustomAnswer("");
+          observation = `User answered: ${ans}`;
+          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation } : s)));
+        } else if (tool === "mcp_call") {
+          const rawConn = String(args?.connector || "");
+          const connector = rawConn.startsWith("custom:") ? `custom/${rawConn.slice(7)}` : rawConn;
+          const tName = String(args?.tool || "");
+          const tArgs = args?.arguments || {};
+          const isDestructive = /\b(delete|remove|drop|destroy|revoke|purge|send|post|publish|create_release|merge)\b/i.test(tName);
+          let approved = permissionMode === "auto" && !isDestructive;
+          if (!approved) {
+            setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "awaiting_approval", observation: `Approve MCP ${connector}.${tName}` } : s)));
+            approved = await waitForApproval();
+          }
+          if (!approved || stopRef.current) {
+            observation = `Skipped MCP call ${connector}.${tName}`;
+            setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "skipped", observation } : s)));
+          } else {
+            const mr = await api({ action: "mcp_tools_call", connector, name: tName, arguments: tArgs }).catch((e: any) => ({ success: false, isError: true, error: e?.message || "MCP call failed" }));
+            observation = String(mr?.normalized?.text || mr?.error || JSON.stringify(mr?.data || mr)).slice(0, 2000);
+            setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: mr?.success !== false && !mr?.isError ? "done" : "error", observation } : s)));
+          }
+        } else if (tool === "qa_test_subagents") {
+          const fp = String(args?.path || "/workspace/index.html");
+          const html = sharedBrowserShell.fs.readFile(fp) || qaHtml;
+          const qaRes = await runFourQaSubagents(html, (cards) => {
+            setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, qaCards: cards } : s)));
+          });
+          lastQaScore = qaRes.score;
+          observation = `QA Subagents Score: ${qaRes.score}/100 (${qaRes.grade}). Passed: ${qaRes.passed}.\n${qaRes.cards.map((c) => `- ${c.name}: ${c.status.toUpperCase()} (${c.score}) — ${c.findings.join("; ")}`).join("\n")}`;
+          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: qaRes.passed ? "done" : "error", observation: `${qaRes.score}/100 (${qaRes.grade})`, qaScore: qaRes.score, qaGrade: qaRes.grade, qaCards: qaRes.cards } : s)));
+        } else if (tool === "finish") {
+          finalSum = String(args?.summary || "Agent task complete.");
+          finalChk = Array.isArray(args?.checklist) ? args.checklist : [];
+          setActiveSummary({ summary: finalSum, checklist: finalChk });
+          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation: finalSum } : s)));
+          toast("NEXUS Agent finished task", "ok");
+          break;
         }
-      } else if (tool === "qa_test_subagents") {
-        const fp = String(args?.path || "/workspace/index.html");
-        const html = sharedBrowserShell.fs.readFile(fp) || qaHtml;
-        const qaRes = await runFourQaSubagents(html, (cards) => {
-          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, qaCards: cards } : s)));
-        });
-        lastQaScore = qaRes.score;
-        observation = `QA Subagents Score: ${qaRes.score}/100 (${qaRes.grade}). Passed: ${qaRes.passed}.\n${qaRes.cards.map((c) => `- ${c.name}: ${c.status.toUpperCase()} (${c.score}) — ${c.findings.join("; ")}`).join("\n")}`;
-        setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: qaRes.passed ? "done" : "error", observation: `${qaRes.score}/100 (${qaRes.grade})`, qaScore: qaRes.score, qaGrade: qaRes.grade, qaCards: qaRes.cards } : s)));
-      } else if (tool === "finish") {
-        finalSum = String(args?.summary || "Agent task complete.");
-        finalChk = Array.isArray(args?.checklist) ? args.checklist : [];
-        setActiveSummary({ summary: finalSum, checklist: finalChk });
-        setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation: finalSum } : s)));
-        toast("NEXUS Agent finished task", "ok");
-        break;
+
+        historyRef.current.push({ tool, args, observation });
+        if (res.done) break;
       }
-
-      historyRef.current.push({ tool, args, observation });
-      if (res.done) break;
+    } finally {
+      setRunning(false);
     }
-
-    setRunning(false);
     // Persist completed interactive loop session cleanly (zero KV.list())
     if (historyRef.current.length || finalSum) {
       await api({
@@ -1349,6 +1365,19 @@ export function NexusAgentView({
                   <div className="nx-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
                     <strong style={{ fontSize: 14 }}>NEXUS Agent Studio · Ready</strong>
                     <div className="nx-row" style={{ gap: 5, flexWrap: "wrap" }}>
+                      <button
+                        className="nx-chip active"
+                        onClick={() => {
+                          sharedBrowserShell.fs.writeFile("/workspace/buggy-demo.html", SAMPLE_BUGGY_HTML);
+                          refreshWorkspace();
+                          setQaPath("/workspace/buggy-demo.html");
+                          setQaHtml(SAMPLE_BUGGY_HTML);
+                          setTab("qa");
+                          toast("Loaded buggy demo — tap Run All 4 QA Subagents", "ok");
+                        }}
+                      >
+                        <ShieldCheck size={11} /> Try QA Demo
+                      </button>
                       <button className="nx-chip" onClick={() => void handleSlashCommand("/init")}>/init NEXUS.md</button>
                       <button className="nx-chip" onClick={() => void handleSlashCommand("/review")}>/review</button>
                       <button className="nx-chip" onClick={() => void handleSlashCommand("/diff")}><GitCompare size={11} /> /diff</button>
