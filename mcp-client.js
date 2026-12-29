@@ -560,20 +560,39 @@ export async function loadMcpToolsForUser(env, userId, { connectors = null, limi
   return { tools, decls, nameMap, connectors: ids, notes };
 }
 
-export function buildMcpThinkingSteps({ message, connector, tool, result }) {
+export function buildMcpThinkingSteps({ message, connector, tool, result, durationMs, argsPreview }) {
   const steps = [];
   if (message) steps.push({ title: "Understanding request", detail: String(message).slice(0, 120), status: "done" });
-  steps.push({ title: "MCP gateway", detail: "nexus-mcp-server", status: "done" });
-  if (connector) steps.push({ title: "Connector", detail: connector, status: "done" });
-  if (tool) steps.push({ title: "MCP tool", detail: tool, status: "done" });
+  steps.push({
+    title: "Connected MCP Gateway",
+    detail: connector ? `${connector} via Streamable HTTP` : "nexus-mcp-server",
+    connector: connector || undefined,
+    tag: "MCP",
+    status: "done"
+  });
+  if (tool) {
+    steps.push({
+      title: `Called ${tool}`,
+      detail: argsPreview ? String(argsPreview).slice(0, 140) : (connector ? `Live tool on ${connector}` : "Executing live MCP tool"),
+      connector: connector || undefined,
+      tool,
+      durationMs: typeof durationMs === "number" ? durationMs : undefined,
+      status: result ? (result.oauth_required ? "blocked" : result.success === false ? "error" : "done") : "running"
+    });
+  }
   if (result) {
     if (result.oauth_required) {
-      steps.push({ title: "Needs OAuth", detail: "Provider consent required", status: "blocked" });
+      steps.push({ title: "Authorization required", detail: "Provider consent required", connector: connector || undefined, status: "blocked" });
     } else if (result.success === false) {
-      steps.push({ title: "MCP call failed", detail: String(result.error || "").slice(0, 100), status: "error" });
+      steps.push({ title: "Tool execution error", detail: String(result.error || "").slice(0, 160), connector: connector || undefined, tool: tool || undefined, status: "error" });
     } else {
-      steps.push({ title: "Got MCP result", detail: "tools/call ok", status: "done" });
-      steps.push({ title: "Writing answer", detail: "From MCP data", status: "done" });
+      const textLen = String(result?.normalized?.text || result?.text || "").length;
+      steps.push({
+        title: "Synthesizing grounded answer",
+        detail: textLen ? `Verified ${textLen.toLocaleString()} chars from live tool response` : "Using live MCP response",
+        connector: connector || undefined,
+        status: "done"
+      });
     }
   }
   return steps;
@@ -1010,26 +1029,35 @@ export function extractMcpSourcesFromResult(mcpResult, limit = 8) {
   return out.slice(0, limit);
 }
 
-export function matchMcpFromMessage(message, mcpTools = []) {
+export function matchMcpFromMessage(message, mcpTools = [], opts = {}) {
   const rawMessage = String(message || "");
   const query = rawMessage.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
   if (!query || !Array.isArray(mcpTools) || !mcpTools.length) return null;
 
+  const prefRaw = String(opts?.preferredConnector || "").trim();
+  const normId = (s) => String(s || "").trim().toLowerCase().replace(/^custom:/, "custom/");
+  const prefNorm = prefRaw ? normId(prefRaw) : "";
+
   const explicitWebSearch = /\b(web\s+search|google\s+search|online\s+search|internet\s+(?:par|pe|search)|search\s+karke|search\s+karo|khojo|khoj\s+na|google\s+it|search\s+online)\b/i.test(query);
-  const explicitConnectorOrPlatform = /\b(mcp|connector|cloudflare|workers?|wrangler|pages|d1|r2|kv|dns|zones?|github|repos?|repositories|pull\s+requests?|prs?|vercel|netlify|supabase|linear|notion|stripe|sentry|atlassian|jira|confluence|asana|canva|slack|discord|airtable|dropbox|figma|hubspot|linkedin|spotify|twitch|zoom|android\s+sdk|firebase|google\s+cloud|gcp|vertex\s+ai|bigquery|cloud\s+run|gemini\s+api)\b/i.test(query);
+  const explicitConnectorOrPlatform = Boolean(prefNorm) || /\b(mcp|connector|cloudflare|workers?|wrangler|pages|d1|r2|kv|dns|zones?|github|repos?|repositories|pull\s+requests?|prs?|vercel|netlify|supabase|linear|notion|stripe|sentry|atlassian|jira|confluence|asana|canva|slack|discord|airtable|dropbox|figma|hubspot|linkedin|spotify|twitch|zoom|android\s+sdk|firebase|google\s+cloud|gcp|vertex\s+ai|bigquery|cloud\s+run|gemini\s+api)\b/i.test(query);
   const isSchoolOrGeneralQuery = /\b(cbse|ncert|icse|up\s+board|state\s+board|class\s+\d+|chapter\s+\d+|textbook|hindi\s+book|english\s+book|math\s+book|science\s+book|syllabus|homework|essay|poem|kahani|summary|weather|mausam|baarish|temperature|cricket|ipl|news|headline|recipe|movie|song)\b/i.test(query);
-  if ((explicitWebSearch || isSchoolOrGeneralQuery) && !explicitConnectorOrPlatform) return null;
+  if (!prefNorm && (explicitWebSearch || isSchoolOrGeneralQuery) && !explicitConnectorOrPlatform) return null;
+
+  const activeTools = prefNorm
+    ? mcpTools.filter((t) => t && normId(t.connector) === prefNorm)
+    : mcpTools;
+  const pool = activeTools.length ? activeTools : mcpTools;
 
   // Cloudflare Code Mode fast match: route account/resource list requests straight to `execute` (never `search` OpenAPI spec).
-  const cfExec = mcpTools.find((t) => t && t.connector === "cloudflare" && t.name === "execute");
-  const cfHasWhoami = mcpTools.some((t) => t && t.connector === "cloudflare" && /^(whoami|get_me|me)$/i.test(t.name));
+  const cfExec = pool.find((t) => t && t.connector === "cloudflare" && t.name === "execute");
+  const cfHasWhoami = pool.some((t) => t && t.connector === "cloudflare" && /^(whoami|get_me|me)$/i.test(t.name));
   const cfDocsAsked = /\b(docs|documentation|api\s+reference|openapi|spec)\b/i.test(query);
   const cfGeneralInfo = explicitWebSearch || /\b(news|headline|pricing|fees|tutorial|guide|explain|what\s+is|how\s+does|vs|versus|compare|comparison)\b/i.test(query);
   if (
     cfExec &&
     !cfDocsAsked &&
     !cfGeneralInfo &&
-    /\b(cloudflare|workers?|d1|kv|r2|pages|zones?|dns|vectorize|accounts?|whoami)\b/i.test(query) &&
+    (prefNorm === "cloudflare" || /\b(cloudflare|workers?|d1|kv|r2|pages|zones?|dns|vectorize|accounts?|whoami)\b/i.test(query)) &&
     (/\b(list|show|get|fetch|check|my|mera|mere|meri|all|batao|dikhao|kaun|kitn[ae])\b/i.test(query) || (!cfHasWhoami && /\bwhoami\b/i.test(query)))
   ) {
     return {
@@ -1041,13 +1069,13 @@ export function matchMcpFromMessage(message, mcpTools = []) {
   }
 
   const hasActionVerb = /\b(list|show|get|fetch|find|create|update|delete|send|read|write|open|deploy|check|retrieve|add|remove|edit|comment|run|execute|view|look up|whoami|identity|profile|batao|dikhao)\b/i.test(query);
-  const hasExplicitDocsIntent = /\b(docs|documentation|api\s+reference|sdk\s+reference|developer\s+docs)\b/i.test(query) || (explicitConnectorOrPlatform && /\b(search|docs|documentation|reference)\b/i.test(query));
+  const hasExplicitDocsIntent = Boolean(prefNorm) || /\b(docs|documentation|api\s+reference|sdk\s+reference|developer\s+docs)\b/i.test(query) || (explicitConnectorOrPlatform && /\b(search|docs|documentation|reference)\b/i.test(query));
   const wantsIdentity = /\b(whoami|identity|connected identity|profile|mera account|my account)\b/i.test(query);
   const candidates = [];
   const expandedQuery = query
     .replace(/\brepos\b/g, "repositories")
     .replace(/\bprs\b/g, "pull requests");
-  for (const tool of mcpTools) {
+  for (const tool of pool) {
     if (!tool || !tool.connector || !tool.name) continue;
     const connector = String(tool.connector);
     const name = String(tool.name);
@@ -1055,14 +1083,15 @@ export function matchMcpFromMessage(message, mcpTools = []) {
     const normalizedName = nameL.replace(/[_-]+/g, " ").replace(/[^a-z0-9 ]/g, " ").trim();
     const normalizedConnector = connector.toLowerCase().replace(/[_-]+/g, " ").replace(/[^a-z0-9 ]/g, " ").trim();
     const connectorToken = normalizedConnector.split(/\s+/)[0] || "";
-    const connectorMentioned = (normalizedConnector && (" " + query + " ").includes(" " + normalizedConnector + " "))
+    const connectorMentioned = (prefNorm && normId(connector) === prefNorm)
+      || (normalizedConnector && (" " + query + " ").includes(" " + normalizedConnector + " "))
       || (connectorToken.length >= 4 && (" " + query + " ").includes(" " + connectorToken + " "));
     const description = String(tool.description || "").toLowerCase();
     const isGenericSearchTool = /search|docs|query|find/.test(nameL);
     if (isGenericSearchTool && !connectorMentioned && !explicitConnectorOrPlatform && !hasExplicitDocsIntent) {
       continue;
     }
-    let score = 0;
+    let score = prefNorm && normId(connector) === prefNorm ? 2 : 0;
     if (normalizedName && normalizedName.length >= 4 && !/^(search|list|get|find|read|query|create|update|delete)$/.test(normalizedName) && (" " + expandedQuery + " ").includes(" " + normalizedName + " ")) score += 6;
     if (nameL.replace(/[_-]+/g, "").length >= 6 && !/^(search|list|fetch|query)/.test(nameL.replace(/[_-]+/g, "")) && expandedQuery.replace(/\s+/g, "").includes(nameL.replace(/[_-]+/g, ""))) score += 5;
     if (connectorMentioned) score += 3;
@@ -1089,10 +1118,31 @@ export function matchMcpFromMessage(message, mcpTools = []) {
     }
   }
   candidates.sort((a, b) => b.score - a.score);
-  if (!candidates.length) return null;
+  if (!candidates.length) {
+    if (prefNorm && activeTools.length) {
+      const safePick = activeTools.find((t) => /^(list|get|search|read|find|fetch|query|whoami|me|overview|docs)/i.test(String(t?.name || ""))) || activeTools[0];
+      if (safePick && safePick.connector && safePick.name) {
+        return {
+          connector: safePick.connector,
+          name: safePick.name,
+          description: safePick.description || "",
+          inputSchema: safePick.inputSchema || safePick.input_schema || null
+        };
+      }
+    }
+    return null;
+  }
   if (candidates.length > 1 && candidates[0].score === candidates[1].score) {
     const prefer = candidates.find(c => /^(whoami|get_me)$/i.test(c.name));
     if (prefer) return { connector: prefer.connector, name: prefer.name, description: prefer.description || "", inputSchema: prefer.inputSchema || null };
+    if (prefNorm) {
+      return {
+        connector: candidates[0].connector,
+        name: candidates[0].name,
+        description: candidates[0].description || "",
+        inputSchema: candidates[0].inputSchema || null
+      };
+    }
     return null;
   }
   // PHASE_B_DAY44 — pass inputSchema + description so force-route can extract or LLM-plan tool args

@@ -5338,3 +5338,267 @@ html[data-theme="light"] .nx-term-console-col {
   }
 }
 
+/* ── Docked Composer Connector Bar ─────────────────────────────────────────── */
+.nx-composer-conn-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  margin-bottom: 4px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-elevated) 86%, var(--accent-soft) 14%);
+  border: 1px solid color-mix(in srgb, var(--accent-border) 55%, var(--border));
+}
+.nx-conn-live-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.8px;
+  font-weight: 600;
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+  padding: 2px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+/* ── Enriched Thinking Timeline Trace ──────────────────────────────────────── */
+.nx-trace-pulse {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--accent);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent);
+  animation: nxTracePulse 1.35s ease-out infinite;
+  flex-shrink: 0;
+}
+@keyframes nxTracePulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
+  70% { box-shadow: 0 0 0 6px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+.nx-trace-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 4px;
+  flex-wrap: wrap;
+}
+.nx-trace-tag-pill {
+  font-size: 10.2px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: var(--text-secondary);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  text-transform: lowercase;
+}
+.nx-trace-step-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.nx-trace-tool-pill {
+  font-family: var(--font-mono);
+  font-size: 10.4px;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 72%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-border) 65%, transparent);
+  padding: 0 5px;
+  border-radius: 5px;
+}
+.nx-trace-dur {
+  font-family: var(--font-mono);
+  font-size: 10.3px;
+  color: var(--text-muted);
+  margin-left: auto;
+}
+.nx-trace-step-detail.clickable {
+  cursor: pointer;
+}
+.nx-trace-step-detail.clickable:not(.expanded) {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.nx-trace-raw {
+  margin: 5px 0 0;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--bg-app);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-x: auto;
+  color: var(--text-secondary);
+}
+
+/* ── Full-Parity Terminal IDE (Multi-Tab, Runtime Strip, Live Preview) ─────── */
+.nx-term-tabstrip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-surface) 92%, var(--bg-app) 8%);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.nx-term-tabstrip::-webkit-scrollbar { display: none; }
+.nx-term-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.nx-term-tab {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.nx-term-tab.active {
+  background: var(--bg-elevated);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+.nx-term-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 11.8px;
+  font-weight: 560;
+  padding: 4px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.nx-term-tab-x {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 6px 4px 0;
+  cursor: pointer;
+}
+.nx-term-tab-x:hover { color: var(--err); }
+.nx-term-tab-add {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px dashed var(--border-strong);
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.nx-term-tab-add:hover { color: var(--text-primary); border-color: var(--accent); }
+.nx-term-stack {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.nx-term-pkg-pill {
+  font-family: var(--font-mono);
+  font-size: 10.2px;
+  color: var(--text-muted);
+  background: var(--bg-app);
+  border: 1px solid var(--border);
+  padding: 2px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.nx-term-plan-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--accent-border);
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--bg-surface) 45%);
+}
+.nx-term-ec.step {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 75%, transparent);
+}
+.nx-term-ide-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-surface);
+}
+.nx-term-ide-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 8px 6px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.8px;
+  font-weight: 560;
+  cursor: pointer;
+}
+.nx-term-ide-tab.active {
+  color: var(--text-primary);
+  border-bottom-color: var(--accent);
+}
+.nx-term-preview-wrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.nx-term-preview-stage {
+  flex: 1;
+  min-height: 240px;
+  padding: 8px;
+  background: var(--bg-app);
+  display: flex;
+  justify-content: center;
+  overflow: auto;
+}
+.nx-term-preview-frame {
+  width: 100%;
+  height: 100%;
+  min-height: 240px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #ffffff;
+}
+.nx-term-preview-stage.mobile .nx-term-preview-frame {
+  width: 390px;
+  max-width: 100%;
+}
+
+/* Ironclad outline-free wrapped inputs */
+:is(.nx-composer textarea, .nx-term-input, .nx-term-agent-input, .nx-term-editor-area, .nx-term-editor-name, .nx-cmd-input):focus,
+:is(.nx-composer textarea, .nx-term-input, .nx-term-agent-input, .nx-term-editor-area, .nx-term-editor-name, .nx-cmd-input):focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}
+.nx-input:focus,
+.nx-select:focus,
+.nx-textarea:focus {
+  outline: none !important;
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--border-strong));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}

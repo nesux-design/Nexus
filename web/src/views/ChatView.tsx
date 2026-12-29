@@ -743,8 +743,6 @@ export function ChatView({
       text = "[DIFF MODE — Output a clean unified git diff (```diff) with minimal surgical changes and a short summary.]\n\n" + text.replace(/^\/diff\s+/i, "");
     } else if (!rawText && selectedQuickTool && !text.startsWith("/")) {
       text = QUICK_TOOL_META[selectedQuickTool].prefix + text;
-    } else if (!rawText && selectedApp && !text.startsWith("/")) {
-      text = `Use ${selectedApp.name}: ` + text;
     } else if (!rawText && agentWorkflow !== "ask" && !text.startsWith("/")) {
       text = WORKFLOW_PREFIXES[agentWorkflow] + text;
     }
@@ -763,11 +761,11 @@ export function ChatView({
     else if (text.startsWith("/terminal ")) { activeMode = "terminal"; text = text.slice(10).trim(); }
 
     const editTargetId = !rawText ? editingMsgId : null;
+    const activeAppSnap = !rawText ? selectedApp : null;
     if (!rawText) {
       setInput("");
       setAttachment(null);
       setSelectedQuickTool(null);
-      setSelectedApp(null);
       if (editingMsgId) setEditingMsgId(null);
     }
     setOptsOpen(false);
@@ -806,9 +804,10 @@ export function ChatView({
     const t0 = Date.now();
     streamStartRef.current[aiId] = t0;
 
-    // Integrated Antigravity / Codex / Code Interpreter Terminal Agent inside Chat
+    // Integrated NEXUS Terminal Agent inside Chat
     if (
       !activeAttachment &&
+      !activeAppSnap &&
       prefs.terminalEnabled !== false &&
       (activeMode === "terminal" || (activeMode === "chat" && shouldAutoRunTerminalInChat(text)))
     ) {
@@ -988,6 +987,7 @@ export function ChatView({
     }
 
     try {
+      let lastStepAt = t0;
       await streamChatSSE(
         {
           message: text,
@@ -1006,12 +1006,23 @@ export function ChatView({
           searchRegion: prefs.searchRegion,
           speedMode,
           orchestrator,
+          mcpConnector: activeAppSnap?.id || undefined,
+          mcpConnectorName: activeAppSnap?.name || undefined,
           image: activeAttachment?.kind === "image" ? activeAttachment.dataUrl : null
         },
         {
           onThinking: (stepText) => {
             if (!streamStartRef.current[aiId]) streamStartRef.current[aiId] = t0;
-            const parsed = parseThinkingStep(stepText);
+            const now = Date.now();
+            const stepDur = Math.max(0, now - lastStepAt);
+            lastStepAt = now;
+            const parsed = {
+              ...parseThinkingStep(stepText),
+              durationMs: stepDur >= 80 ? stepDur : undefined,
+              ...(activeAppSnap && /mcp|connection|running|retrying|authoriz|tool/i.test(stepText)
+                ? { connector: activeAppSnap.id, tag: "MCP" }
+                : {})
+            };
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === aiId
@@ -1863,18 +1874,6 @@ export function ChatView({
                 </span>
               )}
             </button>
-            {selectedApp && (
-              <button
-                type="button"
-                className="nx-active-mode-pill"
-                title={`Clear ${selectedApp.name}`}
-                onClick={() => setSelectedApp(null)}
-              >
-                <ConnectorLogo id={selectedApp.id} name={selectedApp.name} mcpUrl={selectedApp.mcpUrl} size={15} />
-                <span>{selectedApp.name}</span>
-                <X size={11} />
-              </button>
-            )}
             {selectedQuickTool && (() => {
               const qt = QUICK_TOOL_META[selectedQuickTool];
               const QIcon = qt.Icon;

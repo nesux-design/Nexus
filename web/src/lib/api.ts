@@ -245,6 +245,8 @@ export async function streamChatSSE(
     searchRegion?: "in" | "global";
     speedMode?: "standard" | "fast" | "ultrafast";
     orchestrator?: boolean;
+    mcpConnector?: string;
+    mcpConnectorName?: string;
   },
   cb: StreamCallbacks,
   signal?: AbortSignal
@@ -286,6 +288,8 @@ export async function streamChatSSE(
   if (opts.targetLanguage && opts.targetLanguage !== "auto") body.targetLanguage = opts.targetLanguage;
   if (opts.projectId) body.projectId = opts.projectId;
   if (opts.skillId) body.skillId = opts.skillId;
+  if (opts.mcpConnector) body.mcpConnector = opts.mcpConnector;
+  if (opts.mcpConnectorName) body.mcpConnectorName = opts.mcpConnectorName;
 
   const extraHdr: Record<string, string> = {
     Accept: "text/event-stream, application/json",

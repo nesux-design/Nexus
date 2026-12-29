@@ -7966,9 +7966,12 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
       }
       // PHASE_B_DAY35 - stream path MCP force-route parity with non-stream
       try {
-        const _isAuthVerifyMsg = !_preIsWebSearchReq && /\b(maine|i(?:'ve| have)?|just|abhi)\s+(?:authorize|authorise|connect)\w*|\b(?:authorize|authorise)\s+(?:kar\s*diya|ho\s*gaya|done|complete\w*)\b|\bcheck\s+(?:connection|mcp\s+status)\b/i.test(_preMsgLower);
-        const _hasRealAccountIntent = /\b(mcp|connector|whoami|identity|(?:my|mera)\s+(?:[a-z0-9._-]+\s+)?account|mere\s+(?:[a-z0-9._-]+\s+)?(?:account|repos?|repositories|workers?|scripts?|sites?|zones?|domains?|dns|records?|buckets?|namespaces?|vectorize|issues?|tasks?|projects?|pages?|designs?|invoices?|deploys?|deployments?|kv|d1|r2|databases?|tables?|channels?|emails?|inbox|drive|calendar|bugs?|errors?)|meri\s+(?:[a-z0-9._-]+\s+)?(?:repos?|repositories|sites?|zones?|domains?|issues?|tasks?|projects?|pages?|designs?|invoices?|tables?|channels?|emails?|drive|calendar)|my\s+(?:[a-z0-9._-]+\s+)?(?:account|repos?|repositories|workers?|scripts?|sites?|zones?|domains?|dns|records?|buckets?|namespaces?|vectorize|issues?|tasks?|projects?|pages?|designs?|invoices?|deploys?|deployments?|kv|d1|r2|databases?|tables?|channels?|emails?|inbox|drive|calendar|bugs?|errors?)|connected|am\s+i\s+connected|is\s+\w+\s+connected|authorize|authorise|access\s+kar|check\s+connection|developer\s+docs|api\s+reference)\b/i.test(_preMsgLower);
-        const _needsMcpLookup = !_preSkipRouters && !_preIsPureCode && !_preIsWebSearchReq && (_isAuthVerifyMsg || _hasRealAccountIntent);
+        const _explicitMcpRaw = String(options.mcpConnector || "").trim();
+        const _explicitMcpId = _explicitMcpRaw ? _explicitMcpRaw.replace(/^custom:/i, "custom/") : "";
+        const _explicitMcpLabel = String(options.mcpConnectorName || "").trim();
+        const _isAuthVerifyMsg = !_explicitMcpId && !_preIsWebSearchReq && /\b(maine|i(?:'ve| have)?|just|abhi)\s+(?:authorize|authorise|connect)\w*|\b(?:authorize|authorise)\s+(?:kar\s*diya|ho\s*gaya|done|complete\w*)\b|\bcheck\s+(?:connection|mcp\s+status)\b/i.test(_preMsgLower);
+        const _hasRealAccountIntent = Boolean(_explicitMcpId) || /\b(mcp|connector|whoami|identity|(?:my|mera)\s+(?:[a-z0-9._-]+\s+)?account|mere\s+(?:[a-z0-9._-]+\s+)?(?:account|repos?|repositories|workers?|scripts?|sites?|zones?|domains?|dns|records?|buckets?|namespaces?|vectorize|issues?|tasks?|projects?|pages?|designs?|invoices?|deploys?|deployments?|kv|d1|r2|databases?|tables?|channels?|emails?|inbox|drive|calendar|bugs?|errors?)|meri\s+(?:[a-z0-9._-]+\s+)?(?:repos?|repositories|sites?|zones?|domains?|issues?|tasks?|projects?|pages?|designs?|invoices?|tables?|channels?|emails?|drive|calendar)|my\s+(?:[a-z0-9._-]+\s+)?(?:account|repos?|repositories|workers?|scripts?|sites?|zones?|domains?|dns|records?|buckets?|namespaces?|vectorize|issues?|tasks?|projects?|pages?|designs?|invoices?|deploys?|deployments?|kv|d1|r2|databases?|tables?|channels?|emails?|inbox|drive|calendar|bugs?|errors?)|connected|am\s+i\s+connected|is\s+\w+\s+connected|authorize|authorise|access\s+kar|check\s+connection|developer\s+docs|api\s+reference)\b/i.test(_preMsgLower);
+        const _needsMcpLookup = Boolean(_explicitMcpId) || (!_preSkipRouters && !_preIsPureCode && !_preIsWebSearchReq && (_isAuthVerifyMsg || _hasRealAccountIntent));
         if (_needsMcpLookup && userId && userId !== "anonymous" && typeof loadMcpToolsForUser === "function" && typeof matchMcpFromMessage === "function" && typeof callMcpTool === "function") {
           const _mcpPatterns = [
             ["cloudflare", /\bcloudflare\b/i], ["github", /\bgithub\b/i], ["vercel", /\bvercel\b/i],
@@ -7981,8 +7984,10 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
             ["gmail", /\bgmail\b/i], ["youcom", /\byou\.?com\b/i], ["tinyfish", /\btinyfish\b/i],
             ["twitter", /\b(twitter|x\s+mcp)\b/i], ["zoom", /\bzoom\b/i], ["salesforce", /\bsalesforce\b/i]
           ];
-          const _namedIds = _mcpPatterns.filter(([, re]) => re.test(String(message || ""))).map(([id]) => id);
-          const _niceName = (cid) => (MCP_GATEWAY_CONNECTORS?.[cid]?.shortName || MCP_GATEWAY_CONNECTORS?.[cid]?.name?.replace(/\s*(API\s*)?MCP$/i, "") || cid);
+          const _namedIds = _explicitMcpId
+            ? [_explicitMcpId]
+            : _mcpPatterns.filter(([, re]) => re.test(String(message || ""))).map(([id]) => id);
+          const _niceName = (cid) => (_explicitMcpLabel && cid === _explicitMcpId) ? _explicitMcpLabel : (MCP_GATEWAY_CONNECTORS?.[cid]?.shortName || MCP_GATEWAY_CONNECTORS?.[cid]?.name?.replace(/\s*(API\s*)?MCP$/i, "") || String(cid).replace(/^custom\//i, ""));
 
           // Fast path: user says "Maine authorize kar diya" / "check connection" -> check REAL live token state
           if (_isAuthVerifyMsg) {
@@ -8029,16 +8034,16 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
           }
 
           const _streamMcpMsg = String(message || "").toLowerCase();
-          const _streamIsResearch = options.deepResearch === true || _preIsWebSearchReq || /\b(vs\.?|versus|compare|comparison|difference between|deep research|research report|explain|what is|how does|tutorial|guide|pros and cons|pricing|fees)\b/i.test(_streamMcpMsg);
-          const _streamWantsCaps = _namedIds.length > 0 && /\b(mcp|connector)\b/i.test(_streamMcpMsg) && /\b(kya\s+kya|what\s+can\s+you\s+do|which\s+tools|available\s+tools|list\s+tools|capabilities|features|se\s+kya)\b/i.test(_streamMcpMsg);
-          const _streamHasAccountIntent = _streamWantsCaps || _hasRealAccountIntent;
-          const _streamAllowMcpProbe = !_preIsWebSearchReq && (!_streamIsResearch || _streamWantsCaps || /\b(whoami|my account|mera account|am i connected|is \w+ connected|check connection)\b/i.test(_streamMcpMsg)) && _streamHasAccountIntent;
+          const _streamIsResearch = !_explicitMcpId && (options.deepResearch === true || _preIsWebSearchReq || /\b(vs\.?|versus|compare|comparison|difference between|deep research|research report|explain|what is|how does|tutorial|guide|pros and cons|pricing|fees)\b/i.test(_streamMcpMsg));
+          const _streamWantsCaps = _namedIds.length > 0 && (Boolean(_explicitMcpId) || /\b(mcp|connector)\b/i.test(_streamMcpMsg)) && /\b(kya\s+kya|what\s+can\s+you\s+do|which\s+tools|available\s+tools|list\s+tools|capabilities|features|se\s+kya)\b/i.test(_streamMcpMsg);
+          const _streamHasAccountIntent = Boolean(_explicitMcpId) || _streamWantsCaps || _hasRealAccountIntent;
+          const _streamAllowMcpProbe = Boolean(_explicitMcpId) || (!_preIsWebSearchReq && (!_streamIsResearch || _streamWantsCaps || /\b(whoami|my account|mera account|am i connected|is \w+ connected|check connection)\b/i.test(_streamMcpMsg)) && _streamHasAccountIntent);
 
           let mcpTools = [];
           let streamForcedConnector = null;
           let streamForcedTool = null;
 
-          // If user specifically asks "what can you do with netlify mcp" / names a connector, probe it directly first!
+          // Probe the selected or mentioned connector directly first (supports built-in & custom/<id>)!
           if (_streamAllowMcpProbe && _namedIds.length > 0 && typeof listMcpTools === "function") {
             const targetId = _namedIds[0];
             ultra.thinking("Checking " + _niceName(targetId) + " connection");
@@ -8058,8 +8063,8 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
                 ultra.done(reply, {
                   intent: "execute_mcp",
                   thinking_steps: [
-                    { title: "MCP connected", detail: _niceName(targetId), status: "done" },
-                    { title: "Loaded tools", detail: `${res.tools.length} live tools`, status: "done" }
+                    { title: "MCP connected", detail: _niceName(targetId), connector: targetId, tag: "MCP", status: "done" },
+                    { title: "Loaded live tools", detail: `${res.tools.length} tools ready`, connector: targetId, status: "done" }
                   ],
                   mcp: { connector: targetId, connector_name: _niceName(targetId), connected: true, toolCount: res.tools.length },
                   model: "mcp"
@@ -8107,8 +8112,8 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
             ultra.done(msg, {
               intent: "execute_mcp",
               thinking_steps: [
-                { title: "Checked connection", detail: cname, status: "done" },
-                { title: "Authorization needed", detail: statusInfo?.lastError?.message || "Sign in with provider", status: "blocked" }
+                { title: "Checked connection", detail: cname, connector: streamForcedConnector, status: "done" },
+                { title: "Authorization needed", detail: statusInfo?.lastError?.message || "Sign in with provider", connector: streamForcedConnector, status: "blocked" }
               ],
               mcp: { connector: streamForcedConnector, connector_name: cname, tool: streamForcedTool, oauth_required: true, authorize_url: authUrl, lastError: statusInfo?.lastError || null },
               model: "mcp"
@@ -8116,7 +8121,9 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
             return;
           }
 
-          const forcedMcp = _streamAllowMcpProbe ? matchMcpFromMessage(message, mcpTools) : null;
+          const forcedMcp = _streamAllowMcpProbe
+            ? matchMcpFromMessage(message, mcpTools, _explicitMcpId ? { preferredConnector: _explicitMcpId } : {})
+            : null;
           if (forcedMcp && forcedMcp.connector && forcedMcp.name) {
             const cname = _niceName(forcedMcp.connector);
             let targetTool = forcedMcp.name;
@@ -8124,7 +8131,8 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
               ? extractMcpToolArgs(message, forcedMcp.connector, targetTool, forcedMcp.inputSchema)
               : {};
             const runMcpPlanner = (p) => callGeminiOrGroq(p, [{ role: "user", content: p }], { temperature: 0.1, maxTokens: 1200, fast: true, useWebSearch: false });
-            if (typeof hasMissingRequiredMcpArgs === "function" && hasMissingRequiredMcpArgs(toolArgs, forcedMcp.inputSchema) && typeof buildMcpArgsViaLLM === "function") {
+            const shouldLlmPick = (Boolean(_explicitMcpId) && mcpTools.length > 1) || (typeof hasMissingRequiredMcpArgs === "function" && hasMissingRequiredMcpArgs(toolArgs, forcedMcp.inputSchema));
+            if (shouldLlmPick && typeof buildMcpArgsViaLLM === "function") {
               ultra.thinking("Preparing arguments for " + cname + " · " + targetTool);
               const planned = await buildMcpArgsViaLLM(message, forcedMcp.connector, mcpTools, runMcpPlanner, forcedMcp);
               if (planned && planned.tool && planned.arguments) {
@@ -8140,7 +8148,7 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
               if (userId !== "anonymous") await addMessage(env2, ip, userId, sessionId, message, confirmMsg, false);
               ultra.done(confirmMsg, {
                 intent: "execute_mcp",
-                thinking_steps: [{ title: "Safety check", detail: `${cname}.${targetTool} is destructive`, status: "blocked" }],
+                thinking_steps: [{ title: "Safety check", detail: `${cname}.${targetTool} is destructive`, connector: forcedMcp.connector, tool: targetTool, status: "blocked" }],
                 mcp: {
                   connector: forcedMcp.connector,
                   connector_name: cname,
@@ -8154,6 +8162,7 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
               return;
             }
             ultra.thinking("Running " + cname + " · " + targetTool);
+            const _mcpT0 = Date.now();
             let mcpResult = { success: false, error: "call failed" };
             try {
               mcpResult = await callMcpTool(env2, userId, forcedMcp.connector, targetTool, toolArgs);
@@ -8181,8 +8190,10 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
                 }
               }
             }
+            const _mcpMs = Date.now() - _mcpT0;
+            const _argsPreview = Object.keys(toolArgs || {}).length ? JSON.stringify(toolArgs).slice(0, 120) : "";
             const steps = typeof buildMcpThinkingSteps === "function"
-              ? buildMcpThinkingSteps({ message, connector: forcedMcp.connector, tool: targetTool, result: mcpResult })
+              ? buildMcpThinkingSteps({ message, connector: forcedMcp.connector, tool: targetTool, result: mcpResult, durationMs: _mcpMs, argsPreview: _argsPreview })
               : [];
             if (mcpResult && mcpResult.oauth_required) {
               const authUrl = await resolveMcpAuthorizeUrl(env2, userId, forcedMcp.connector, mcpResult);
@@ -12191,7 +12202,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     } catch (streamCtxErr) {
       console.error("stream context enrich", streamCtxErr && streamCtxErr.message);
     }
-    const { stream, processPromise } = await ultimateChatHandler(env2, message, context, auth.userId, sessionId, ip, streamMode, { ctx, searchMode: _searchMode, searchRegion: _searchRegion, memoriesUsed: _sMemUsed, memoryPreview: _sMemPreview, image: image || null, memoryAlreadyInjected: true, deepResearch: body.deepResearch === true || body.mode === "deep_research", style: effectiveStyle, effort: responseEffort, speedMode, orchestrator: orchestratorMode, activeSkill: _activeSkillMeta, temporary: isTemporaryChat, autoRoute: body.autoRoute !== false, autoClarify: body.autoClarify !== false, asCanvas: body.asCanvas !== false, hasProject: !!body.projectId, hasClarifyAnswers: !!body.clarifyAnswers, isAdmin: isVerifiedAdminAuth(auth), quota: usageCheck, conversationId: _sConvMeta ? _sConvMeta.id : null, conversationTitle: _sConvMeta ? _sConvMeta.title : null, existingMessages: _sConvMeta ? _sConvMeta.msgs : [], supabase: auth.supabase || null });
+    const { stream, processPromise } = await ultimateChatHandler(env2, message, context, auth.userId, sessionId, ip, streamMode, { ctx, searchMode: _searchMode, searchRegion: _searchRegion, memoriesUsed: _sMemUsed, memoryPreview: _sMemPreview, image: image || null, memoryAlreadyInjected: true, deepResearch: body.deepResearch === true || body.mode === "deep_research", style: effectiveStyle, effort: responseEffort, speedMode, orchestrator: orchestratorMode, activeSkill: _activeSkillMeta, mcpConnector: body.mcpConnector || body.connector || null, mcpConnectorName: body.mcpConnectorName || null, temporary: isTemporaryChat, autoRoute: body.autoRoute !== false, autoClarify: body.autoClarify !== false, asCanvas: body.asCanvas !== false, hasProject: !!body.projectId, hasClarifyAnswers: !!body.clarifyAnswers, isAdmin: isVerifiedAdminAuth(auth), quota: usageCheck, conversationId: _sConvMeta ? _sConvMeta.id : null, conversationTitle: _sConvMeta ? _sConvMeta.title : null, existingMessages: _sConvMeta ? _sConvMeta.msgs : [], supabase: auth.supabase || null });
     ctx.waitUntil(processPromise);
     return new Response(stream, { headers: { ...CORS_HEADERS, "Content-Type": "text/event-stream", "Cache-Control": "no-cache", "Connection": "keep-alive", "X-Stream-Mode": streamMode, "X-Schema-Version": "2", ...rateLimitHeaders(typeof globalThis !== "undefined" ? globalThis.__nexusLastRateLimit : null) } });
   }

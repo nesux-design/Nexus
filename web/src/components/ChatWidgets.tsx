@@ -119,6 +119,12 @@ export function TerminalApprovalCard({
   );
 }
 
+function formatDuration(ms?: number): string {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) return "";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
 export function ThinkingTimeline({
   steps,
   defaultOpen = false,
@@ -136,6 +142,7 @@ export function ThinkingTimeline({
 }) {
   const hasTerminal = steps.some((s) => Boolean(s.terminal));
   const [open, setOpen] = useState(defaultOpen || streaming || (hasTerminal && showTerminalOutput));
+  const [expandedIdx, setExpandedIdx] = useState<number | null>(null);
   const [liveMs, setLiveMs] = useState(0);
 
   useEffect(() => {
@@ -157,6 +164,16 @@ export function ThinkingTimeline({
   const hasBlocked = steps.some((s) => s.status === "blocked");
   const hasError = steps.some((s) => s.status === "error");
 
+  const summaryTags: string[] = [];
+  for (const s of steps) {
+    const t = s.connector
+      ? String(s.connector).replace(/^custom[/:]/i, "")
+      : s.terminal
+        ? "terminal"
+        : s.tag || "";
+    if (t && !summaryTags.includes(t) && summaryTags.length < 3) summaryTags.push(t);
+  }
+
   const headerLabel = streaming
     ? `${lastStep?.title && lastStep.title !== "Thinking" ? lastStep.title : "Thinking"}…${secs ? ` ${secs}` : ""}`
     : secs
@@ -168,7 +185,7 @@ export function ThinkingTimeline({
       <button className="nx-trace-toggle" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
         <span className="nx-trace-lead">
           {streaming ? (
-            <Loader2 size={13} className="nx-spin" color="var(--accent)" />
+            <span className="nx-trace-pulse" aria-hidden="true" />
           ) : hasError ? (
             <XCircle size={13} color="var(--err)" />
           ) : hasBlocked ? (
@@ -177,8 +194,18 @@ export function ThinkingTimeline({
             <CheckCircle2 size={13} color="var(--ok)" />
           )}
           <span className="nx-trace-title">{headerLabel}</span>
+          {!open && summaryTags.length > 0 && (
+            <span className="nx-trace-tags">
+              {summaryTags.map((tg) => (
+                <span key={tg} className="nx-trace-tag-pill">{tg}</span>
+              ))}
+            </span>
+          )}
         </span>
-        {open ? <ChevronDown size={14} color="var(--text-muted)" /> : <ChevronRight size={14} color="var(--text-muted)" />}
+        <span className="nx-row-nowrap" style={{ gap: 6, flexShrink: 0 }}>
+          {streaming && <Loader2 size={12} className="nx-spin" color="var(--accent)" />}
+          {open ? <ChevronDown size={14} color="var(--text-muted)" /> : <ChevronRight size={14} color="var(--text-muted)" />}
+        </span>
       </button>
       <div className={`nx-trace-collapse${open ? " open" : ""}`}>
         <div className="nx-trace-inner">
@@ -187,14 +214,33 @@ export function ThinkingTimeline({
               const { Icon } = stepMeta(s);
               const isLast = i === steps.length - 1;
               const st = s.status || (streaming && isLast ? "running" : "done");
+              const dur = formatDuration(s.durationMs || s.terminal?.durationMs);
+              const hasMore = Boolean(s.raw) || (s.detail && s.detail.length > 96);
+              const isExp = expandedIdx === i;
               return (
                 <div className={`nx-trace-step st-${st}`} key={i}>
                   <span className="nx-trace-node">
-                    <Icon size={12} />
+                    {s.connector ? (
+                      <ConnectorLogo id={s.connector} name={s.connector} size={16} />
+                    ) : (
+                      <Icon size={12} />
+                    )}
                   </span>
                   <div className="nx-trace-body">
-                    <div className="nx-trace-step-title">{s.title || `Step ${i + 1}`}</div>
-                    {s.detail && !s.terminal && <div className="nx-trace-step-detail">{s.detail}</div>}
+                    <div className="nx-trace-step-head">
+                      <span className="nx-trace-step-title">{s.title || `Step ${i + 1}`}</span>
+                      {s.tool && <code className="nx-trace-tool-pill">{s.tool}</code>}
+                      {dur && <span className="nx-trace-dur">{dur}</span>}
+                    </div>
+                    {s.detail && !s.terminal && (
+                      <div
+                        className={`nx-trace-step-detail${hasMore ? " clickable" : ""}${isExp ? " expanded" : ""}`}
+                        onClick={hasMore ? () => setExpandedIdx(isExp ? null : i) : undefined}
+                      >
+                        {s.detail}
+                      </div>
+                    )}
+                    {isExp && s.raw && <pre className="nx-trace-raw">{s.raw}</pre>}
                     {s.terminal && <TerminalRunBlock run={s.terminal} defaultOpen={showTerminalOutput} />}
                   </div>
                   <span className="nx-trace-status">

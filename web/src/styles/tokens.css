@@ -337,9 +337,12 @@ select {
   color: inherit;
 }
 
-:is(button, a, input, textarea, select, [tabindex]):focus-visible {
-  outline: 2px solid var(--accent);
+:is(button, a, [tabindex]):focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 72%, transparent);
   outline-offset: 2px;
+}
+:is(input, textarea, select):focus-visible {
+  outline: none;
 }
 
 * {

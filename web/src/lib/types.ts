@@ -34,6 +34,11 @@ export interface ThinkingStep {
   title?: string;
   detail?: string;
   status?: string;
+  durationMs?: number;
+  connector?: string;
+  tool?: string;
+  tag?: string;
+  raw?: string;
   terminal?: TerminalStepTrace;
 }
 

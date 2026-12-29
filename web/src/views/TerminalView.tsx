@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  AlertTriangle, Bot, Check, Cloud, Copy, Download, FileCode2, Folder, FolderOpen,
-  Laptop, Loader2, Play, Plus, RefreshCw, RotateCcw, Send, ShieldAlert, Square,
-  TerminalSquare, Trash2, X
+  AlertTriangle, Bot, Check, Cloud, Copy, Download, Eye, FileCode2, Folder, FolderOpen,
+  Laptop, Loader2, Monitor, Play, Plus, RefreshCw, RotateCcw, Send, ShieldAlert,
+  Smartphone, Sparkles, Square, TerminalSquare, Trash2, Wrench, X
 } from "lucide-react";
 import { api, downloadMediaUrl, downloadTextFile, uid } from "../lib/api";
 import { type FsEntry, classifyTerminalCommand } from "../lib/browserShell";
@@ -26,7 +26,17 @@ interface LogEntry {
   runtime?: "browser" | "cloud";
   text?: string;
   thought?: string;
+  stepNum?: number;
+  maxSteps?: number;
   images?: Array<{ name: string; dataUrl: string }>;
+}
+
+interface ShellTab {
+  id: string;
+  title: string;
+  cwd: string;
+  logs: LogEntry[];
+  history: string[];
 }
 
 interface PendingApproval {
@@ -50,6 +60,12 @@ interface CloudInfo {
   hasToken: boolean;
 }
 
+const KNOWN_CMDS = [
+  "ls", "cd", "pwd", "cat", "head", "tail", "grep", "find", "wc", "sort", "uniq",
+  "echo", "touch", "mkdir", "rm", "cp", "mv", "sed", "awk", "jq", "tree", "env",
+  "clear", "help", "history", "python3", "python", "pip", "node", "sqlite3", "curl", "whoami", "date"
+];
+
 const STARTER_CHIPS = [
   "ls -la",
   "python3 hello.py",
@@ -59,42 +75,95 @@ const STARTER_CHIPS = [
 
 const AGENT_CHIPS = [
   "Analyze sales.csv with pandas, plot a bar chart, and summarize",
-  "Create a fib.py script and run it for n=12",
-  "Read demo.json and list all configured runtimes"
+  "Create a responsive index.html dashboard and verify it",
+  "Create a fib.py script and run it for n=12"
 ];
+
+const RUNTIME_PILLS_BROWSER = [
+  "POSIX Shell", "Python 3.12", "numpy · pandas · matplotlib", "Node/JS", "jq", "sqlite3"
+];
+
+const RUNTIME_PILLS_CLOUD = [
+  "Ubuntu Bash", "git", "Node 22 · pnpm", "Python 3 · pip · pytest", "ffmpeg", "gcc"
+];
+
+function createTab(num: number): ShellTab {
+  return { id: uid("sh"), title: `Shell ${num}`, cwd: "/workspace", logs: [], history: [] };
+}
 
 export function TerminalView({ sessionId, toast }: Props) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const cmdInputRef = useRef<HTMLInputElement | null>(null);
   const abortRef = useRef(false);
 
   const [runtime, setRuntime] = useState<"browser" | "cloud">("browser");
   const [cloudInfo, setCloudInfo] = useState<CloudInfo>({ configured: false, host: null, hasToken: false });
-  const [cwd, setCwd] = useState("/workspace");
-  const [logs, setLogs] = useState<LogEntry[]>([]);
+
+  // Multi-tab shell sessions
+  const [tabs, setTabs] = useState<ShellTab[]>(() => [createTab(1)]);
+  const [activeTabId, setActiveTabId] = useState<string>(() => "");
+  const tabCounterRef = useRef(1);
+  const activeTab = tabs.find((t) => t.id === activeTabId) || tabs[0];
+  const cwd = activeTab?.cwd || "/workspace";
+  const logs = activeTab?.logs || [];
+
   const [cmdInput, setCmdInput] = useState("");
   const [histIdx, setHistIdx] = useState(-1);
   const [running, setRunning] = useState(false);
   const [agentGoal, setAgentGoal] = useState("");
   const [agentStep, setAgentStep] = useState<string | null>(null);
+  const [agentTrace, setAgentTrace] = useState<{ goal: string; step: number; maxSteps: number; lastThought?: string } | null>(null);
   const [approval, setApproval] = useState<PendingApproval | null>(null);
 
+  // Right IDE Pane: Files | Editor | Live Preview
   const [showFiles, setShowFiles] = useState(() => window.innerWidth > 980);
+  const [ideTab, setIdeTab] = useState<"files" | "editor" | "preview">("files");
   const [files, setFiles] = useState<FsEntry[]>([]);
   const [editingFile, setEditingFile] = useState<{ path: string; content: string } | null>(null);
+  const [previewPath, setPreviewPath] = useState<string>("");
+  const [previewHtml, setPreviewHtml] = useState<string>("");
+  const [previewMobile, setPreviewMobile] = useState(false);
+  const [previewKey, setPreviewKey] = useState(0);
+
   const [showCloudModal, setShowCloudModal] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!activeTabId && tabs[0]) setActiveTabId(tabs[0].id);
+  }, [activeTabId, tabs]);
+
+  const updateActiveTab = useCallback((fn: (t: ShellTab) => ShellTab) => {
+    setTabs((prev) => {
+      const targetId = activeTabId || prev[0]?.id;
+      return prev.map((t) => (t.id === targetId ? fn(t) : t));
+    });
+  }, [activeTabId]);
+
+  const appendLog = useCallback((entry: LogEntry) => {
+    updateActiveTab((t) => ({ ...t, logs: [...t.logs, entry] }));
+  }, [updateActiveTab]);
 
   const refreshFiles = useCallback(async (mode = runtime) => {
     if (mode === "browser") {
       await sharedBrowserShell.init();
-      setFiles(sharedBrowserShell.fs.listWorkspaceEntries("/workspace"));
+      const entries = sharedBrowserShell.fs.listWorkspaceEntries("/workspace");
+      setFiles(entries);
+      if (!previewPath) {
+        const htmlFile = entries.find((e) => e.type === "file" && /\.html?$/i.test(e.path));
+        if (htmlFile) {
+          setPreviewPath(htmlFile.path);
+          setPreviewHtml(sharedBrowserShell.fs.readFile(htmlFile.path) || "");
+        }
+      } else if (sharedBrowserShell.fs.readFile(previewPath) != null) {
+        setPreviewHtml(sharedBrowserShell.fs.readFile(previewPath) || "");
+      }
       return;
     }
     try {
       const d = await api({ action: "terminal_files", op: "list", sessionId });
       if (d?.success && Array.isArray(d.files)) setFiles(d.files);
     } catch {}
-  }, [runtime, sessionId]);
+  }, [previewPath, runtime, sessionId]);
 
   const loadStatus = useCallback(async () => {
     try {
@@ -106,9 +175,10 @@ export function TerminalView({ sessionId, toast }: Props) {
   useEffect(() => {
     void loadStatus();
     void sharedBrowserShell.init().then(() => {
-      setCwd(sharedBrowserShell.cwd || "/workspace");
+      updateActiveTab((t) => ({ ...t, cwd: sharedBrowserShell.cwd || "/workspace" }));
       setFiles(sharedBrowserShell.fs.listWorkspaceEntries("/workspace"));
     });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadStatus]);
 
   useEffect(() => {
@@ -123,28 +193,43 @@ export function TerminalView({ sessionId, toast }: Props) {
 
   const executeSingleCommand = useCallback(async (
     command: string,
-    opts?: { approveDangerous?: boolean; forceRuntime?: "browser" | "cloud" }
+    opts?: { approveDangerous?: boolean; forceRuntime?: "browser" | "cloud"; stepNum?: number; maxSteps?: number }
   ): Promise<{ stdout: string; stderr: string; exitCode: number; cwd: string; blocked?: boolean; needsApproval?: boolean; reason?: string }> => {
     const mode = opts?.forceRuntime || runtime;
     const risk = classifyTerminalCommand(command);
     if (risk.risk === "blocked") {
-      setLogs((prev) => [...prev, { id: uid("l"), kind: "error", command, cwd, stderr: `Blocked: ${risk.reason}`, exitCode: 126, runtime: mode }]);
+      appendLog({ id: uid("l"), kind: "error", command, cwd, stderr: `Blocked: ${risk.reason}`, exitCode: 126, runtime: mode, stepNum: opts?.stepNum, maxSteps: opts?.maxSteps });
       return { stdout: "", stderr: `Blocked: ${risk.reason}`, exitCode: 126, cwd, blocked: true, reason: risk.reason };
     }
     if (risk.risk === "dangerous" && !opts?.approveDangerous) {
       return { stdout: "", stderr: `Approval required: ${risk.reason}`, exitCode: 0, cwd, needsApproval: true, reason: risk.reason };
     }
 
+    updateActiveTab((t) => ({
+      ...t,
+      history: t.history[t.history.length - 1] === command ? t.history : [...t.history, command].slice(-80)
+    }));
+
     if (mode === "browser") {
       const r = await sharedBrowserShell.exec(command);
-      setCwd(r.cwd);
+      updateActiveTab((t) => ({ ...t, cwd: r.cwd }));
       if (r.clear) {
-        setLogs([]);
+        updateActiveTab((t) => ({ ...t, logs: [] }));
       } else {
-        setLogs((prev) => [
-          ...prev,
-          { id: uid("l"), kind: "cmd", command, cwd, stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode, durationMs: r.durationMs, runtime: "browser", images: r.images }
-        ]);
+        appendLog({
+          id: uid("l"),
+          kind: "cmd",
+          command,
+          cwd,
+          stdout: r.stdout,
+          stderr: r.stderr,
+          exitCode: r.exitCode,
+          durationMs: r.durationMs,
+          runtime: "browser",
+          images: r.images,
+          stepNum: opts?.stepNum,
+          maxSteps: opts?.maxSteps
+        });
       }
       await refreshFiles("browser");
       return r;
@@ -161,20 +246,34 @@ export function TerminalView({ sessionId, toast }: Props) {
       return { stdout: "", stderr: d.error || "Approval required", exitCode: 0, cwd, needsApproval: true, reason: d.reason || d.error };
     }
     if (d?.code === "CLOUD_RUNNER_NOT_CONFIGURED") {
-      setLogs((prev) => [...prev, { id: uid("l"), kind: "error", command, cwd, stderr: d.error || "Cloud Linux runner not connected.", exitCode: 1, runtime: "cloud" }]);
+      appendLog({ id: uid("l"), kind: "error", command, cwd, stderr: d.error || "Cloud Linux runner not connected.", exitCode: 1, runtime: "cloud" });
       setShowCloudModal(true);
       return { stdout: "", stderr: d.error || "Cloud runner not connected", exitCode: 1, cwd };
     }
     const nextCwd = d?.cwd || cwd;
-    setCwd(nextCwd);
-    const out = { stdout: String(d?.stdout || ""), stderr: String(d?.stderr || (d?.success === false && d?.error ? d.error : "")), exitCode: Number(d?.exitCode ?? (d?.success ? 0 : 1)), cwd: nextCwd };
-    setLogs((prev) => [
-      ...prev,
-      { id: uid("l"), kind: "cmd", command, cwd, stdout: out.stdout, stderr: out.stderr, exitCode: out.exitCode, durationMs: d?.durationMs ?? undefined, runtime: "cloud" }
-    ]);
+    updateActiveTab((t) => ({ ...t, cwd: nextCwd }));
+    const out = {
+      stdout: String(d?.stdout || ""),
+      stderr: String(d?.stderr || (d?.success === false && d?.error ? d.error : "")),
+      exitCode: Number(d?.exitCode ?? (d?.success ? 0 : 1)),
+      cwd: nextCwd
+    };
+    appendLog({
+      id: uid("l"),
+      kind: "cmd",
+      command,
+      cwd,
+      stdout: out.stdout,
+      stderr: out.stderr,
+      exitCode: out.exitCode,
+      durationMs: d?.durationMs ?? undefined,
+      runtime: "cloud",
+      stepNum: opts?.stepNum,
+      maxSteps: opts?.maxSteps
+    });
     await refreshFiles("cloud");
     return out;
-  }, [cwd, refreshFiles, runtime, sessionId]);
+  }, [appendLog, cwd, refreshFiles, runtime, sessionId, updateActiveTab]);
 
   const handleRunManual = async (raw?: string) => {
     const cmd = String(raw ?? cmdInput).trim();
@@ -201,17 +300,19 @@ export function TerminalView({ sessionId, toast }: Props) {
     setRunning(true);
     const history = initialHistory.slice();
     const maxSteps = 8;
+    setAgentTrace({ goal: cleanGoal, step: history.length + 1, maxSteps });
     if (initialHistory.length === 0) {
-      setLogs((prev) => [...prev, { id: uid("l"), kind: "agent", text: cleanGoal, runtime }]);
+      appendLog({ id: uid("l"), kind: "agent", text: cleanGoal, runtime });
     }
 
     try {
       for (let step = history.length + 1; step <= maxSteps; step++) {
         if (abortRef.current) {
-          setLogs((prev) => [...prev, { id: uid("l"), kind: "info", text: "Stopped." }]);
+          appendLog({ id: uid("l"), kind: "info", text: "Execution stopped by user." });
           break;
         }
         setAgentStep(`Planning step ${step}/${maxSteps}…`);
+        setAgentTrace((prev) => prev ? { ...prev, step } : { goal: cleanGoal, step, maxSteps });
         const fileList = files.map((f) => f.path);
         const plan = await api({
           action: "terminal_plan",
@@ -222,18 +323,21 @@ export function TerminalView({ sessionId, toast }: Props) {
           history
         });
         if (!plan?.success) {
-          setLogs((prev) => [...prev, { id: uid("l"), kind: "error", stderr: plan?.error || "Planner failed" }]);
-          break;
-        }
-        if (plan.done || !plan.command) {
-          setLogs((prev) => [...prev, { id: uid("l"), kind: "agent", text: plan.message || "Completed.", thought: plan.thought }]);
+          appendLog({ id: uid("l"), kind: "error", stderr: plan?.error || "Planner failed" });
           break;
         }
         if (plan.thought) {
-          setLogs((prev) => [...prev, { id: uid("l"), kind: "info", text: `Step ${step}: ${plan.thought}` }]);
+          setAgentTrace((prev) => prev ? { ...prev, lastThought: plan.thought } : prev);
+        }
+        if (plan.done || !plan.command) {
+          appendLog({ id: uid("l"), kind: "agent", text: plan.message || "Completed.", thought: plan.thought });
+          break;
+        }
+        if (plan.thought) {
+          appendLog({ id: uid("l"), kind: "info", text: `Step ${step}/${maxSteps} · ${plan.thought}` });
         }
         if (plan.blocked) {
-          setLogs((prev) => [...prev, { id: uid("l"), kind: "error", command: plan.command, stderr: `Blocked: ${plan.riskReason}` }]);
+          appendLog({ id: uid("l"), kind: "error", command: plan.command, stderr: `Blocked: ${plan.riskReason}` });
           break;
         }
         if (plan.needsApproval) {
@@ -246,8 +350,8 @@ export function TerminalView({ sessionId, toast }: Props) {
           });
           break;
         }
-        setAgentStep(`Running step ${step}/${maxSteps}…`);
-        const res = await executeSingleCommand(plan.command);
+        setAgentStep(`Executing step ${step}/${maxSteps}: ${plan.command.slice(0, 44)}…`);
+        const res = await executeSingleCommand(plan.command, { stepNum: step, maxSteps });
         history.push({ command: plan.command, stdout: res.stdout, stderr: res.stderr, exitCode: res.exitCode });
         if (res.needsApproval) {
           setApproval({
@@ -262,9 +366,17 @@ export function TerminalView({ sessionId, toast }: Props) {
       }
     } finally {
       setAgentStep(null);
+      setAgentTrace(null);
       setRunning(false);
     }
-  }, [cwd, executeSingleCommand, files, runtime]);
+  }, [appendLog, cwd, executeSingleCommand, files, runtime]);
+
+  const handleFixWithAi = (entry: LogEntry) => {
+    if (running) return;
+    const errText = (entry.stderr || entry.stdout || "").slice(0, 600);
+    const goal = `This command failed with exit ${entry.exitCode ?? 1}: \`${entry.command}\`\nError output:\n${errText}\nDiagnose the root cause, fix the file/command, and re-run to verify exit 0.`;
+    void runAgentLoop(goal);
+  };
 
   const handleApprove = async () => {
     if (!approval) return;
@@ -286,13 +398,24 @@ export function TerminalView({ sessionId, toast }: Props) {
 
   const handleOpenFile = async (f: FsEntry) => {
     if (f.type === "dir") return;
+    let content = "";
     if (runtime === "browser") {
-      setEditingFile({ path: f.path, content: sharedBrowserShell.fs.readFile(f.path) ?? "" });
-      return;
+      content = sharedBrowserShell.fs.readFile(f.path) ?? "";
+    } else {
+      const d = await api({ action: "terminal_files", op: "read", path: f.path, sessionId });
+      if (!d?.success) {
+        toast(d?.error || "Could not read file", "err");
+        return;
+      }
+      content = String(d.content || "");
     }
-    const d = await api({ action: "terminal_files", op: "read", path: f.path, sessionId });
-    if (d?.success) setEditingFile({ path: f.path, content: String(d.content || "") });
-    else toast(d?.error || "Could not read file", "err");
+    setEditingFile({ path: f.path, content });
+    setIdeTab("editor");
+    setShowFiles(true);
+    if (/\.html?$/i.test(f.path)) {
+      setPreviewPath(f.path);
+      setPreviewHtml(content);
+    }
   };
 
   const handleSaveFile = async () => {
@@ -300,6 +423,11 @@ export function TerminalView({ sessionId, toast }: Props) {
     if (runtime === "browser") {
       sharedBrowserShell.fs.writeFile(editingFile.path, editingFile.content);
       toast(`Saved ${editingFile.path.split("/").pop()}`, "ok");
+      if (/\.html?$/i.test(editingFile.path)) {
+        setPreviewPath(editingFile.path);
+        setPreviewHtml(editingFile.content);
+        setPreviewKey((k) => k + 1);
+      }
       await refreshFiles("browser");
       return;
     }
@@ -314,15 +442,29 @@ export function TerminalView({ sessionId, toast }: Props) {
     if (runtime === "browser") {
       const r = sharedBrowserShell.fs.deletePath(p, true);
       if (!r.ok) toast(r.error || "Delete failed", "err");
-      if (editingFile?.path === p) setEditingFile(null);
+      if (editingFile?.path === p) { setEditingFile(null); setIdeTab("files"); }
       await refreshFiles("browser");
       return;
     }
     const d = await api({ action: "terminal_files", op: "delete", path: p, sessionId });
     if (d?.success) {
-      if (editingFile?.path === p) setEditingFile(null);
+      if (editingFile?.path === p) { setEditingFile(null); setIdeTab("files"); }
       await refreshFiles("cloud");
     } else toast(d?.error || "Delete failed", "err");
+  };
+
+  const handlePreviewFile = (path?: string, content?: string) => {
+    const p = path || previewPath || files.find((f) => /\.html?$/i.test(f.path))?.path || "";
+    if (!p) {
+      toast("Create or select an .html file to preview", "info");
+      return;
+    }
+    const html = content ?? (runtime === "browser" ? (sharedBrowserShell.fs.readFile(p) || "") : "");
+    setPreviewPath(p);
+    setPreviewHtml(html);
+    setPreviewKey((k) => k + 1);
+    setIdeTab("preview");
+    setShowFiles(true);
   };
 
   const copyOut = (id: string, txt: string) => {
@@ -331,11 +473,44 @@ export function TerminalView({ sessionId, toast }: Props) {
     setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1500);
   };
 
+  const addShellTab = () => {
+    tabCounterRef.current += 1;
+    const nt = createTab(tabCounterRef.current);
+    setTabs((prev) => [...prev, nt]);
+    setActiveTabId(nt.id);
+    setTimeout(() => cmdInputRef.current?.focus(), 40);
+  };
+
+  const closeShellTab = (id: string) => {
+    setTabs((prev) => {
+      if (prev.length <= 1) return prev;
+      const next = prev.filter((t) => t.id !== id);
+      if (activeTabId === id && next[0]) setActiveTabId(next[0].id);
+      return next;
+    });
+  };
+
   const onCmdKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    const h = sharedBrowserShell.history;
+    const h = activeTab?.history || [];
     if (e.key === "Enter") {
       e.preventDefault();
       void handleRunManual();
+    } else if (e.key === "Tab") {
+      e.preventDefault();
+      const val = cmdInput;
+      const parts = val.split(/\s+/);
+      const token = parts[parts.length - 1] || "";
+      if (!token) return;
+      const isCmdPos = parts.length === 1 && !token.includes("/");
+      const candidates = isCmdPos
+        ? KNOWN_CMDS.filter((c) => c.startsWith(token.toLowerCase()))
+        : files.map((f) => f.path.replace(/^\/workspace\//, "")).filter((fn) => fn.toLowerCase().startsWith(token.toLowerCase()));
+      if (candidates.length === 1) {
+        parts[parts.length - 1] = candidates[0];
+        setCmdInput(parts.join(" ") + (isCmdPos ? " " : ""));
+      } else if (candidates.length > 1) {
+        appendLog({ id: uid("l"), kind: "info", text: candidates.slice(0, 12).join("   ") });
+      }
     } else if (e.key === "ArrowUp" && h.length) {
       e.preventDefault();
       const next = histIdx < h.length - 1 ? histIdx + 1 : h.length - 1;
@@ -348,12 +523,19 @@ export function TerminalView({ sessionId, toast }: Props) {
       setCmdInput(next === -1 ? "" : h[h.length - 1 - next] || "");
     } else if (e.key.toLowerCase() === "l" && e.ctrlKey) {
       e.preventDefault();
-      setLogs([]);
+      updateActiveTab((t) => ({ ...t, logs: [] }));
+    } else if (e.key.toLowerCase() === "c" && e.ctrlKey && running) {
+      e.preventDefault();
+      abortRef.current = true;
+      setAgentStep("Stopping…");
     }
   };
 
+  const editorLineCount = editingFile ? editingFile.content.split("\n").length : 0;
+
   return (
     <div className="nx-term-root">
+      {/* Top Runtime + Session Toolbar */}
       <div className="nx-term-bar">
         <div className="nx-term-bar-left">
           <div className="nx-term-seg" role="tablist" aria-label="Terminal runtime">
@@ -378,10 +560,13 @@ export function TerminalView({ sessionId, toast }: Props) {
         </div>
 
         <div className="nx-term-bar-right">
-          <button className="nx-chip" onClick={() => setShowCloudModal(true)} title="Cloud Linux runner configuration">
-            <Cloud size={12} /> {cloudInfo.configured ? "Runner" : "Connect Linux"}
+          <button className="nx-chip" onClick={() => handlePreviewFile()} title="Open Live HTML Preview">
+            <Eye size={12} /> <span className="nx-hide-xs">Preview</span>
           </button>
-          <button className={`nx-icon-btn${showFiles ? " active" : ""}`} onClick={() => setShowFiles((v) => !v)} title="Toggle workspace files">
+          <button className="nx-chip" onClick={() => setShowCloudModal(true)} title="Cloud Linux runner configuration">
+            <Cloud size={12} /> <span className="nx-hide-xs">{cloudInfo.configured ? "Runner" : "Linux"}</span>
+          </button>
+          <button className={`nx-icon-btn${showFiles ? " active" : ""}`} onClick={() => setShowFiles((v) => !v)} title="Toggle IDE pane">
             <Folder size={15} />
           </button>
           {runtime === "browser" && (
@@ -390,7 +575,7 @@ export function TerminalView({ sessionId, toast }: Props) {
               title="Reset sample workspace"
               onClick={async () => {
                 await sharedBrowserShell.fs.resetToDefaults();
-                setCwd("/workspace");
+                updateActiveTab((t) => ({ ...t, cwd: "/workspace" }));
                 await refreshFiles("browser");
                 toast("Workspace reset", "ok");
               }}
@@ -398,12 +583,40 @@ export function TerminalView({ sessionId, toast }: Props) {
               <RotateCcw size={14} />
             </button>
           )}
-          <button className="nx-icon-btn" onClick={() => setLogs([])} title="Clear terminal">
+          <button className="nx-icon-btn" onClick={() => updateActiveTab((t) => ({ ...t, logs: [] }))} title="Clear terminal (Ctrl+L)">
             <Trash2 size={14} />
           </button>
         </div>
       </div>
 
+      {/* Live Multi-Tab Shell Strip + Runtime Stack */}
+      <div className="nx-term-tabstrip">
+        <div className="nx-term-tabs">
+          {tabs.map((t) => (
+            <div key={t.id} className={`nx-term-tab${t.id === activeTab?.id ? " active" : ""}`}>
+              <button type="button" className="nx-term-tab-btn" onClick={() => setActiveTabId(t.id)}>
+                <TerminalSquare size={11} />
+                <span>{t.title}</span>
+              </button>
+              {tabs.length > 1 && (
+                <button type="button" className="nx-term-tab-x" onClick={() => closeShellTab(t.id)} title="Close shell">
+                  <X size={10} />
+                </button>
+              )}
+            </div>
+          ))}
+          <button type="button" className="nx-term-tab-add" onClick={addShellTab} title="New shell tab">
+            <Plus size={12} />
+          </button>
+        </div>
+        <div className="nx-term-stack">
+          {(runtime === "browser" ? RUNTIME_PILLS_BROWSER : RUNTIME_PILLS_CLOUD).map((p) => (
+            <span key={p} className="nx-term-pkg-pill">{p}</span>
+          ))}
+        </div>
+      </div>
+
+      {/* Agentic Task Runner Bar */}
       <form
         className="nx-term-agent-bar"
         onSubmit={(e) => {
@@ -414,15 +627,15 @@ export function TerminalView({ sessionId, toast }: Props) {
           void runAgentLoop(g);
         }}
       >
-        <div className="nx-term-agent-ico"><Bot size={15} /></div>
+        <div className="nx-term-agent-ico"><Sparkles size={15} /></div>
         <input
           className="nx-term-agent-input"
           value={agentGoal}
           onChange={(e) => setAgentGoal(e.target.value)}
           placeholder={
             runtime === "browser"
-              ? "Run task with AI (e.g. Analyze sales.csv with pandas & plot chart)…"
-              : "Run Linux task with AI (git, npm, pip, ffmpeg, pytest, gcc)…"
+              ? "Assign an autonomous terminal task (Plan → Run → Fix → Verify)…"
+              : "Assign a Cloud Linux task (git, npm, pip, ffmpeg, pytest, gcc)…"
           }
           disabled={running}
         />
@@ -437,21 +650,38 @@ export function TerminalView({ sessionId, toast }: Props) {
         )}
       </form>
 
+      {/* Main Split Workspace */}
       <div className="nx-term-body">
         <div className="nx-term-console-col">
+          {agentTrace && (
+            <div className="nx-term-plan-banner">
+              <div className="nx-row-nowrap" style={{ gap: 8, alignItems: "center", minWidth: 0 }}>
+                <Loader2 size={13} className="nx-spin" color="var(--accent)" />
+                <strong style={{ fontSize: 12 }}>Agent Loop</strong>
+                <span className="nx-badge accent">Step {agentTrace.step}/{agentTrace.maxSteps}</span>
+                <span className="nx-muted" style={{ fontSize: 11.8, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {agentTrace.lastThought || agentTrace.goal}
+                </span>
+              </div>
+              <button type="button" className="nx-chip" style={{ padding: "2px 8px", fontSize: 11 }} onClick={() => { abortRef.current = true; }}>
+                Stop
+              </button>
+            </div>
+          )}
+
           <div className="nx-term-scroll" ref={scrollRef}>
             {logs.length === 0 && (
               <div className="nx-term-empty">
                 <div className="nx-term-empty-head">
                   <TerminalSquare size={19} />
-                  <span>{runtime === "browser" ? "Local Sandbox" : "Cloud Linux"}</span>
+                  <span>{runtime === "browser" ? "NEXUS Local Sandbox" : "NEXUS Cloud Linux"}</span>
                 </div>
-                <p className="nx-muted" style={{ margin: 0, fontSize: 12.6, lineHeight: 1.55, maxWidth: 540 }}>
+                <p className="nx-muted" style={{ margin: 0, fontSize: 12.6, lineHeight: 1.55, maxWidth: 560 }}>
                   {runtime === "browser"
-                    ? "Persistent /workspace synced with Chat. Supports 35+ Unix commands, sandboxed Node/JS, and CPython 3.12 with auto-loaded numpy, pandas, matplotlib (inline PNG charts), scipy, sympy, scikit-learn, pillow & sqlite3."
+                    ? "Persistent /workspace synced across Chat & Agent Studio. Supports 35+ Unix commands, Tab autocomplete, Ctrl+L clear, sandboxed Node/JS, Python 3.12 with scientific stack (inline PNG plots), live HTML Preview, and automatic AI error-repair."
                     : cloudInfo.configured
-                      ? `Connected to ${cloudInfo.host}. Full Ubuntu container with bash, git, node 22, pnpm, typescript, python3, ffmpeg, imagemagick, gcc, opencv & doc libraries.`
-                      : "No Cloud Linux runner connected. Configure SANDBOX_RUNNER_URL & SANDBOX_RUNNER_TOKEN for native git, npm, ffmpeg, gcc, and unrestricted networking."}
+                      ? `Connected to ${cloudInfo.host}. Native Ubuntu container with bash, git, node 22, pnpm, typescript, python3, ffmpeg, imagemagick, gcc & doc libraries.`
+                      : "No Cloud Linux runner connected. Local Sandbox is ready immediately — or connect a Cloud Linux runner for native git, npm, ffmpeg, and gcc."}
                 </p>
                 <div className="nx-term-chips">
                   {STARTER_CHIPS.map((c) => (
@@ -479,12 +709,23 @@ export function TerminalView({ sessionId, toast }: Props) {
                     <span className="nx-term-dollar">$</span>
                     <code className="nx-term-cmd-txt">{entry.command}</code>
                     <span className="nx-term-meta">
+                      {entry.stepNum && (
+                        <span className="nx-term-ec step">#{entry.stepNum}</span>
+                      )}
                       {typeof entry.exitCode === "number" && (
                         <span className={`nx-term-ec${entry.exitCode === 0 ? " ok" : " err"}`}>
                           {entry.exitCode === 0 ? "exit 0" : `exit ${entry.exitCode}`}
                         </span>
                       )}
                       {typeof entry.durationMs === "number" && <span>{entry.durationMs}ms</span>}
+                      <button
+                        className="nx-term-copy"
+                        title="Rerun command"
+                        disabled={running}
+                        onClick={() => void handleRunManual(entry.command)}
+                      >
+                        <Play size={10} />
+                      </button>
                       {(entry.stdout || entry.stderr) && (
                         <button className="nx-term-copy" title="Copy output" onClick={() => copyOut(entry.id, [entry.stdout, entry.stderr].filter(Boolean).join("\n"))}>
                           {copiedId === entry.id ? <Check size={11} /> : <Copy size={11} />}
@@ -505,6 +746,19 @@ export function TerminalView({ sessionId, toast }: Props) {
                 {entry.kind === "info" && <div className="nx-term-info">{entry.text}</div>}
                 {entry.stdout && <pre className="nx-term-out">{entry.stdout}</pre>}
                 {entry.stderr && <pre className="nx-term-err">{entry.stderr}</pre>}
+                {entry.command && typeof entry.exitCode === "number" && entry.exitCode !== 0 && (
+                  <div style={{ marginTop: 4 }}>
+                    <button
+                      type="button"
+                      className="nx-chip active"
+                      style={{ fontSize: 11, padding: "2px 8px" }}
+                      disabled={running}
+                      onClick={() => handleFixWithAi(entry)}
+                    >
+                      <Wrench size={11} /> Fix with AI
+                    </button>
+                  </div>
+                )}
                 {entry.images && entry.images.length > 0 && (
                   <div className="nx-col" style={{ gap: 8, marginTop: 6 }}>
                     {entry.images.map((im, ii) => (
@@ -555,11 +809,12 @@ export function TerminalView({ sessionId, toast }: Props) {
             <span className="nx-term-path">{cwd}</span>
             <span className="nx-term-dollar">$</span>
             <input
+              ref={cmdInputRef}
               className="nx-term-input"
               value={cmdInput}
               onChange={(e) => setCmdInput(e.target.value)}
               onKeyDown={onCmdKeyDown}
-              placeholder="Enter command…"
+              placeholder="Enter command… (Tab autocomplete · ↑/↓ history · Ctrl+L clear)"
               autoComplete="off"
               autoCorrect="off"
               autoCapitalize="off"
@@ -572,63 +827,127 @@ export function TerminalView({ sessionId, toast }: Props) {
           </div>
         </div>
 
+        {/* 3-Tab Right IDE Pane: Files | Editor | Live Preview */}
         {showFiles && (
           <aside className="nx-term-files">
-            <div className="nx-term-files-head">
-              <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600, fontSize: 12.5 }}>
-                <FolderOpen size={14} /> /workspace
-              </div>
-              <div style={{ display: "flex", gap: 4 }}>
-                <button className="nx-icon-btn" title="New file" onClick={() => setEditingFile({ path: "/workspace/script.py", content: "print('Hello from NEXUS!')\n" })}>
-                  <Plus size={13} />
-                </button>
-                <button className="nx-icon-btn" title="Refresh files" onClick={() => void refreshFiles()}>
-                  <RefreshCw size={12} />
-                </button>
-              </div>
+            <div className="nx-term-ide-tabs">
+              <button className={`nx-term-ide-tab${ideTab === "files" ? " active" : ""}`} onClick={() => setIdeTab("files")}>
+                <FolderOpen size={12} /> Files
+              </button>
+              <button className={`nx-term-ide-tab${ideTab === "editor" ? " active" : ""}`} onClick={() => setIdeTab("editor")}>
+                <FileCode2 size={12} /> Editor
+              </button>
+              <button className={`nx-term-ide-tab${ideTab === "preview" ? " active" : ""}`} onClick={() => handlePreviewFile()}>
+                <Eye size={12} /> Preview
+              </button>
             </div>
 
-            {editingFile ? (
-              <div className="nx-term-editor">
-                <div className="nx-term-editor-top">
-                  <input className="nx-term-editor-name" value={editingFile.path} onChange={(e) => setEditingFile({ ...editingFile, path: e.target.value })} />
-                  <button className="nx-icon-btn" onClick={() => setEditingFile(null)} title="Close editor"><X size={13} /></button>
-                </div>
-                <textarea className="nx-term-editor-area" value={editingFile.content} onChange={(e) => setEditingFile({ ...editingFile, content: e.target.value })} spellCheck={false} />
-                <div className="nx-term-editor-actions">
-                  <button className="nx-btn primary sm" onClick={() => void handleSaveFile()}>Save</button>
-                  {/\.(py|js|mjs)$/i.test(editingFile.path) && (
+            {ideTab === "files" && (
+              <>
+                <div className="nx-term-files-head">
+                  <span style={{ fontSize: 12, fontWeight: 600 }}>/workspace ({files.length})</span>
+                  <div style={{ display: "flex", gap: 4 }}>
                     <button
-                      className="nx-btn sm"
-                      onClick={async () => {
-                        await handleSaveFile();
-                        const runner = editingFile.path.endsWith(".py") ? "python3" : "node";
-                        void handleRunManual(`${runner} ${editingFile.path}`);
+                      className="nx-icon-btn"
+                      title="New HTML page"
+                      onClick={() => {
+                        setEditingFile({ path: "/workspace/app.html", content: "<!doctype html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>NEXUS App</title></head>\n<body style=\"font-family:system-ui;padding:24px\"><h1>Hello NEXUS!</h1></body>\n</html>\n" });
+                        setIdeTab("editor");
                       }}
                     >
-                      <Play size={12} /> Run
+                      <Plus size={13} />
                     </button>
-                  )}
-                  <button className="nx-btn sm" onClick={() => downloadTextFile(editingFile.path.split("/").pop() || "file.txt", editingFile.content)}>
-                    <Download size={12} />
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="nx-term-file-list">
-                {files.length === 0 && <div className="nx-muted" style={{ padding: 12, fontSize: 12 }}>Empty workspace</div>}
-                {files.map((f) => (
-                  <div key={f.path} className="nx-term-file-row">
-                    <button className="nx-term-file-btn" onClick={() => void handleOpenFile(f)}>
-                      {f.type === "dir" ? <Folder size={13} /> : <FileCode2 size={13} />}
-                      <span className="nx-term-file-name">{f.path.replace(/^\/workspace\//, "")}</span>
-                      {f.type === "file" && <span className="nx-term-file-size">{f.size}B</span>}
-                    </button>
-                    <button className="nx-term-file-del" onClick={() => void handleDeleteFile(f.path)} title="Delete">
-                      <Trash2 size={11} />
+                    <button className="nx-icon-btn" title="Refresh files" onClick={() => void refreshFiles()}>
+                      <RefreshCw size={12} />
                     </button>
                   </div>
-                ))}
+                </div>
+                <div className="nx-term-file-list">
+                  {files.length === 0 && <div className="nx-muted" style={{ padding: 12, fontSize: 12 }}>Empty workspace</div>}
+                  {files.map((f) => (
+                    <div key={f.path} className="nx-term-file-row">
+                      <button className="nx-term-file-btn" onClick={() => void handleOpenFile(f)}>
+                        {f.type === "dir" ? <Folder size={13} /> : <FileCode2 size={13} />}
+                        <span className="nx-term-file-name">{f.path.replace(/^\/workspace\//, "")}</span>
+                        {f.type === "file" && <span className="nx-term-file-size">{f.size}B</span>}
+                      </button>
+                      {f.type === "file" && /\.html?$/i.test(f.path) && (
+                        <button className="nx-term-file-del" onClick={() => handlePreviewFile(f.path)} title="Live Preview">
+                          <Eye size={11} />
+                        </button>
+                      )}
+                      <button className="nx-term-file-del" onClick={() => void handleDeleteFile(f.path)} title="Delete">
+                        <Trash2 size={11} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+
+            {ideTab === "editor" && (
+              editingFile ? (
+                <div className="nx-term-editor">
+                  <div className="nx-term-editor-top">
+                    <input className="nx-term-editor-name" value={editingFile.path} onChange={(e) => setEditingFile({ ...editingFile, path: e.target.value })} />
+                    <span className="nx-muted" style={{ fontSize: 10.5, flexShrink: 0 }}>{editorLineCount}L</span>
+                    <button className="nx-icon-btn" onClick={() => setIdeTab("files")} title="Back to files"><X size={13} /></button>
+                  </div>
+                  <textarea className="nx-term-editor-area" value={editingFile.content} onChange={(e) => setEditingFile({ ...editingFile, content: e.target.value })} spellCheck={false} />
+                  <div className="nx-term-editor-actions">
+                    <button className="nx-btn primary sm" onClick={() => void handleSaveFile()}>Save</button>
+                    {/\.(py|js|mjs)$/i.test(editingFile.path) && (
+                      <button
+                        className="nx-btn sm"
+                        onClick={async () => {
+                          await handleSaveFile();
+                          const runner = editingFile.path.endsWith(".py") ? "python3" : "node";
+                          void handleRunManual(`${runner} ${editingFile.path}`);
+                        }}
+                      >
+                        <Play size={12} /> Run
+                      </button>
+                    )}
+                    {/\.html?$/i.test(editingFile.path) && (
+                      <button className="nx-btn sm" onClick={async () => { await handleSaveFile(); handlePreviewFile(editingFile.path, editingFile.content); }}>
+                        <Eye size={12} /> Preview
+                      </button>
+                    )}
+                    <button className="nx-btn sm" onClick={() => downloadTextFile(editingFile.path.split("/").pop() || "file.txt", editingFile.content)}>
+                      <Download size={12} />
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="nx-empty" style={{ margin: 12 }}>Select a file from Files tab to edit.</div>
+              )
+            )}
+
+            {ideTab === "preview" && (
+              <div className="nx-term-preview-wrap">
+                <div className="nx-term-files-head">
+                  <span style={{ fontSize: 11.5, fontFamily: "var(--font-mono)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {previewPath ? previewPath.replace(/^\/workspace\//, "") : "No HTML file"}
+                  </span>
+                  <div className="nx-row-nowrap" style={{ gap: 3 }}>
+                    <button className={`nx-icon-btn${!previewMobile ? " active" : ""}`} title="Desktop preview" onClick={() => setPreviewMobile(false)}><Monitor size={12} /></button>
+                    <button className={`nx-icon-btn${previewMobile ? " active" : ""}`} title="Mobile 390px preview" onClick={() => setPreviewMobile(true)}><Smartphone size={12} /></button>
+                    <button className="nx-icon-btn" title="Reload preview" onClick={() => { if (previewPath && runtime === "browser") setPreviewHtml(sharedBrowserShell.fs.readFile(previewPath) || ""); setPreviewKey((k) => k + 1); }}><RefreshCw size={12} /></button>
+                  </div>
+                </div>
+                {previewHtml ? (
+                  <div className={`nx-term-preview-stage${previewMobile ? " mobile" : ""}`}>
+                    <iframe
+                      key={previewKey}
+                      title="NEXUS Live Preview"
+                      sandbox="allow-scripts"
+                      srcDoc={previewHtml}
+                      className="nx-term-preview-frame"
+                    />
+                  </div>
+                ) : (
+                  <div className="nx-empty" style={{ margin: 12 }}>Open or create an <code>.html</code> file to see live preview here.</div>
+                )}
               </div>
             )}
           </aside>
