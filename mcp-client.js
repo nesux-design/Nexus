@@ -621,10 +621,11 @@ export async function getMcpOAuthStart(env, userId, connectorId, returnTo = "htt
   const rt = encodeURIComponent(String(returnTo || "https://nexus-a1.apikeyakhilka.workers.dev/app"));
   const path = `${mcpOAuthStartPath(connector)}?return_to=${rt}`;
   let result = { ok: false, status: 0, error: null, data: null, location: null, headers: {} };
-  if (env?.NEXUS_MCP_SERVER && typeof env.NEXUS_MCP_SERVER.fetch === "function") {
+  const hasBinding = Boolean(env?.NEXUS_MCP_SERVER && typeof env.NEXUS_MCP_SERVER.fetch === "function");
+  if (hasBinding) {
     result = await mcpGatewayFetch(env, userId, path, { method: "GET", redirect: "manual" });
   }
-  if (!result.ok && !result.location) {
+  if (!hasBinding || (result.status === 0 && !result.location)) {
     try {
       const res = await fetch(base + path, {
         method: "GET",
