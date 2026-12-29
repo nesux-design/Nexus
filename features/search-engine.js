@@ -1127,18 +1127,37 @@ function freshnessBonus(pubDateStr, isNews) {
   return 0;
 }
 
-function yearRecencyBonus(item, query) {
+const UPCOMING_EVENT_RE = /\b(when\s+(?:will|does|is)|upcoming|next\s+(?:season|edition|match|release|launch|exam|ipl|world\s*cup|election|version)|start\s+date|kick\s*-?\s*off|release\s+date|launch\s+date|schedule|kab\s+(?:start|shuru|hoga|hogi|aayega|aayegi|chalega))\b/i;
+
+export function enrichTemporalSearchQuery(query, now = new Date()) {
+  const raw = String(query || "").trim();
+  if (!raw || raw.length < 6) return raw;
+  // Never rewrite queries that already name a specific year (2020-2039) or are pure code/math
+  if (/\b20[23]\d\b/.test(raw)) return raw;
+  if (UPCOMING_EVENT_RE.test(raw)) {
+    const curYear = now.getUTCFullYear();
+    const targetYear = now.getUTCMonth() >= 9 ? curYear + 1 : curYear;
+    return `${raw} ${targetYear}`;
+  }
+  return raw;
+}
+
+function yearRecencyBonus(item, query, now = new Date()) {
   const q = String(query || "").toLowerCase();
-  const wantsLatest = /\b(latest|new|revised|updated|current|curriculum|syllabus|edition|2026|2027)\b/.test(q);
+  const isUpcoming = UPCOMING_EVENT_RE.test(q);
+  const wantsLatest = isUpcoming || /\b(latest|new|revised|updated|current|curriculum|syllabus|edition|2026|2027)\b/.test(q);
   if (!wantsLatest) return 0;
   const hay = `${item.title || ""} ${item.url || ""} ${item.snippet || ""}`.toLowerCase();
-  const has202627 = /2026\s*[-–/]\s*27|curriculum\s*main\s*27|\b2027\b/.test(hay);
-  const has2026 = /\b2026\b/.test(hay);
+  const curYear = now.getUTCFullYear();
+  const hasNextYear = new RegExp(`2026\\s*[-–/]\\s*27|curriculum\\s*main\\s*27|\\b${curYear + 1}\\b`).test(hay);
+  const hasCurYear = new RegExp(`\\b${curYear}\\b`).test(hay);
+  const hasPastYear = new RegExp(`\\b(${curYear - 1}|${curYear - 2}|${curYear - 3})\\b`).test(hay);
   const hasStaleCycle = /2025\s*[-–/]\s*26|2024\s*[-–/]\s*25|2023\s*[-–/]\s*24|curriculum\s*main\s*2[456]/.test(hay);
   let bonus = 0;
-  if (has202627) bonus += 2.6;
-  else if (has2026) bonus += 1.4;
-  if (hasStaleCycle && !has202627) bonus -= 3.2;
+  if (hasNextYear) bonus += isUpcoming ? 3.4 : 2.6;
+  else if (hasCurYear) bonus += 1.5;
+  if (isUpcoming && hasPastYear && !hasNextYear && !hasCurYear) bonus -= 4.0;
+  else if (hasStaleCycle && !hasNextYear) bonus -= 3.2;
   if (/(?:youtube\.com|youtu\.be)$/i.test(item.domain || "") && /\b(chapter|chapters|syllabus|book|list|table|curriculum|specs|pricing|docs)\b/.test(q)) {
     bonus -= 1.4;
   }

@@ -340,6 +340,10 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
   const [tgOut, setTgOut] = useState("");
   const [tgHandle, setTgHandle] = useState("");
   const [tgQuiet, setTgQuiet] = useState(true);
+  const [tgPhone, setTgPhone] = useState("");
+  const [tgOtp, setTgOtp] = useState("");
+  const [tgOtpSent, setTgOtpSent] = useState(false);
+  const [tgBusy, setTgBusy] = useState(false);
 
   const loadMcp = async () => {
     setMcpLoading(true);
@@ -794,6 +798,8 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                         </div>
                         {isConnected ? (
                           <span className="nx-status-tag ok"><span className="nx-conn-dot" /> Live</span>
+                        ) : isBridge ? (
+                          <span className="nx-status-tag warn">Login Req</span>
                         ) : isApprovedOnly ? (
                           <span className="nx-status-tag subtle">Partner</span>
                         ) : needsSecret ? (
@@ -1059,27 +1065,99 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
         )}
 
         {tab === "telegram" && (
-          <div className="nx-panel">
-            <div className="nx-row-nowrap" style={{ gap: 10 }}>
-              <ConnectorLogo id="telegram" name="Telegram" size={38} />
-              <div>
-                <h3 style={{ margin: 0 }}>Telegram Smart @Bot Bridge</h3>
-                <div className="nx-muted" style={{ fontSize: 12 }}>Connect your Telegram bridge worker for live messaging &amp; reminders.</div>
+          <div className="nx-col" style={{ gap: 14 }}>
+            <div className="nx-panel">
+              <div className="nx-row-nowrap" style={{ gap: 10 }}>
+                <ConnectorLogo id="telegram" name="Telegram" size={38} />
+                <div>
+                  <h3 style={{ margin: 0 }}>Telegram Personal Login (Phone + OTP)</h3>
+                  <div className="nx-muted" style={{ fontSize: 12 }}>
+                    Telegram personal messages require your own phone number &amp; OTP verification — NEXUS never connects a personal account globally without your login.
+                  </div>
+                </div>
               </div>
+              <div className="nx-row" style={{ flexWrap: "wrap", gap: 8 }}>
+                <input
+                  className="nx-input"
+                  style={{ flex: "1 1 200px" }}
+                  placeholder="Phone with country code (e.g. +919876543210)"
+                  value={tgPhone}
+                  onChange={(e) => setTgPhone(e.target.value)}
+                />
+                <button
+                  className="nx-btn sm primary"
+                  disabled={tgBusy || !tgPhone.trim()}
+                  onClick={async () => {
+                    setTgBusy(true);
+                    const d = await api({ action: "execute_plugin", app: "telegram", pluginAction: "init", params: { phone: tgPhone.trim() } });
+                    setTgBusy(false);
+                    setTgOut(JSON.stringify(d, null, 2));
+                    if (d?.success !== false) {
+                      setTgOtpSent(true);
+                      toast("OTP requested — check your Telegram app", "ok");
+                    } else {
+                      toast(d?.error || "Could not send Telegram OTP (check bridge URL/keys)", "err");
+                    }
+                  }}
+                >
+                  {tgBusy && !tgOtpSent ? "Sending…" : tgOtpSent ? "Resend OTP" : "Send OTP"}
+                </button>
+              </div>
+              {tgOtpSent && (
+                <div className="nx-row" style={{ flexWrap: "wrap", gap: 8 }}>
+                  <input
+                    className="nx-input"
+                    style={{ flex: "1 1 160px" }}
+                    placeholder="Enter Telegram OTP code"
+                    value={tgOtp}
+                    onChange={(e) => setTgOtp(e.target.value)}
+                  />
+                  <button
+                    className="nx-btn sm primary"
+                    disabled={tgBusy || !tgOtp.trim()}
+                    onClick={async () => {
+                      setTgBusy(true);
+                      const d = await api({ action: "execute_plugin", app: "telegram", pluginAction: "verify", params: { phone: tgPhone.trim(), otp: tgOtp.trim() } });
+                      setTgBusy(false);
+                      setTgOut(JSON.stringify(d, null, 2));
+                      if (d?.success !== false && d?.sessionString) {
+                        toast("Telegram account linked successfully", "ok");
+                        setTgOtp("");
+                        setTgOtpSent(false);
+                        void loadMcp();
+                      } else {
+                        toast(d?.error || "OTP verification failed", "err");
+                      }
+                    }}
+                  >
+                    Verify &amp; Link
+                  </button>
+                </div>
+              )}
             </div>
-            <div className="nx-row">
-              <input className="nx-input" style={{ flex: 1 }} placeholder="Bot handle (e.g. nexus_ai_bot)" value={tgHandle} onChange={(e) => setTgHandle(e.target.value)} />
-              <button className={`nx-chip${tgQuiet ? " active" : ""}`} onClick={() => setTgQuiet((q) => !q)}>
-                Quiet Group Mode {tgQuiet ? "ON" : "OFF"}
-              </button>
-              <button className="nx-btn primary sm" onClick={async () => {
-                const d = await api({ action: "telegram_bot_config", botHandle: tgHandle.trim(), quietMode: tgQuiet });
-                setTgOut(JSON.stringify(d, null, 2));
-                toast(d?.success !== false ? "Telegram config saved" : d?.error || "Save failed", d?.success !== false ? "ok" : "err");
-              }}>Save Config</button>
-              <button className="nx-btn sm" onClick={() => api({ action: "telegram_bot_status" }).then((d) => setTgOut(JSON.stringify(d, null, 2)))}>Check Status</button>
+
+            <div className="nx-panel">
+              <div className="nx-row-nowrap" style={{ gap: 10 }}>
+                <ConnectorLogo id="telegram" name="Telegram" size={32} />
+                <div>
+                  <h3 style={{ margin: 0, fontSize: 14.5 }}>Smart @Bot Bridge Config (Optional)</h3>
+                  <div className="nx-muted" style={{ fontSize: 12 }}>Configure your own Telegram bot handle for reminders &amp; group quiet mode.</div>
+                </div>
+              </div>
+              <div className="nx-row" style={{ flexWrap: "wrap", gap: 8 }}>
+                <input className="nx-input" style={{ flex: "1 1 200px" }} placeholder="Bot handle (e.g. nexus_ai_bot)" value={tgHandle} onChange={(e) => setTgHandle(e.target.value)} />
+                <button className={`nx-chip${tgQuiet ? " active" : ""}`} onClick={() => setTgQuiet((q) => !q)}>
+                  Quiet Group Mode {tgQuiet ? "ON" : "OFF"}
+                </button>
+                <button className="nx-btn primary sm" onClick={async () => {
+                  const d = await api({ action: "telegram_bot_config", botHandle: tgHandle.trim(), quietMode: tgQuiet });
+                  setTgOut(JSON.stringify(d, null, 2));
+                  toast(d?.success !== false ? "Telegram config saved" : d?.error || "Save failed", d?.success !== false ? "ok" : "err");
+                }}>Save Config</button>
+                <button className="nx-btn sm" onClick={() => api({ action: "telegram_bot_status" }).then((d) => setTgOut(JSON.stringify(d, null, 2)))}>Check Status</button>
+              </div>
+              {tgOut && <pre className="nx-pre">{tgOut}</pre>}
             </div>
-            {tgOut && <pre className="nx-pre">{tgOut}</pre>}
           </div>
         )}
       </div>

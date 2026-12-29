@@ -381,7 +381,7 @@ export function ChatView({
     api({ action: "mcp_connectors" })
       .then((d) => {
         if (!active || !Array.isArray(d?.connectors)) return;
-        setConnectedApps(d.connectors.filter((c: any) => c && c.connected && !c.usePlugin));
+        setConnectedApps(d.connectors.filter((c: any) => c && c.connected && c.connectionSource !== "bridge" && !c.usePlugin));
       })
       .catch(() => {});
     api({ action: "skill_list" })

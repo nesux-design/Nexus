@@ -306,6 +306,8 @@
 }
 .nx-user-meta {
   min-width: 0;
+  flex: 1;
+  overflow: hidden;
 }
 .nx-user-name {
   font-size: 12.5px;
@@ -316,10 +318,13 @@
   text-overflow: ellipsis;
 }
 .nx-user-plan {
-  font-size: 11px;
+  font-size: 10.6px;
   color: var(--text-muted);
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* ── Main Stage + Split Artifact Pane ── */
@@ -2331,10 +2336,10 @@ html[data-surface="glass"] .nx-settings-rail {
 /* Custom MCP Guide & Tools Drawer */
 .nx-guide-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
   gap: 10px;
 }
-@media (max-width: 720px) {
+@media (max-width: 980px) {
   .nx-guide-grid {
     grid-template-columns: 1fr;
   }
@@ -2347,6 +2352,11 @@ html[data-surface="glass"] .nx-settings-rail {
   border-radius: 11px;
   background: var(--bg-elevated);
   border: 1px solid var(--border);
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+.nx-guide-step > div {
+  min-width: 0;
 }
 .nx-guide-num {
   width: 22px;
@@ -4933,7 +4943,7 @@ html[data-theme="light"] .nx-term-console-col {
   border-color: var(--accent);
 }
 
-@media (max-width: 960px) {
+@media (max-width: 1120px) {
   .nx-agent-shell {
     grid-template-columns: 1fr;
   }
@@ -5620,6 +5630,7 @@ html[data-theme="light"] .nx-term-console-col {
 .nx-think-head {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   max-width: 100%;
 }
@@ -5649,6 +5660,7 @@ html[data-theme="light"] .nx-term-console-col {
   align-items: center;
   gap: 6px;
   min-width: 0;
+  flex-wrap: wrap;
 }
 .nx-think-orb {
   width: 7px;
@@ -5667,8 +5679,7 @@ html[data-theme="light"] .nx-term-console-col {
 .nx-think-ico.warn { color: var(--warn); opacity: 0.95; }
 .nx-think-label {
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  flex-shrink: 0;
 }
 .nx-think-label.shimmer {
   background: linear-gradient(

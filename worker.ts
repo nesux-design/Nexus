@@ -285,7 +285,8 @@ import {
   webSearchGoogleNewsRss,
   fuseAndRerankSearchResults,
   shouldAutoFetchTopPages,
-  pickReadableFetchTargets
+  pickReadableFetchTargets,
+  enrichTemporalSearchQuery
 } from "./features/search-engine.js";
 import {
   handleSTierStatus,
@@ -6767,7 +6768,7 @@ async function quantumResponse(env2, query, context, userInfo, options) {
     if (!searchQuota.allowed) {
       enrichedContext = "\n\n(Live web search skipped: daily search limit reached for this plan.)\n" + enrichedContext;
     } else if (!didRunWebSearch) {
-    const searchResult = await performWebSearch(query);
+    const searchResult = await performWebSearch(enrichTemporalSearchQuery(query));
     if (searchResult && searchResult.content) {
       didRunWebSearch = true;
       enrichedContext = "\n\n**\u{1F310} LIVE SEARCH (Source: " + searchResult.source + "):**\n" + searchResult.content + "\n\n**\u26A0\uFE0F PRIMARY DATA - Today: " + getCurrentDate().full + " | " + (getCurrentDate().istString || "") + "**\n\n" + enrichedContext;
@@ -8465,6 +8466,11 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
       if (streamNeedSearch && streamSources.length === 0) {
         const _sMode = options.searchMode || "fusion";
         const _sRegion = options.searchRegion || "in";
+        const _temporalQuery = enrichTemporalSearchQuery(effectiveSearchQuery);
+        if (_temporalQuery !== effectiveSearchQuery) {
+          effectiveSearchQuery = _temporalQuery;
+          streamThinkingSteps.push({ title: "Temporal query", detail: effectiveSearchQuery.slice(0, 72), status: "done" });
+        }
         ultra.thinking(_sMode === "deep" ? "Running deep multi-source search + page read..." : (_sMode === "fast" ? "Searching fast web sources..." : "Fusing live web sources..."));
         const searchResult = await performWebSearch(effectiveSearchQuery, { searchMode: _sMode, region: _sRegion });
         if (searchResult) {
@@ -8478,7 +8484,7 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
           streamThinkingSteps.push({ title: "Web fusion", detail: (_doms.length ? _doms.join(", ") : searchResult.source) + " (" + streamSources.length + " sources)", status: "done" });
           if (streamSources.length) {
             const citationList = streamSources.map((source, index) => "[" + (index + 1) + "] " + source.title + " — " + source.url).join("\n");
-            enrichedContext += "\n\n**CITE SOURCES (STRICT GROUNDING):** Answer using ONLY exact facts, titles, chapter lists, dates, and numbers present in the search results and FULL PAGE EXCERPT sections above. NEVER fill missing list items from older pre-training memory (e.g., older textbook editions or prior-year syllabi). If sources distinguish between a newer 2026–27 edition and an older edition, report only the latest requested edition or clearly separate them. Cite sources individually as [1] or [1][2] (NEVER grouped like [1, 2]). Use only these sources:\n" + citationList;
+            enrichedContext += "\n\n**CITE SOURCES (STRICT GROUNDING):** Today is " + getCurrentDate().full + ". Answer using ONLY exact facts, titles, chapter lists, dates, and numbers present in the search results and FULL PAGE EXCERPT sections above. NEVER fill missing list items from older pre-training memory. For upcoming/future questions (e.g. 'when will X start', 'next season'), NEVER present a past 2024 or 2025 date as upcoming — cite the upcoming 2027 schedule, or explicitly state if official 2027 dates are not yet announced. Cite sources individually as [1] or [1][2] (NEVER grouped like [1, 2]). Use only these sources:\n" + citationList;
           }
         } else {
           streamThinkingSteps.push({ title: "Web search", detail: "no live results — answer carefully", status: "blocked" });

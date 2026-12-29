@@ -381,6 +381,8 @@ export function NexusAgentView({
   const [nexusMd, setNexusMd] = useState("");
   const [showRulesEditor, setShowRulesEditor] = useState(false);
   const [autoQaHook, setAutoQaHook] = useState(true);
+  const [secretGuardHook, setSecretGuardHook] = useState(true);
+  const [xssGuardHook, setXssGuardHook] = useState(true);
   const [checkpoints, setCheckpoints] = useState<Array<{ id: string; label: string; ts: string; files: Array<[string, string]> }>>([]);
   const [connectedApps, setConnectedApps] = useState<string[]>([]);
 
@@ -609,6 +611,10 @@ export function NexusAgentView({
     setQaPreviewKey((k) => k + 1);
     const res = await runFourQaSubagents(src, (updated) => setQaCards(updated));
     setQaOverall({ score: res.score, grade: res.grade, autoFixPrompt: res.autoFixPrompt, passed: res.passed });
+    setStatus((prev) => prev ? {
+      ...prev,
+      lastQa: { score: res.score, grade: res.grade, passed: res.passed, at: new Date().toISOString() }
+    } : prev);
     setQaBusy(false);
     toast(`4 QA Subagents finished: ${res.score}/100 (${res.grade})`, res.passed ? "ok" : "err");
     void loadAll();
@@ -845,6 +851,19 @@ export function NexusAgentView({
             nextContent = (prevContent || "").replace(oldStr, () => newStr);
           } else {
             nextContent = String(args?.content || "");
+          }
+          const preHookIssues: string[] = [];
+          if (secretGuardHook && /(?:sk-[a-zA-Z0-9]{18,}|tvly-[a-zA-Z0-9]{12,}|AIza[0-9A-Za-z_-]{20,}|ghp_[a-zA-Z0-9]{20,}|xoxb-[0-9A-Za-z-]{20,})/.test(nextContent)) {
+            preHookIssues.push("PreEdit Secret Guard blocked a potential hardcoded API key/token. Use environment variables or secrets instead.");
+          }
+          if (xssGuardHook && /\.html?$/i.test(fp) && (/\.innerHTML\s*[+]?=\s*[^"'`]*[+$]/i.test(nextContent) || /\beval\s*\(/.test(nextContent))) {
+            preHookIssues.push("PreEdit XSS Guard flagged unsafe innerHTML concatenation or eval(). Use textContent or safe DOM APIs.");
+          }
+          if (preHookIssues.length) {
+            observation = `[Lifecycle Hook Blocked]\n${preHookIssues.join("\n")}\nRevise the edit cleanly before retrying.`;
+            setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "error", observation } : s)));
+            historyRef.current.push({ tool, args, observation });
+            continue;
           }
           const diff = computeSimpleDiff(prevContent || "", nextContent);
           let approved = permissionMode === "accept_edits" || permissionMode === "auto";
@@ -1104,13 +1123,27 @@ export function NexusAgentView({
                 </strong>
               </span>
             </div>
-            <div className="nx-row" style={{ gap: 6 }}>
+            <div className="nx-row" style={{ gap: 6, flexWrap: "wrap" }}>
               <button
                 className={`nx-chip${autoQaHook ? " active" : ""}`}
                 title="Automatically run 4 QA subagents after HTML edits"
                 onClick={() => setAutoQaHook((v) => !v)}
               >
-                <Zap size={11} /> Auto-QA Hook {autoQaHook ? "ON" : "OFF"}
+                <Zap size={11} /> Auto-QA {autoQaHook ? "ON" : "OFF"}
+              </button>
+              <button
+                className={`nx-chip${secretGuardHook ? " active" : ""}`}
+                title="PreEdit Hook: block hardcoded API keys & secrets before saving"
+                onClick={() => setSecretGuardHook((v) => !v)}
+              >
+                <ShieldCheck size={11} /> Secret Guard
+              </button>
+              <button
+                className={`nx-chip${xssGuardHook ? " active" : ""}`}
+                title="PreEdit Hook: block unsafe innerHTML & eval() sinks before saving"
+                onClick={() => setXssGuardHook((v) => !v)}
+              >
+                <ShieldAlert size={11} /> XSS Guard
               </button>
               <button className="nx-btn sm" onClick={() => { refreshWorkspace(); void loadAll(); }}><RefreshCw size={12} /> Sync</button>
             </div>
