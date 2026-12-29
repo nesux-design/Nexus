@@ -1344,9 +1344,24 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                   </div>
                 ) : resourcesState.preview ? (
                   <div className="nx-col" style={{ gap: 8 }}>
-                    <div className="nx-row-nowrap" style={{ justifyContent: "space-between" }}>
+                    <div className="nx-row-nowrap" style={{ justifyContent: "space-between", gap: 6 }}>
                       <code className="nx-tool-name" style={{ fontSize: 11.5 }}>{resourcesState.preview.uri}</code>
-                      <button className="nx-chip" onClick={() => setResourcesState((p) => ({ ...p, preview: null }))}>Back</button>
+                      <div className="nx-row-nowrap" style={{ gap: 5 }}>
+                        {onRunInChat && (
+                          <button
+                            className="nx-chip active"
+                            onClick={() => {
+                              const uri = resourcesState.preview!.uri;
+                              const snippet = resourcesState.preview!.text.slice(0, 1200);
+                              setToolsModal(null);
+                              onRunInChat(`Analyze this ${toolsModal.name} resource (${uri}):\n\n\`\`\`\n${snippet}\n\`\`\``);
+                            }}
+                          >
+                            <Sparkles size={11} /> Use in Chat
+                          </button>
+                        )}
+                        <button className="nx-chip" onClick={() => setResourcesState((p) => ({ ...p, preview: null }))}>Back</button>
+                      </div>
                     </div>
                     <pre className="nx-pre" style={{ maxHeight: 280 }}>{resourcesState.preview.text}</pre>
                   </div>

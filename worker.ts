@@ -3907,22 +3907,31 @@ async function performWebSearchUncached(query, opts = {}) {
     return matched.length >= (tokens.length >= 2 ? 2 : 1) || (tokens.length >= 2 && matched.length >= 1 && (hit.sources || []).some((s) => String(s.title || "").toLowerCase().includes(matched[0])));
   };
 
-  // Parallel multi-source fusion (optional Exa/Tavily API keys + Gemini Grounding + Bing News + Wikipedia + keyless Exa/HN)
+  // Parallel multi-source fusion (tight latency budgets in fusion/fast mode; full depth in deep mode)
   const tasks = [];
   const exaTimeout = searchMode === "deep" ? 4500 : 2800;
+  const engTimeout = searchMode === "deep" ? 5500 : (searchMode === "fast" ? 2600 : 3800);
   const exaCount = searchMode === "deep" ? 8 : 6;
   const hasExaKey = DIRECT_API_KEYS.exa.length > 0;
   const hasTavilyKey = DIRECT_API_KEYS.tavily.length > 0;
+  const keyedEngineCount =
+    (hasExaKey ? 1 : 0) +
+    (hasTavilyKey ? 1 : 0) +
+    (DIRECT_API_KEYS.serper.length ? 1 : 0) +
+    (DIRECT_API_KEYS.tinyfish.length ? 1 : 0) +
+    (DIRECT_API_KEYS.jina.length ? 1 : 0) +
+    (DIRECT_API_KEYS.brave.length ? 1 : 0);
+  const runGroundingInPrimary = searchMode === "deep" || keyedEngineCount < 2;
   const exaTask = (qq, count = exaCount) => hasExaKey
-    ? searchWithRotatingKey("exa", webSearchExaApi, qq, { numResults: count, timeoutMs: 6500 })
+    ? searchWithRotatingKey("exa", webSearchExaApi, qq, { numResults: count, timeoutMs: engTimeout })
     : webSearchExaPro(qq, { objective, numResults: count, timeoutMs: exaTimeout, retries: 0 });
   const groundingTask = () => webSearchGeminiFlash(searchQuery).then((r) => (r ? { ...r, source: "Google Search", engine: "gemini_grounding" } : null)).catch(() => null);
 
   if (hasTavilyKey) {
-    tasks.push(searchWithRotatingKey("tavily", webSearchTavilyApi, searchQuery, { deep: searchMode === "deep", numResults: exaCount, timeoutMs: 6000 }));
+    tasks.push(searchWithRotatingKey("tavily", webSearchTavilyApi, searchQuery, { deep: searchMode === "deep", numResults: exaCount, timeoutMs: engTimeout }));
   }
   if (DIRECT_API_KEYS.serper.length) {
-    tasks.push(searchWithRotatingKey("serper", webSearchSerperApi, searchQuery, { numResults: exaCount, region, timeoutMs: 6000 }));
+    tasks.push(searchWithRotatingKey("serper", webSearchSerperApi, searchQuery, { numResults: exaCount, region, timeoutMs: engTimeout }));
   }
   if (DIRECT_API_KEYS.tinyfish.length) {
     tasks.push(searchWithRotatingKey("tinyfish", webSearchTinyFishApi, searchQuery, {
@@ -3932,7 +3941,7 @@ async function performWebSearchUncached(query, opts = {}) {
       domainType: cls.isNews ? "news" : "web",
       ...(cls.isNews ? { recencyMinutes: 2880 } : {}),
       numResults: exaCount,
-      timeoutMs: 6500
+      timeoutMs: Math.min(engTimeout + 400, 5800)
     }));
   }
 
@@ -3947,10 +3956,10 @@ async function performWebSearchUncached(query, opts = {}) {
   }
 
   if (DIRECT_API_KEYS.jina.length) {
-    tasks.push(searchWithRotatingKey("jina", webSearchJinaApi, searchQuery, { numResults: exaCount, timeoutMs: 6500 }));
+    tasks.push(searchWithRotatingKey("jina", webSearchJinaApi, searchQuery, { numResults: exaCount, timeoutMs: engTimeout }));
   }
   if (DIRECT_API_KEYS.brave.length) {
-    tasks.push(searchWithRotatingKey("brave", webSearchBraveApi, searchQuery, { numResults: exaCount, timeoutMs: 6000 }));
+    tasks.push(searchWithRotatingKey("brave", webSearchBraveApi, searchQuery, { numResults: exaCount, timeoutMs: engTimeout }));
   }
 
   if (cls.isNews) {
@@ -3959,22 +3968,22 @@ async function performWebSearchUncached(query, opts = {}) {
     if (cls.hasDevanagari || cls.isHinglish) {
       tasks.push(webSearchGoogleNewsRss(cls.cleanQuery, { region: "in", lang: "hi", timeoutMs: 2500 }));
     }
-    if (searchMode !== "fast") {
+    if (searchMode !== "fast" && runGroundingInPrimary) {
       tasks.push(groundingTask());
     }
   } else if (cls.isSchoolTextbook) {
     tasks.push(groundingTask());
   } else if (cls.isTech || cls.isComparison) {
-    tasks.push(groundingTask());
+    if (runGroundingInPrimary) tasks.push(groundingTask());
     if (searchMode !== "fast") {
-      tasks.push(webSearchHnAlgolia(cls.cleanQuery, { limit: 6, timeoutMs: 2400, recent: /latest|2026|2025|new/i.test(cls.cleanQuery) }));
+      tasks.push(webSearchHnAlgolia(cls.cleanQuery, { limit: 6, timeoutMs: 2200, recent: /latest|2026|2027|2025|new/i.test(cls.cleanQuery) }));
       if (cls.isTech && !cls.isComparison) {
-        tasks.push(webSearchStackOverflow(cls.cleanQuery, { limit: 5, timeoutMs: 2200 }));
+        tasks.push(webSearchStackOverflow(cls.cleanQuery, { limit: 5, timeoutMs: 2000 }));
       }
     }
   } else {
-    tasks.push(groundingTask());
-    if (searchMode !== "fast") {
+    if (runGroundingInPrimary) tasks.push(groundingTask());
+    if (searchMode !== "fast" && keyedEngineCount < 3) {
       tasks.push(webSearchWikipediaLang(cls.wikiQuery, "en").then((r) => (isRelevantSearchHit(q, r) ? { ...r, engine: "wiki_en" } : null)));
       if (cls.isIndianOrHindi) {
         tasks.push(webSearchWikipediaLang(cls.wikiQuery, "hi").then((r) => (isRelevantSearchHit(q, r) ? { ...r, engine: "wiki_hi" } : null)));
@@ -3985,20 +3994,20 @@ async function performWebSearchUncached(query, opts = {}) {
   const settled = await Promise.allSettled(tasks);
   const engineResults = settled.filter((s) => s.status === "fulfilled" && s.value).map((s) => s.value);
 
-  // In Deep mode, enrich with full page read of the top #1 canonical URL (Direct HTML + Exa + Jina race)
+  // Enrich with full page read when warranted (capped timeout so latency stays crisp)
   let fused = fuseAndRerankSearchResults(cls.cleanQuery, engineResults, {
     cls,
     maxSources: searchMode === "deep" ? 10 : 8
   });
 
   if (shouldAutoFetchTopPages(cls.cleanQuery, cls, searchMode) && fused && Array.isArray(fused.sources) && fused.sources.length) {
-    const fetchTargets = pickReadableFetchTargets(fused.sources, searchMode === "deep" ? 2 : 2);
+    const fetchTargets = pickReadableFetchTargets(fused.sources, searchMode === "deep" ? 2 : 1);
     if (fetchTargets.length) {
       const fetchResults = await Promise.allSettled(
         fetchTargets.map((target) =>
           webFetchUrlPro([target.url], {
-            maxCharacters: 5600,
-            timeoutMs: 5200,
+            maxCharacters: 5000,
+            timeoutMs: searchMode === "deep" ? 4500 : 3400,
             purpose: objective,
             apiKey: getNextKey("jina") || undefined,
             tinyfishApiKey: getNextKey("tinyfish") || undefined

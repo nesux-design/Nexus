@@ -386,6 +386,17 @@ export function NexusAgentView({
   const [checkpoints, setCheckpoints] = useState<Array<{ id: string; label: string; ts: string; files: Array<[string, string]> }>>([]);
   const [connectedApps, setConnectedApps] = useState<string[]>([]);
 
+  // Real GitHub Branch -> Commit -> PR Workflow
+  const [ghOpen, setGhOpen] = useState(false);
+  const [ghRepos, setGhRepos] = useState<Array<{ full_name: string; default_branch?: string }>>([]);
+  const [ghRepo, setGhRepo] = useState("");
+  const [ghBase, setGhBase] = useState("main");
+  const [ghBranch, setGhBranch] = useState(() => `nexus/agent-${Date.now().toString(36).slice(-5)}`);
+  const [ghTitle, setGhTitle] = useState("feat: updates from NEXUS Agent");
+  const [ghBody, setGhBody] = useState("Automated workspace changes verified in NEXUS Agent Studio.");
+  const [ghBusy, setGhBusy] = useState(false);
+  const [ghResult, setGhResult] = useState<{ url?: string; message: string; ok: boolean } | null>(null);
+
   // Agent Studio loop
   const [goal, setGoal] = useState("");
   const [mode, setMode] = useState<(typeof MODES)[number]["id"]>("plan_build");
@@ -878,6 +889,14 @@ export function NexusAgentView({
             sharedBrowserShell.fs.writeFile(fp, nextContent);
             refreshWorkspace();
             observation = `Applied ${tool} to ${fp} (+${diff.additions} / -${diff.deletions}).`;
+            if (/\.json$/i.test(fp)) {
+              try {
+                JSON.parse(nextContent);
+                observation += "\n[PostEdit Hook] JSON syntax OK.";
+              } catch (jErr: any) {
+                observation += `\n[PostEdit Hook WARN] Invalid JSON syntax: ${jErr?.message || "parse error"}. Fix before finishing!`;
+              }
+            }
             setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation, diff, previousContent: prevContent, fileExistedBefore: existed } : s)));
             if (autoQaHook && /\.html?$/i.test(fp)) {
               const qaRes = await runFourQaSubagents(nextContent);
@@ -1080,6 +1099,105 @@ export function NexusAgentView({
     setPinnedFiles((prev) => prev.includes(fp) ? prev.filter((x) => x !== fp) : [...prev, fp].slice(-5));
   };
 
+  const diffCheckpoint = (cp: { id: string; label: string; files: Array<[string, string]> }) => {
+    const snapMap = new Map<string, string>(cp.files);
+    const liveMap = new Map<string, string>();
+    for (const [p, c] of sharedBrowserShell.fs.files.entries()) {
+      if (p.startsWith("/workspace/")) liveMap.set(p, c);
+    }
+    const allPaths = Array.from(new Set([...snapMap.keys(), ...liveMap.keys()])).sort();
+    const sections: string[] = [];
+    for (const p of allPaths) {
+      const a = snapMap.get(p) ?? "";
+      const b = liveMap.get(p) ?? "";
+      if (a === b) continue;
+      const d = computeSimpleDiff(a, b);
+      sections.push(`#### \`${p}\` (+${d.additions} / -${d.deletions})\n\`\`\`diff\n${d.text.slice(0, 1600)}\n\`\`\``);
+    }
+    setActiveSummary({
+      summary: sections.length
+        ? `### Diff vs Checkpoint: ${cp.label}\n\n${sections.join("\n\n")}`
+        : `### Diff vs Checkpoint: ${cp.label}\n\nWorkspace matches this checkpoint cleanly (no changes).`,
+      checklist: []
+    });
+    setTab("studio");
+    toast(sections.length ? `Showing diff for ${sections.length} changed file(s)` : "No changes since checkpoint", "info");
+  };
+
+  const openGitHubPrModal = async () => {
+    setGhOpen(true);
+    setGhResult(null);
+    if (!ghRepos.length) {
+      const d = await api({ action: "mcp_tools_call", connector: "github", name: "github_list_repositories", arguments: { per_page: 20 } }).catch(() => null);
+      const list = Array.isArray(d?.data) ? d.data : (Array.isArray(d?.raw?.content) ? (() => {
+        try { return JSON.parse(d.raw.content[0]?.text || "[]"); } catch { return []; }
+      })() : []);
+      if (Array.isArray(list) && list.length) {
+        const mapped = list.filter((r: any) => r?.full_name).map((r: any) => ({ full_name: String(r.full_name), default_branch: String(r.default_branch || "main") }));
+        setGhRepos(mapped);
+        if (!ghRepo && mapped[0]) {
+          setGhRepo(mapped[0].full_name);
+          setGhBase(mapped[0].default_branch || "main");
+        }
+      }
+    }
+  };
+
+  const pushWorkspaceAsPr = async () => {
+    const parts = ghRepo.trim().split("/");
+    if (parts.length !== 2 || !parts[0] || !parts[1]) return toast("Enter repo as owner/repo", "err");
+    const [owner, repo] = parts;
+    const filesToPush = Array.from(sharedBrowserShell.fs.files.entries()).filter(([p]) => p.startsWith("/workspace/"));
+    if (!filesToPush.length) return toast("/workspace is empty — load or create a file first", "err");
+    const branch = ghBranch.trim() || `nexus/agent-${Date.now().toString(36).slice(-5)}`;
+    setGhBusy(true);
+    setGhResult(null);
+    try {
+      const br = await api({ action: "mcp_tools_call", connector: "github", name: "github_create_branch", arguments: { owner, repo, branch, from_branch: ghBase.trim() || "main" } });
+      if (br?.success === false || br?.isError) {
+        setGhResult({ ok: false, message: br?.normalized?.text || br?.error || "Could not create branch. Connect GitHub in Connect Apps first." });
+        return;
+      }
+      let committed = 0;
+      for (const [fullPath, content] of filesToPush.slice(0, 8)) {
+        const relPath = fullPath.replace(/^\/workspace\//, "");
+        let existingSha: string | undefined;
+        const gf = await api({ action: "mcp_tools_call", connector: "github", name: "github_get_file", arguments: { owner, repo, path: relPath, ref: branch } }).catch(() => null);
+        const gfSha = gf?.data?.sha;
+        if (typeof gfSha === "string") existingSha = gfSha;
+        const up = await api({
+          action: "mcp_tools_call",
+          connector: "github",
+          name: "github_create_or_update_file",
+          arguments: { owner, repo, path: relPath, content, message: ghTitle.trim() || `Update ${relPath}`, branch, ...(existingSha ? { sha: existingSha } : {}) }
+        });
+        if (up?.success !== false && !up?.isError) committed++;
+      }
+      if (committed === 0) {
+        setGhResult({ ok: false, message: "No files could be committed — verify GitHub write scope & repo permissions." });
+        return;
+      }
+      const pr = await api({
+        action: "mcp_tools_call",
+        connector: "github",
+        name: "github_create_pull_request",
+        arguments: { owner, repo, title: ghTitle.trim() || "Updates from NEXUS Agent", head: branch, base: ghBase.trim() || "main", body: `${ghBody.trim()}\n\nCommitted ${committed} file(s) from \`/workspace\`.` }
+      });
+      const prUrl = pr?.data?.url || pr?.data?.html_url || "";
+      if (pr?.success !== false && !pr?.isError) {
+        setGhResult({ ok: true, url: prUrl, message: `Opened PR on ${owner}/${repo} (${branch} → ${ghBase}) with ${committed} file(s).` });
+        toast("GitHub Pull Request opened!", "ok");
+      } else {
+        setGhResult({ ok: true, message: `Committed ${committed} file(s) to branch "${branch}" (PR step: ${pr?.normalized?.text || pr?.error || "check repo"}).` });
+        toast(`Committed ${committed} file(s) to ${branch}`, "ok");
+      }
+    } catch (e: any) {
+      setGhResult({ ok: false, message: e?.message || "GitHub PR workflow failed" });
+    } finally {
+      setGhBusy(false);
+    }
+  };
+
   return (
     <div className="nx-page">
       <div className="nx-page-inner" style={{ maxWidth: 1260 }}>
@@ -1092,10 +1210,13 @@ export function NexusAgentView({
               </span>
             </h1>
             <p className="nx-page-desc">
-              Full-stack autonomous coding studio — 14 live tools, surgical diffs, slash commands, NEXUS.md rules, subagents, 4 QA runners &amp; Cloud Bots.
+              Full-stack autonomous coding studio — 14 live tools, lifecycle hooks, surgical diffs, subagents, 4 QA runners, GitHub PR push &amp; Cloud Bots.
             </p>
           </div>
           <div className="nx-row" style={{ gap: 6, flexWrap: "wrap" }}>
+            <button className="nx-btn sm" onClick={() => void openGitHubPrModal()} title="Create branch, commit /workspace files & open GitHub PR">
+              <GitCompare size={13} /> Push PR
+            </button>
             <button className="nx-btn sm" onClick={exportWorkspaceJson} title="Download /workspace bundle">
               <Download size={13} /> Export
             </button>
@@ -1332,11 +1453,16 @@ export function NexusAgentView({
                 <div className="nx-panel" style={{ gap: 6 }}>
                   <strong style={{ fontSize: 12.5 }}>Checkpoints ({checkpoints.length})</strong>
                   {checkpoints.map((cp) => (
-                    <div key={cp.id} className="nx-row" style={{ justifyContent: "space-between", fontSize: 11.8 }}>
-                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{cp.label}</span>
-                      <button className="nx-chip" style={{ padding: "2px 7px", fontSize: 11 }} onClick={() => restoreCheckpoint(cp)}>
-                        <RotateCcw size={10} /> Restore
-                      </button>
+                    <div key={cp.id} className="nx-row" style={{ justifyContent: "space-between", fontSize: 11.8, gap: 6 }}>
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0, flex: 1 }}>{cp.label}</span>
+                      <div className="nx-row-nowrap" style={{ gap: 4, flexShrink: 0 }}>
+                        <button className="nx-chip" style={{ padding: "2px 6px", fontSize: 10.5 }} onClick={() => diffCheckpoint(cp)}>
+                          <GitCompare size={10} /> Diff
+                        </button>
+                        <button className="nx-chip" style={{ padding: "2px 6px", fontSize: 10.5 }} onClick={() => restoreCheckpoint(cp)}>
+                          <RotateCcw size={10} /> Restore
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -1416,6 +1542,19 @@ export function NexusAgentView({
                       <button className="nx-chip" onClick={() => void handleSlashCommand("/diff")}><GitCompare size={11} /> /diff</button>
                       <button className="nx-chip" onClick={() => void handleSlashCommand("/help")}>/help</button>
                     </div>
+                  </div>
+                  <div className="nx-row" style={{ gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                    <span className="nx-muted" style={{ fontSize: 11.4, fontWeight: 600 }}>Subagents:</span>
+                    {(["explore", "architect", "reviewer", "security"] as const).map((role) => (
+                      <button
+                        key={role}
+                        className="nx-chip"
+                        style={{ textTransform: "capitalize", fontSize: 11.3 }}
+                        onClick={() => void runDirectSubagent(role, `Run a focused ${role} analysis of the current /workspace files.`)}
+                      >
+                        <Sparkles size={10} /> {role}
+                      </button>
+                    ))}
                   </div>
                   <div className="nx-guide-grid">
                     <div className="nx-guide-step">
@@ -1857,6 +1996,62 @@ export function NexusAgentView({
           </div>
         )}
       </div>
+
+      {ghOpen && (
+        <div className="nx-confirm-backdrop" onClick={() => !ghBusy && setGhOpen(false)} role="dialog" aria-label="Push workspace to GitHub PR">
+          <div className="nx-confirm-card" style={{ maxWidth: 460, width: "100%" }} onClick={(e) => e.stopPropagation()}>
+            <div className="nx-row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+              <strong style={{ fontSize: 15, display: "flex", alignItems: "center", gap: 6 }}>
+                <GitCompare size={15} color="var(--accent)" /> Push /workspace to GitHub PR
+              </strong>
+              <button type="button" className="nx-icon-btn" onClick={() => setGhOpen(false)}>✕</button>
+            </div>
+            <div className="nx-muted" style={{ fontSize: 12.2, lineHeight: 1.45 }}>
+              Creates a branch, commits up to 8 <code>/workspace</code> files via your connected GitHub MCP account, and opens a real Pull Request.
+            </div>
+            {ghRepos.length > 0 && (
+              <select
+                className="nx-select"
+                value={ghRepo}
+                onChange={(e) => {
+                  setGhRepo(e.target.value);
+                  const found = ghRepos.find((r) => r.full_name === e.target.value);
+                  if (found?.default_branch) setGhBase(found.default_branch);
+                }}
+              >
+                {ghRepos.map((r) => (
+                  <option key={r.full_name} value={r.full_name}>{r.full_name}</option>
+                ))}
+              </select>
+            )}
+            <input className="nx-input" placeholder="Repository (owner/repo)" value={ghRepo} onChange={(e) => setGhRepo(e.target.value)} />
+            <div className="nx-row" style={{ gap: 8 }}>
+              <input className="nx-input" style={{ flex: 1 }} placeholder="Base (main)" value={ghBase} onChange={(e) => setGhBase(e.target.value)} />
+              <input className="nx-input" style={{ flex: 2 }} placeholder="New branch (nexus/agent-...)" value={ghBranch} onChange={(e) => setGhBranch(e.target.value)} />
+            </div>
+            <input className="nx-input" placeholder="Commit & PR title" value={ghTitle} onChange={(e) => setGhTitle(e.target.value)} />
+            <textarea className="nx-input" rows={2} placeholder="PR description…" value={ghBody} onChange={(e) => setGhBody(e.target.value)} />
+            {ghResult && (
+              <div className={`nx-auth-alert ${ghResult.ok ? "ok" : "err"}`}>
+                <div style={{ fontSize: 12.5 }}>
+                  {ghResult.message}{" "}
+                  {ghResult.url && (
+                    <a href={ghResult.url} target="_blank" rel="noopener noreferrer" style={{ color: "inherit", textDecoration: "underline", fontWeight: 600 }}>
+                      Open PR ↗
+                    </a>
+                  )}
+                </div>
+              </div>
+            )}
+            <div className="nx-row" style={{ justifyContent: "flex-end", gap: 8 }}>
+              <button type="button" className="nx-btn sm" disabled={ghBusy} onClick={() => setGhOpen(false)}>Close</button>
+              <button type="button" className="nx-btn sm primary" disabled={ghBusy || !ghRepo.includes("/")} onClick={() => void pushWorkspaceAsPr()}>
+                {ghBusy ? "Pushing PR…" : "Create Branch & Open PR"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
