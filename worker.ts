@@ -295,6 +295,7 @@ import {
 import {
   handleNexusAgentStatus,
   handleNexusAgentRun,
+  handleNexusAgentStep,
   handleNexusAgentSessions,
   handleNexusAgentSessionGet,
   handleNexusAgentSessionDelete,
@@ -8480,6 +8481,7 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
         searchPerformed: streamSources.length > 0,
         speedMode: options.speedMode || "standard",
         orchestrator: !!options.orchestrator,
+        ...(options.activeSkill ? { activeSkill: options.activeSkill } : {}),
         quota: options.quota ? {
           degraded: !!options.quota.degraded,
           nearLimit: !!options.quota.nearLimit,
@@ -11166,6 +11168,19 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
         maskModel: maskPublicModel
       });
     }
+    case "nexus_agent_step": {
+      const uRowNs = devUserOk(auth) ? await getUser(env2, auth.userId).catch(() => ({})) : {};
+      return await handleNexusAgentStep(env2, auth, uRowNs, body, {
+        runLLM: async (sysPrompt, usrPrompt, mode) => {
+          const out = await quantumAIOrchestrator(usrPrompt, [
+            { role: "system", content: sysPrompt },
+            { role: "user", content: usrPrompt }
+          ], { webSearch: false, priority: "quality", taskType: mode === "plan_build" || mode === "debug_fix" ? "code" : "general", env2 });
+          return { response: out?.response || "", model: out?.model || "auto" };
+        },
+        maskModel: maskPublicModel
+      });
+    }
     case "nexus_agent_sessions":
       return await handleNexusAgentSessions(env2, auth);
     case "nexus_agent_session_get":
@@ -11700,6 +11715,7 @@ case "integration_status": {
           "reminder_delete",
           "nexus_agent_status",
           "nexus_agent_run",
+          "nexus_agent_step",
           "nexus_agent_sessions",
           "nexus_agent_session_get",
           "nexus_agent_session_delete",
@@ -11750,11 +11766,15 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     /^(?:(?:hi+|hello+|hey+|hlo+|yo+|sup+|namaste|hola)(?:\s+(?:bhai|yaar|bro|buddy|nexus|there|friend))?[!,.\s]*)*(?:good\s+(?:morning|afternoon|evening|night)|kaise\s+(?:ho|hain)(?:\s+(?:bhai|yaar|bro))?|kya\s+haal(?:\s+hai)?|how\s+are\s+you|what'?s\s+up|thanks?|thank\s+you|thx|ok(?:ay)?|bye|cool|nice|hi+|hello+|hey+|namaste)[.!?\s]*$/i.test(_msgTrimPre)
   );
   let _activeBotMeta = null;
+  let _activeSkillMeta = null;
   let _botPrefix = "";
   if (!_isInstantPre && auth.userId && auth.userId !== "anonymous") {
     try {
-      const skilled = await applyUserSkills(env2, auth.userId, message, body.skillId || body.skill || null);
-      if (skilled) message = skilled;
+      const skillHit = await matchUserSkillV2(env2, auth.userId, message, body.skillId || body.skill || null);
+      if (skillHit && skillHit.prompt) {
+        _activeSkillMeta = skillHit.skill || null;
+        message = skillHit.prompt;
+      }
     } catch (_) {}
     if (!(body.temporary === true || body.incognito === true)) {
       if (ctx && ctx.waitUntil) ctx.waitUntil(registerUserForDreaming(env2, auth.userId).catch(() => {}));
@@ -11801,7 +11821,39 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   }
   if (message && !image && !body.clarifyAnswers && body.autoRoute !== false && streamMode === "normal") {
     const _arMsg = String(message).trim();
-    const _arMetaQ = /\b(what (is|are)|kya hota hai|kya hai|define|explain what|meaning of)\b/i.test(_arMsg);
+    const _arMetaQ = /\b(what (is|are)|kya hota hai|kya hai|define|explain what|meaning of|how to (?:open|edit|convert|read))\b/i.test(_arMsg);
+    // Auto-route explicit PDF / DOCX / XLSX / CSV document creation requests to real binary handleDocExport
+    if (!_arMetaQ && devUserOk(auth) && /\b(pdf|docx|word\s*(?:doc|document|file)|xlsx|excel|spreadsheet|csv)\b/i.test(_arMsg) && /\b(banao|bana\s*do|bana|banake|create|make|generate|export|download|convert|do|chahiye|de\s*do|send|give)\b/i.test(_arMsg)) {
+      const _docFmt = /\b(docx|word\s*(?:doc|document|file))\b/i.test(_arMsg) ? "docx"
+        : /\b(xlsx|excel|spreadsheet)\b/i.test(_arMsg) ? "xlsx"
+        : /\bcsv\b/i.test(_arMsg) ? "csv" : "pdf";
+      const _srcPrompt = _arMsg.length > 22 ? _arMsg : ("Write a clean, well-structured document for: " + _arMsg);
+      let _docContent = String(body.sourceContent || "").trim();
+      if (!_docContent) {
+        try {
+          const _gen = await quantumAIOrchestrator(_srcPrompt, [
+            { role: "system", content: _docFmt === "xlsx" || _docFmt === "csv" ? "Output ONLY a clean Markdown table with clear headers and realistic rows for the user request. No extra chatter." : "Write a clean, structured document with clear headings, bullet points, and tables where helpful. Avoid meta phrases like 'I cannot generate PDF files'." },
+            { role: "user", content: _srcPrompt }
+          ], { webSearch: /\b(latest|current|2025|2026|2027|ncert|cbse|news|syllabus|price)\b/i.test(_arMsg), priority: "balanced", taskType: "general", env2 });
+          _docContent = String(_gen?.response || "").trim();
+        } catch (_) {}
+      }
+      if (_docContent) {
+        const _docTitle = _arMsg.replace(/\b(please|pls|bhai|yaar|banao|bana\s*do|banake\s*do|create|make|generate|export|as|into|a|an|the|pdf|docx|word|document|doc|file|excel|xlsx|spreadsheet|csv|do|de\s*do|chahiye)\b/gi, " ").replace(/\s+/g, " ").trim().slice(0, 64) || "NEXUS Document";
+        const _expRes = await handleDocExport(env2, auth, { format: _docFmt, title: _docTitle, content: _docContent }, CONFIG.WORKER_URL);
+        const _expJson = await _expRes.clone().json().catch(() => null);
+        if (_expJson && _expJson.success) {
+          return new Response(JSON.stringify({
+            ..._expJson,
+            intent: "doc_export",
+            activeSkill: _activeSkillMeta,
+            response: `Your **${_expJson.fileName}** (${_docFmt.toUpperCase()}) is ready to download below.\n\n` + _docContent.slice(0, 900) + (_docContent.length > 900 ? "\n\n_Full content is included inside the file._" : ""),
+            latency: Date.now() - startTime,
+            schemaVersion: 2
+          }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+        }
+      }
+    }
     if (!_arMetaQ && /\b(flash\s*cards?|flashcard\s*deck|study\s*cards?|flip\s*cards?)\b/i.test(_arMsg)) {
       const _fcCount = (_arMsg.match(/\b(\d{1,2})\s*(?:flash\s*cards?|cards?)\b/i) || [])[1];
       return await handleFlashcardsAction(env2, auth, { ...body, topic: _arMsg, count: body.count || _fcCount || 6, asCanvas: body.asCanvas !== false });
@@ -11953,7 +12005,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     } catch (streamCtxErr) {
       console.error("stream context enrich", streamCtxErr && streamCtxErr.message);
     }
-    const { stream, processPromise } = await ultimateChatHandler(env2, message, context, auth.userId, sessionId, ip, streamMode, { ctx, searchMode: _searchMode, searchRegion: _searchRegion, memoriesUsed: _sMemUsed, memoryPreview: _sMemPreview, image: image || null, memoryAlreadyInjected: true, deepResearch: body.deepResearch === true || body.mode === "deep_research", style: effectiveStyle, effort: responseEffort, speedMode, orchestrator: orchestratorMode, temporary: isTemporaryChat, autoRoute: body.autoRoute !== false, autoClarify: body.autoClarify !== false, asCanvas: body.asCanvas !== false, hasProject: !!body.projectId, hasClarifyAnswers: !!body.clarifyAnswers, isAdmin: isVerifiedAdminAuth(auth), quota: usageCheck, conversationId: _sConvMeta ? _sConvMeta.id : null, conversationTitle: _sConvMeta ? _sConvMeta.title : null, existingMessages: _sConvMeta ? _sConvMeta.msgs : [], supabase: auth.supabase || null });
+    const { stream, processPromise } = await ultimateChatHandler(env2, message, context, auth.userId, sessionId, ip, streamMode, { ctx, searchMode: _searchMode, searchRegion: _searchRegion, memoriesUsed: _sMemUsed, memoryPreview: _sMemPreview, image: image || null, memoryAlreadyInjected: true, deepResearch: body.deepResearch === true || body.mode === "deep_research", style: effectiveStyle, effort: responseEffort, speedMode, orchestrator: orchestratorMode, activeSkill: _activeSkillMeta, temporary: isTemporaryChat, autoRoute: body.autoRoute !== false, autoClarify: body.autoClarify !== false, asCanvas: body.asCanvas !== false, hasProject: !!body.projectId, hasClarifyAnswers: !!body.clarifyAnswers, isAdmin: isVerifiedAdminAuth(auth), quota: usageCheck, conversationId: _sConvMeta ? _sConvMeta.id : null, conversationTitle: _sConvMeta ? _sConvMeta.title : null, existingMessages: _sConvMeta ? _sConvMeta.msgs : [], supabase: auth.supabase || null });
     ctx.waitUntil(processPromise);
     return new Response(stream, { headers: { ...CORS_HEADERS, "Content-Type": "text/event-stream", "Cache-Control": "no-cache", "Connection": "keep-alive", "X-Stream-Mode": streamMode, "X-Schema-Version": "2", ...rateLimitHeaders(typeof globalThis !== "undefined" ? globalThis.__nexusLastRateLimit : null) } });
   }
@@ -12791,6 +12843,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     ...(_ragSources.length ? { ragSources: _ragSources } : {}),
     ...(_recalledChats.length ? { recalledChats: _recalledChats } : {}),
     ...(_activeBotMeta ? { activeBot: _activeBotMeta } : {}),
+    ...(_activeSkillMeta ? { activeSkill: _activeSkillMeta } : {}),
     ...(_appDiscovery ? { appDiscovery: _appDiscovery } : {}),
     ...(body.verifyCitations === true && Array.isArray(response.sources) && response.sources.length ? { citations: verifyClaimsAgainstSources(response.response, response.sources) } : {}),
     ...(body.projectId ? { projectId: String(body.projectId) } : {}),

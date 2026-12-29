@@ -700,22 +700,32 @@ export function DiffBlock({ diff, stats }: { diff: string; stats?: { additions: 
 }
 
 export function FileDownloadCard({ url, fileName, sizeBytes }: { url: string; fileName?: string; sizeBytes?: number }) {
+  const safeName = fileName || "nexus-document";
+  const extMatch = safeName.match(/\.([a-z0-9]{2,5})$/i);
+  const ext = (extMatch ? extMatch[1] : "FILE").toUpperCase();
+  const isBlob = url.startsWith("blob:") || url.startsWith("data:");
   return (
     <a
       href={url}
-      target="_blank"
-      rel="noopener noreferrer"
-      className="nx-item-card"
-      style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", textDecoration: "none", color: "inherit" }}
+      download={safeName}
+      target={isBlob ? undefined : "_blank"}
+      rel={isBlob ? undefined : "noopener noreferrer"}
+      className="nx-file-card"
     >
-      <div className="nx-row-nowrap" style={{ gap: 10 }}>
-        <Download size={16} color="var(--accent)" />
-        <div>
-          <div style={{ fontWeight: 600, fontSize: 13.5 }}>{fileName || "Download File"}</div>
-          <div className="nx-muted" style={{ fontSize: 11.5 }}>{formatBytes(sizeBytes) || "Ready to download"}</div>
+      <div className="nx-row-nowrap" style={{ gap: 11, minWidth: 0, flex: 1 }}>
+        <span className={`nx-file-badge ext-${ext.toLowerCase()}`}>{ext}</span>
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontWeight: 620, fontSize: 13.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            {safeName}
+          </div>
+          <div className="nx-muted" style={{ fontSize: 11.5 }}>
+            {formatBytes(sizeBytes) || "Binary document"} · Ready to download
+          </div>
         </div>
       </div>
-      <span className="nx-btn sm primary">Open</span>
+      <span className="nx-btn sm primary" style={{ flexShrink: 0 }}>
+        <Download size={13} /> Download
+      </span>
     </a>
   );
 }

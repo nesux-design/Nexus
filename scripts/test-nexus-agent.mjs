@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   handleNexusAgentStatus,
   handleNexusAgentRun,
+  handleNexusAgentStep,
   handleNexusAgentSessions,
   handleNexusAgentSessionGet,
   handleNexusAgentSessionDelete,
@@ -164,3 +165,34 @@ test("qaAuditHtmlStatic catches XSS, secrets, target=_blank, http:// mixed conte
   assert.equal(apiRes.body.score, 100);
   assert.equal(apiRes.body.liveRunnerUnlocked, false);
 });
+
+test("handleNexusAgentStep blocks Free/spoofed admin, guards path traversal, and emits valid tool decisions", async () => {
+  const env = { KV: makeKV() };
+  const freeBlocked = await readJson(await handleNexusAgentStep(env, { userId: "admin", plan: "free", isVerifiedAdmin: false }, { plan: "free" }, { goal: "Hack" }));
+  assert.equal(freeBlocked.status, 403);
+  assert.equal(freeBlocked.body.code, "PREMIUM_REQUIRED");
+
+  const goAuth = { userId: "go_step_u", plan: "go", isPremium: true };
+  const goRow = { plan: "go", isPremium: true };
+
+  const trav = await readJson(await handleNexusAgentStep(env, goAuth, goRow, { goal: "Read secrets", stepIndex: 0 }, {
+    runLLM: async () => ({ response: JSON.stringify({ thought: "try escape", tool: "read_file", args: { path: "../../etc/passwd" } }) })
+  }));
+  assert.equal(trav.status, 400);
+  assert.equal(trav.body.code, "PATH_BLOCKED");
+
+  const step1 = await readJson(await handleNexusAgentStep(env, goAuth, goRow, { goal: "Build counter", stepIndex: 0, files: [{ path: "/workspace/index.html", size: 100 }] }, {
+    runLLM: async () => ({ model: "gemini", response: JSON.stringify({ thought: "Inspect file first", tool: "read_file", args: { path: "/workspace/index.html" } }) })
+  }));
+  assert.equal(step1.status, 200);
+  assert.equal(step1.body.decision.tool, "read_file");
+  assert.equal(step1.body.runsUsedToday, 1);
+
+  const step2 = await readJson(await handleNexusAgentStep(env, goAuth, goRow, { goal: "Build counter", stepIndex: 1, history: [{ tool: "read_file", args: { path: "/workspace/index.html" }, observation: "ok" }] }, {
+    runLLM: async () => ({ model: "gemini", response: JSON.stringify({ thought: "Run QA", tool: "qa_test_subagents", args: { path: "/workspace/index.html" } }) })
+  }));
+  assert.equal(step2.status, 200);
+  assert.equal(step2.body.decision.tool, "qa_test_subagents");
+  assert.equal(step2.body.runsUsedToday, 1, "stepIndex > 0 must not burn extra daily run credits");
+});
+

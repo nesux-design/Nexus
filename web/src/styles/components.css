@@ -4758,3 +4758,183 @@ html[data-theme="light"] .nx-term-console-col {
 .nx-hold-sheet button.danger { color: var(--err); }
 .nx-hold-sheet button.danger:hover { background: var(--err-soft); }
 
+/* ── Stacked Connected App Icons (Composer Bar) ──────────────────────────── */
+.nx-logo-stack {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 2px;
+}
+.nx-logo-stack .nx-conn-logo {
+  margin-left: -4px;
+  box-shadow: 0 0 0 1.5px var(--bg-surface);
+}
+.nx-logo-stack .nx-conn-logo:first-child {
+  margin-left: 0;
+}
+
+/* ── Downloadable Document Card (PDF / DOCX / XLSX / CSV) ────────────────── */
+.nx-file-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 13px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  text-decoration: none;
+  transition: border-color 140ms var(--ease), transform 140ms var(--ease), background 140ms var(--ease);
+}
+.nx-file-card:hover {
+  border-color: var(--accent);
+  background: var(--bg-hover);
+  transform: translateY(-1px);
+}
+.nx-file-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 46px;
+  height: 38px;
+  padding: 0 8px;
+  border-radius: 9px;
+  font-size: 11px;
+  font-weight: 760;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
+}
+.nx-file-badge.ext-pdf { background: rgba(239, 68, 68, 0.14); color: #ef4444; border-color: rgba(239, 68, 68, 0.3); }
+.nx-file-badge.ext-docx { background: rgba(59, 130, 246, 0.14); color: #3b82f6; border-color: rgba(59, 130, 246, 0.3); }
+.nx-file-badge.ext-xlsx,
+.nx-file-badge.ext-csv { background: rgba(34, 197, 94, 0.14); color: #22c55e; border-color: rgba(34, 197, 94, 0.3); }
+
+/* ── NEXUS Agent Studio (Workspace Rail + Live Tool Loop) ────────────────── */
+.nx-agent-shell {
+  display: grid;
+  grid-template-columns: 270px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.nx-agent-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.nx-agent-main {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.nx-agent-file-row {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  border-radius: 8px;
+  padding: 2px 4px;
+  transition: background 120ms var(--ease);
+}
+.nx-agent-file-row:hover {
+  background: var(--bg-hover);
+}
+.nx-agent-file-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.2px;
+  font-family: var(--font-mono);
+  text-align: left;
+  padding: 5px 4px;
+  cursor: pointer;
+}
+.nx-agent-step-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 13px 14px;
+  border-radius: 13px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  min-width: 0;
+}
+.nx-agent-step-card.status-awaiting_approval {
+  border-color: var(--warn);
+  background: color-mix(in srgb, var(--bg-surface) 92%, var(--warn) 8%);
+}
+.nx-agent-step-card.status-error {
+  border-color: color-mix(in srgb, var(--err) 55%, var(--border));
+}
+.nx-agent-step-card.status-done {
+  border-color: color-mix(in srgb, var(--ok) 32%, var(--border));
+}
+.nx-approval-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
+  background: var(--bg-app);
+}
+.nx-diff-stats {
+  font-size: 12px;
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+.nx-diff-stats .add { color: var(--ok); }
+.nx-diff-stats .del { color: var(--err); }
+
+/* ── 4 Parallel QA Subagents Grid ────────────────────────────────────────── */
+.nx-qa-subgrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.nx-qa-subcard {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 13px 14px;
+  border-radius: 13px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  min-width: 0;
+  transition: border-color 160ms var(--ease);
+}
+.nx-qa-subcard.st-pass {
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
+  background: color-mix(in srgb, var(--bg-surface) 95%, var(--ok) 5%);
+}
+.nx-qa-subcard.st-warn {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+}
+.nx-qa-subcard.st-fail {
+  border-color: color-mix(in srgb, var(--err) 55%, var(--border));
+  background: color-mix(in srgb, var(--bg-surface) 95%, var(--err) 5%);
+}
+.nx-qa-subcard.st-running {
+  border-color: var(--accent);
+}
+
+@media (max-width: 960px) {
+  .nx-agent-shell {
+    grid-template-columns: 1fr;
+  }
+  .nx-qa-subgrid {
+    grid-template-columns: 1fr;
+  }
+}
+
+

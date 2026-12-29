@@ -239,6 +239,7 @@ export async function streamChatSSE(
     targetLanguage?: string;
     noCache?: boolean;
     projectId?: string | null;
+    skillId?: string;
     image?: string | null;
     searchMode?: "fusion" | "fast" | "deep";
     searchRegion?: "in" | "global";
@@ -284,6 +285,7 @@ export async function streamChatSSE(
   if (opts.noCache) body.noCache = true;
   if (opts.targetLanguage && opts.targetLanguage !== "auto") body.targetLanguage = opts.targetLanguage;
   if (opts.projectId) body.projectId = opts.projectId;
+  if (opts.skillId) body.skillId = opts.skillId;
 
   const extraHdr: Record<string, string> = {
     Accept: "text/event-stream, application/json",

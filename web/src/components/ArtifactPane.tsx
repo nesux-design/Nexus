@@ -358,7 +358,7 @@ export function ArtifactPane({ artifact, onClose, onFixInChat, onWorkspaceChange
               className={`nx-icon-btn${verifyReport ? (verifyReport.passed ? " active" : "") : ""}`}
               onClick={() => void handleVerifyApp()}
               disabled={verifying}
-              title="Run Antigravity Static Verify (syntax, viewport, a11y, broken links)"
+              title="Run NEXUS QA & Security Audit (OWASP, syntax, viewport, a11y, SEO)"
               aria-label="Verify app"
             >
               <ShieldCheck size={14} color={verifyReport ? (verifyReport.passed ? "var(--ok)" : "var(--err)") : undefined} />

@@ -307,6 +307,8 @@ export function ChatView({
   const estSessionTokens = estimateContextTokens(messages);
   const [optsOpen, setOptsOpen] = useState(false);
   const [connectedApps, setConnectedApps] = useState<any[]>([]);
+  const [savedSkills, setSavedSkills] = useState<Array<{ id: string; name: string; description?: string; slashCommand?: string }>>([]);
+  const [activeSkillId, setActiveSkillId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [recording, setRecording] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -339,8 +341,23 @@ export function ChatView({
         setConnectedApps(d.connectors.filter((c: any) => c && c.connected && !c.usePlugin));
       })
       .catch(() => {});
+    api({ action: "skill_list" })
+      .then((d) => {
+        if (!active || !Array.isArray(d?.skills)) return;
+        setSavedSkills(d.skills);
+      })
+      .catch(() => {});
     return () => { active = false; };
   }, [mcpRefresh]);
+
+  useEffect(() => {
+    if (!optsOpen) return;
+    api({ action: "skill_list" })
+      .then((d) => {
+        if (Array.isArray(d?.skills)) setSavedSkills(d.skills);
+      })
+      .catch(() => {});
+  }, [optsOpen]);
 
   useEffect(() => {
     if (!optsOpen) return;
@@ -855,6 +872,86 @@ export function ChatView({
       return;
     }
 
+    // Auto-route explicit PDF / DOCX / XLSX / CSV creation prompts in Chat to real binary doc_export
+    const _docReqMeta = /\b(what (is|are)|kya hota hai|kya hai|define|explain what|meaning of|how to (?:open|edit|convert|read))\b/i.test(text);
+    const _wantsDocFile = !_docReqMeta && !activeAttachment && /\b(pdf|docx|word\s*(?:doc|document|file)|xlsx|excel|spreadsheet|csv)\b/i.test(text) && /\b(banao|bana\s*do|bana|banake|create|make|generate|export|download|convert|do|chahiye|de\s*do|send|give)\b/i.test(text);
+    if (_wantsDocFile) {
+      const fmt: "pdf" | "docx" | "xlsx" | "csv" = /\b(docx|word\s*(?:doc|document|file))\b/i.test(text) ? "docx"
+        : /\b(xlsx|excel|spreadsheet)\b/i.test(text) ? "xlsx"
+        : /\bcsv\b/i.test(text) ? "csv" : "pdf";
+      const refPrev = /\b(is\s+answer|iska|is\s+chat|above|this|ye|yeh|upar|previous|last\s+reply|reply)\b/i.test(text) || text.split(/\s+/).length <= 5;
+      const prevAi = [...messages].reverse().find((m) => m.role === "assistant" && m.content?.trim());
+      try {
+        let docBody = "";
+        if (refPrev && prevAi?.content?.trim()) {
+          setMessages((prev) => prev.map((m) => (m.id === aiId ? { ...m, thinkingSteps: [{ title: `Exporting ${fmt.toUpperCase()}`, detail: "Packaging the previous response into a downloadable file…", status: "done" }] } : m)));
+          docBody = prevAi.content.trim();
+        } else {
+          setMessages((prev) => prev.map((m) => (m.id === aiId ? { ...m, thinkingSteps: [{ title: "Drafting document", detail: `Structuring content for your ${fmt.toUpperCase()} file…`, status: "done" }] } : m)));
+          const draftRes = await api({
+            action: "chat",
+            autoRoute: false,
+            sessionId: uid("doc"),
+            message: fmt === "xlsx" || fmt === "csv"
+              ? `${text}\n\nIMPORTANT: Reply with ONLY a clean Markdown table with clear headers and realistic rows. Do NOT say you cannot create spreadsheets.`
+              : `${text}\n\nIMPORTANT: Write the complete, well-structured document content using clear headings, bullet points, and tables where helpful. Do NOT say you cannot generate PDF or DOCX files.`,
+            skillId: activeSkillId || undefined
+          }, ctrl.signal);
+          docBody = String(draftRes?.response || "").trim();
+        }
+        if (!docBody) throw new Error("Could not prepare document content.");
+        const cleanTitle = (refPrev && prevAi?.userPrompt ? prevAi.userPrompt : text)
+          .replace(/\b(please|pls|bhai|yaar|banao|bana\s*do|banake\s*do|create|make|generate|export|as|into|a|an|the|pdf|docx|word|document|doc|file|excel|xlsx|spreadsheet|csv|do|de\s*do|chahiye|is\s+answer\s+ka|iska|above|this|previous|reply|ka|ki|ke)\b/gi, " ")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 64) || "NEXUS Document";
+        const exp = await api({ action: "doc_export", format: fmt, title: cleanTitle, content: docBody }, ctrl.signal);
+        let dlUrl = exp?.downloadUrl || "";
+        if (!dlUrl && exp?.base64) {
+          try {
+            const bin = Uint8Array.from(atob(exp.base64), (c) => c.charCodeAt(0));
+            dlUrl = URL.createObjectURL(new Blob([bin], { type: exp.mimeType || "application/octet-stream" }));
+          } catch {}
+        }
+        if (!dlUrl) throw new Error(exp?.error || `${fmt.toUpperCase()} export failed`);
+        const fileName = exp.fileName || `nexus-document.${fmt}`;
+        const updatedMsg: ChatMessage = {
+          id: aiId,
+          role: "assistant",
+          content: `Your **${fileName}** (${fmt.toUpperCase()}) is ready to download below.${refPrev ? "" : `\n\n${docBody.slice(0, 900)}${docBody.length > 900 ? "\n\n_Full document is saved inside the downloadable file._" : ""}`}`,
+          createdAt: new Date().toISOString(),
+          streaming: false,
+          intent: "doc_export",
+          model: "NEXUS Docs Engine",
+          downloadUrl: dlUrl,
+          fileName,
+          sizeBytes: exp.sizeBytes,
+          latencyMs: Date.now() - t0,
+          thinkingSteps: [
+            { title: refPrev ? "Captured previous answer" : "Drafted structured content", status: "done" },
+            { title: `Built real ${fmt.toUpperCase()} file`, detail: fileName, status: "done" }
+          ],
+          userPrompt: text
+        };
+        setMessages((prev) => {
+          const merged = prev.map((m) => (m.id === aiId ? updatedMsg : m));
+          if (!temporary) onChatSaved(deriveSmartTitle(text, updatedMsg.content), conversationId, merged);
+          return merged;
+        });
+        toast(`Ready: ${fileName}`, "ok");
+        onRefreshQuota();
+      } catch (err: any) {
+        if (err?.name !== "AbortError") {
+          setMessages((prev) => prev.map((m) => (m.id === aiId ? { ...m, content: `Document export error: ${err?.message || "Export failed"}`, streaming: false } : m)));
+          toast(err?.message || "Document export failed", "err");
+        }
+      } finally {
+        setLoading(false);
+        abortRef.current = null;
+      }
+      return;
+    }
+
     try {
       await streamChatSSE(
         {
@@ -869,6 +966,7 @@ export function ChatView({
           targetLanguage: prefs.defaultLanguage,
           noCache: !prefs.useResponseCache,
           projectId,
+          skillId: activeSkillId || undefined,
           searchMode: prefs.searchMode,
           searchRegion: prefs.searchRegion,
           speedMode,
@@ -980,6 +1078,7 @@ export function ChatView({
               imageMimeType: data?.mimeType,
               imageProvider: formatNexusModel(data?.provider),
               invokedTitle: data?.metaDiscovery?.invokedTitle,
+              activeSkill: data?.activeSkill,
               diff: data?.diff,
               diffStats: data?.stats,
               memoriesUsed: typeof data?.memoriesUsed === "number" ? data.memoriesUsed : undefined,
@@ -1205,8 +1304,13 @@ export function ChatView({
 
   const showSlash = input.startsWith("/") && !input.includes(" ");
   const showAt = input.startsWith("@") && !input.includes(" ");
+  const skillSlashItems = savedSkills.map((sk) => ({
+    cmd: `/${(sk.slashCommand || sk.id).replace(/^\//, "")} `,
+    label: sk.name,
+    desc: sk.description || "Saved reusable skill"
+  }));
   const activeMenuItems = showSlash
-    ? SLASH_CMDS.filter((c) => c.cmd.toLowerCase().includes(input.toLowerCase()) || c.label.toLowerCase().includes(input.slice(1).toLowerCase()))
+    ? [...SLASH_CMDS, ...skillSlashItems].filter((c) => c.cmd.toLowerCase().includes(input.toLowerCase()) || c.label.toLowerCase().includes(input.slice(1).toLowerCase()))
     : showAt
       ? AT_MENTIONS.filter((c) => c.label.toLowerCase().includes(input.toLowerCase()) || c.desc.toLowerCase().includes(input.slice(1).toLowerCase()))
       : [];
@@ -1418,7 +1522,7 @@ export function ChatView({
                       taRef.current?.focus();
                     }}
                   >
-                    <ConnectorLogo id={c.id} name={nm} size={16} />
+                    <ConnectorLogo id={c.id} name={nm} mcpUrl={c.url || c.mcpUrl} size={16} />
                     <span>{nm}</span>
                   </button>
                 );
@@ -1430,6 +1534,37 @@ export function ChatView({
               {onOpenConnect && (
                 <button className="nx-auth-link" onClick={() => { setOptsOpen(false); onOpenConnect(); }}>Connect Netlify, GitHub, Slack…</button>
               )}
+            </div>
+          )}
+
+          <div className="nx-tools-divider" />
+          <div className="nx-row-nowrap" style={{ justifyContent: "space-between", padding: "0 6px" }}>
+            <span className="nx-tools-sec-label" style={{ padding: 0 }}>Active Skill ({savedSkills.length})</span>
+            {activeSkillId && (
+              <button className="nx-auth-link" onClick={() => setActiveSkillId(null)}>Clear skill</button>
+            )}
+          </div>
+          {savedSkills.length > 0 ? (
+            <div className="nx-row" style={{ gap: 5, padding: "0 4px", flexWrap: "wrap" }}>
+              {savedSkills.slice(0, 8).map((sk) => (
+                <button
+                  key={sk.id}
+                  type="button"
+                  className={`nx-chip${activeSkillId === sk.id ? " active" : ""}`}
+                  style={{ fontSize: 11.2, padding: "3px 8px" }}
+                  title={sk.description || sk.name}
+                  onClick={() => {
+                    setActiveSkillId((cur) => (cur === sk.id ? null : sk.id));
+                    toast(activeSkillId === sk.id ? "Skill cleared" : `Skill active: ${sk.name}`, "ok");
+                  }}
+                >
+                  <Sparkles size={11} /> {sk.name}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="nx-muted" style={{ fontSize: 11.8, padding: "0 6px" }}>
+              No saved skills yet. Create one in Automate → Skills &amp; Packs, then apply it here or type <code>/skill-name</code>.
             </div>
           )}
 
@@ -1629,11 +1764,29 @@ export function ChatView({
             <button className="nx-plus-btn" title="Attach image or file" onClick={() => fileRef.current?.click()}>
               <Plus size={16} />
             </button>
-            <button className={`nx-tools-btn${optsOpen || style !== "normal" || effort !== "medium" || rag ? " active" : ""}`} title="Tools, modes & connected apps" onClick={() => setOptsOpen((o) => !o)}>
+            <button className={`nx-tools-btn${optsOpen || style !== "normal" || effort !== "medium" || rag || activeSkillId ? " active" : ""}`} title="Tools, skills, modes & connected apps" onClick={() => setOptsOpen((o) => !o)}>
               <SlidersHorizontal size={14} />
               <span>Tools</span>
-              {connectedApps.length > 0 && <span className="nx-conn-dot" style={{ color: "var(--ok)", width: 6, height: 6 }} />}
+              {connectedApps.length > 0 && (
+                <span className="nx-logo-stack" aria-label={`${connectedApps.length} connected apps`}>
+                  {connectedApps.slice(0, 3).map((c) => (
+                    <ConnectorLogo key={c.id} id={c.id} name={c.shortName || c.name || c.id} mcpUrl={c.url || c.mcpUrl} size={15} />
+                  ))}
+                </span>
+              )}
             </button>
+            {activeSkillId && (
+              <button
+                type="button"
+                className="nx-active-mode-pill"
+                title="Remove active skill"
+                onClick={() => setActiveSkillId(null)}
+              >
+                <Sparkles size={10} />
+                <span>{savedSkills.find((s) => s.id === activeSkillId)?.name || activeSkillId}</span>
+                <X size={11} />
+              </button>
+            )}
             {mode !== "chat" && (
               <button className="nx-active-mode-pill" title="Clear mode" onClick={() => setMode("chat")}>
                 <span>{MODE_LABELS[mode]}</span>
@@ -1649,8 +1802,8 @@ export function ChatView({
                   onClick={() => setAgentWorkflow(wf)}
                   title={
                     wf === "ask" ? "Direct answers" :
-                    wf === "plan" ? "Claude Code Plan Mode (spec & checklist before coding)" :
-                    wf === "agent" ? "Codex / Antigravity Autonomous Execution Mode" :
+                    wf === "plan" ? "Plan Mode (architecture & checklist before coding)" :
+                    wf === "agent" ? "NEXUS Autonomous Execution Mode" :
                     "Principal Engineer Multi-Axis Code Review"
                   }
                 >
@@ -1864,6 +2017,9 @@ export function ChatView({
                 <div className="nx-msg-ai-head">
                   {m.invokedTitle && (
                     <span className="nx-badge accent"><Sparkles size={11} /> Auto-used: {m.invokedTitle}</span>
+                  )}
+                  {m.activeSkill?.name && (
+                    <span className="nx-badge accent" title="Applied reusable skill"><Sparkles size={11} /> Skill: {m.activeSkill.name}</span>
                   )}
                   {m.searchPerformed && (
                     <span
@@ -2171,6 +2327,9 @@ export function ChatView({
                               </button>
                               <button onClick={() => { setMoreOpenId(null); void runQuickAction(m, "doc_export", "pdf"); }}>
                                 <FileText size={13} /> Export as PDF
+                              </button>
+                              <button onClick={() => { setMoreOpenId(null); void runQuickAction(m, "doc_export", "docx"); }}>
+                                <FileText size={13} /> Export as DOCX
                               </button>
                               <button onClick={() => { setMoreOpenId(null); void runQuickAction(m, "doc_export", "xlsx"); }}>
                                 <FileSpreadsheet size={13} /> Export as Excel

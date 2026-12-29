@@ -1,5 +1,5 @@
 /**
- * NEXUS S-Tier Competitor Suite (Claude Code × Codex × Antigravity × Grok Bot)
+ * NEXUS S-Tier Capabilities Suite (BYOK Vault, Spend Guard, Instant Resets, Static Verify)
  * Zero-dependency, Cloudflare Workers & Node 22 compatible.
  * Never calls KV.list() — strictly per-user KV keys.
  * Secrets (BYOK keys) are encrypted via injected AES-GCM encryptSecret and NEVER returned raw or logged.

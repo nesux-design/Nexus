@@ -151,6 +151,7 @@ export interface ChatMessage {
   attachedImage?: string;
   attachedFileName?: string;
   invokedTitle?: string;
+  activeSkill?: { id: string; name: string };
   diff?: string;
   diffStats?: { additions: number; deletions: number };
   variants?: VariantItem[];

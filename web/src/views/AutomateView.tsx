@@ -343,6 +343,11 @@ export function AutomateView({
                       <div className="nx-row" style={{ justifyContent: "space-between" }}>
                         <strong>{s.name}</strong>
                         <div className="nx-row" style={{ gap: 4 }}>
+                          {onRunInChat && (
+                            <button className="nx-chip active" onClick={() => onRunInChat(`/${(s.slashCommand || s.id).replace(/^\//, "")} `)} title="Use this skill in Chat">
+                              <MessageSquare size={11} /> Use in Chat
+                            </button>
+                          )}
                           <button className="nx-chip" onClick={async () => {
                             const d = await api({ action: "skill_export", id: s.id, skillId: s.id });
                             if (d?.skill || d?.markdown || d?.content) {

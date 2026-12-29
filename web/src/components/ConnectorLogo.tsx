@@ -50,10 +50,145 @@ const REAL_LOGOS: Record<string, { bg: string; src: string }> = {
   wolfram: { bg: "#FFFFFF", src: "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0iI0REMTEwMCIgZD0iTTIwLjEwNSAxMi4wMDFsMy4zMDctMy43MDgtNC44NTQtMS4wNTkuNDk1LTQuOTQ0LTQuNTUgMS45OTZMMTIgMCA5LjQ5NSA0LjI4NyA0Ljk0NyAyLjI5MWwuNDk0IDQuOTQ0TC41ODcgOC4yODlsMy4zMDUgMy43MDctMy4zMDUgMy43MTMgNC44NTQgMS4wNTMtLjUgNC45NDUgNC41NTMtMS45OTRMMTIgMjRsMi41MDQtNC4yODcgNC41NSAxLjk5NC0uNDk1LTQuOTM4IDQuODU0LTEuMDYtMy4zMDgtMy43MDh6bTEuNjA1IDIuNzkybC0yLjg2MS0uOTgyLTEuODk5LTIuNDcxIDIuNTI2Ljk0MiAyLjIzNCAyLjUxMXptLjQ1OS02LjA5NmwtMi42MDIgMi45MTgtMy4wNjYtMS4xNDEgMS44NDQtMi42MTIgMy44MjQuODM1em0tNC4yODgtMS4zMjRsLTEuNTMzIDIuMTc5LjA4OC0zLjE2MiAxLjc4OC0yLjQxNS0uMzQzIDMuMzk4em0tMy4zMDQtMi4zOTlsMy4wOTEtMS4zNTRMMTUuOSA1Ljk5OGwtMi45NDMgMS4wNDkgMS42Mi0yLjA3M3ptMS4xODcgMS43NzJsLS4wOTYgMy42NTItMy4zNDEgMS4xMlY3Ljk2OWwzLjQzNy0xLjIyM3pNMTIgMS4zMDhsMS45NjkgMy4zNzFMMTIgNy4xOTlsLTEuOTcxLTIuNTIxTDEyIDEuMzA4ek05LjQyMyA0Ljk3NGwxLjYxOSAyLjA3Mi0yLjk0OC0xLjA0OEw2LjMzMiAzLjYybDMuMDkxIDEuMzU0em0yLjI0NSAyLjk5NXYzLjU0OWwtMy4zMzUtMS4xMi0uMTAyLTMuNjUyIDMuNDM3IDEuMjIzek03LjU2NCA2LjM5bC4wODYgMy4xNjItMS41MzItMi4xNzktLjM0MS0zLjM5N0w3LjU2NCA2LjM5ek0xLjgzIDguNjkybDMuODI0LS44MyAxLjgzOSAyLjYxMi0zLjA2NSAxLjEzNkwxLjgzIDguNjkyem0yLjY5NCAzLjU4NWwyLjUyNi0uOTM3LTEuOSAyLjQ3MS0yLjg2MS45NzcgMi4yMzUtMi41MTF6bS0yLjA5MyAzLjE1OWwyLjkyOS0xIDMuMDQ1Ljg5Ni0yLjYyMi44MzctMy4zNTItLjczM3ptMy4yOCA1LjIxMmwuMzkyLTMuODk2IDMuMTExLS45ODIuMDgyIDMuMzEtMy41ODUgMS41Njh6bTMuNjkxLTUuNzA4bC0zLjQ5OC0xLjAzIDIuMjI2LTIuODkyIDMuMzM1IDEuMTI2LTIuMDYzIDIuNzk2em0yLjI2NiA3LjE5MWwtMS43MTEtMi45MzQtLjA2Ni0yLjc3MSAxLjc3NyAyLjU5N3YzLjEwOHptLTEuNzMtNi44TDEyIDEyLjUzMmwyLjA2MyAyLjc5OUwxMiAxOC4zMzZsLTIuMDYyLTMuMDA1em00LjEwNCAzLjg2NmwtMS43MTUgMi45MzR2LTMuMTA3bDEuNzgyLTIuNTk3LS4wNjcgMi43N3ptLTEuNTE0LTcuMDUybDMuMzQxLTEuMTI2IDIuMjIxIDIuODkyLTMuNDk5IDEuMDMtMi4wNjMtMi43OTZ6bTIuMTc1IDYuOTM1bC4wNzctMy4zMSAzLjExNi45ODIuMzg2IDMuOTAxLTMuNTc5LTEuNTczem0zLjUxNC0yLjkxMmwtMi42MjUtLjgzNyAzLjA0OS0uODk2IDIuOTI4IDEuMDAzLTMuMzUyLjczeiIvPjwvc3ZnPg==" }
 };
 
-export function ConnectorLogo({ id, name, logoUrl, size = 38 }: Props) {
+const EXTRA_SVG_LOGOS: Record<string, { bg: string; svg: string }> = {
+  linkedin: { bg: "#0A66C2", svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#fff" d="M6.94 8.5H3.56V19.5h3.38V8.5ZM5.25 3.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm15.19 9.75c0-3.32-1.77-4.87-4.14-4.87a3.57 3.57 0 0 0-3.22 1.77V8.5H9.71c.04 1 0 11 0 11h3.37v-6.14c0-.33.02-.66.12-.9a1.85 1.85 0 0 1 1.74-1.24c1.23 0 1.72.93 1.72 2.3v5.98h3.38v-6.25Z"/></svg>' },
+  youtube: { bg: "#FF0000", svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#fff" d="M9.8 15.5V8.5l6.2 3.5-6.2 3.5Z"/></svg>' },
+  google: { bg: "#FFFFFF", svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#EA4335" d="M12 10.2v3.9h5.4c-.2 1.3-1.6 3.9-5.4 3.9A6 6 0 1 1 12 6a5.3 5.3 0 0 1 3.7 1.4l2.7-2.6A9.3 9.3 0 0 0 12 2.5a9.5 9.5 0 1 0 0 19c5.5 0 9.1-3.9 9.1-9.3 0-.6-.1-1.1-.2-1.6H12Z"/></svg>' },
+  gitlab: { bg: "#FFFFFF", svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#FC6D26" d="m12 21.4-4-12.3h8L12 21.4Z"/><path fill="#E24329" d="m12 21.4 4-12.3h4.5L12 21.4Z"/><path fill="#FCA326" d="m3.5 9.1-1.3 4a.9.9 0 0 0 .3 1L12 21.4 3.5 9.1Z"/><path fill="#E24329" d="M3.5 9.1H8L6.1 3.2a.4.4 0 0 0-.8 0L3.5 9.1Z"/><path fill="#FCA326" d="m20.5 9.1 1.3 4a.9.9 0 0 1-.3 1L12 21.4l8.5-12.3Z"/><path fill="#E24329" d="M20.5 9.1H16l1.9-5.9a.4.4 0 0 1 .8 0l1.8 5.9Z"/></svg>' },
+  shopify: { bg: "#95BF47", svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#fff" d="M16.5 6.5h-1.1a3.4 3.4 0 0 0-6.8 0H7.5L6 20h12l-1.5-13.5ZM12 5a1.5 1.5 0 0 1 1.5 1.5h-3A1.5 1.5 0 0 1 12 5Z"/></svg>' },
+  aws: { bg: "#232F3E", svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#FF9900" d="M4.5 15.8c4.4 3.2 10.6 3.2 15 0 .4-.3.8.2.4.6-4.7 3.7-11.1 3.7-15.8 0-.4-.3 0-.9.4-.6Z"/><path fill="#fff" d="M8 13V8.2c0-.9.7-1.4 1.6-1.4s1.5.5 1.5 1.4V13h1.8V8.1C12.9 6.2 11.4 5 9.6 5S6.2 6.2 6.2 8.1V13H8Z"/></svg>' },
+  firebase: { bg: "#1E1E1E", svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#FFA000" d="M5 17.5 8.5 3l3.6 6.8L5 17.5Z"/><path fill="#FFCA28" d="M19 17.5 16.5 6.5 12 10.5 5 17.5 12 21l7-3.5Z"/></svg>' },
+  paypal: { bg: "#FFFFFF", svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#003087" d="M7.5 20 9 5h5.2c2.8 0 4.3 1.4 3.9 4-.4 3.1-2.4 4.8-5.6 4.8h-2l-.8 6.2H7.5Z"/><path fill="#0079C1" d="M11 20 12.2 10h3.5c2.2 0 3.3 1 3 3.1-.3 2.3-1.8 3.6-4.2 3.6h-1.6l-.6 3.3H11Z"/></svg>' },
+  deepwiki: { bg: "#111827", svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#60A5FA" d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v18H6.5A2.5 2.5 0 0 1 4 18.5v-13Z"/><path fill="#38BDF8" d="M20 5.5A2.5 2.5 0 0 0 17.5 3H12v18h5.5a2.5 2.5 0 0 0 2.5-2.5v-13Z"/></svg>' },
+  exa: { bg: "#1F2937", svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6" fill="none" stroke="#818CF8" stroke-width="2.4"/><path stroke="#818CF8" stroke-width="2.4" stroke-linecap="round" d="m16 16 4 4"/></svg>' },
+  tavily: { bg: "#0F172A", svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#22D3EE" d="M4 7h16v3h-6.5v9h-3v-9H4V7Z"/></svg>' },
+  brave: { bg: "#FB542B", svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#fff" d="M12 3 6.5 5.5 7 14l5 6.5 5-6.5.5-8.5L12 3Zm0 4.5 2.5 2-2.5 6-2.5-6 2.5-2Z"/></svg>' },
+  resend: { bg: "#000000", svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#fff" d="M6 5h7.5a4.5 4.5 0 0 1 0 9H11l5.5 5H13l-5-4.8V19H6V5Z"/></svg>' },
+  docker: { bg: "#2496ED", svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#fff" d="M4 11h3v3H4v-3Zm4 0h3v3H8v-3Zm4 0h3v3h-3v-3Zm-4-4h3v3H8V7Zm4 0h3v3h-3V7Zm8.5 5.2c-.8-.5-2-.6-2.8-.3-.3-1.2-1.1-2-1.9-2.5l-.6-.4-.4.6c-.4.7-.5 1.9-.1 2.9-.6.3-1.4.4-2.1.4H3c-.2 2.4.5 4.8 2 6.2C6.4 20.4 8.5 21 11 21c4.5 0 8.1-2.1 9.6-6.2.6.1 1.7.1 2.3-1 .1-.2.2-.6.3-.8l-.6-.3c-.6-.3-1.4-.5-2.1-.5Z"/></svg>' }
+};
+
+const ALIAS_MAP: Record<string, string> = {
+  gdrive: "googleDrive",
+  googledrive: "googleDrive",
+  drive: "googleDrive",
+  gcal: "googleCalendar",
+  googlecalendar: "googleCalendar",
+  calendar: "googleCalendar",
+  gdev: "googleDeveloperKnowledge",
+  googledeveloper: "googleDeveloperKnowledge",
+  googledeveloperknowledge: "googleDeveloperKnowledge",
+  googlemail: "gmail",
+  x: "twitter",
+  xcom: "twitter",
+  jira: "atlassian",
+  confluence: "atlassian",
+  trello: "atlassian",
+  outlook: "microsoft",
+  onedrive: "microsoft",
+  teams: "microsoft",
+  office: "microsoft",
+  azure: "microsoft",
+  tinyfishapi: "tinyfish",
+  you: "youcom",
+  "you.com": "youcom",
+  mondaycom: "monday",
+  gh: "github",
+  gl: "gitlab",
+  yt: "youtube",
+  fb: "google",
+  li: "linkedin",
+  twilio: "intercom",
+  zendesk: "intercom",
+  brevo: "resend",
+  mailtrap: "resend",
+  zeptomail: "resend"
+};
+
+const HOST_MATCHERS: Array<[RegExp, string]> = [
+  [/github\.com|githubcopilot\.com/i, "github"],
+  [/gitlab\.com/i, "gitlab"],
+  [/notion\.so|notion\.com/i, "notion"],
+  [/linear\.app/i, "linear"],
+  [/slack\.com/i, "slack"],
+  [/figma\.com/i, "figma"],
+  [/canva\.com/i, "canva"],
+  [/cloudflare\.com/i, "cloudflare"],
+  [/vercel\.com/i, "vercel"],
+  [/netlify\.com/i, "netlify"],
+  [/supabase\.com/i, "supabase"],
+  [/sentry\.io/i, "sentry"],
+  [/stripe\.com/i, "stripe"],
+  [/atlassian\.(net|com)|jira|confluence/i, "atlassian"],
+  [/asana\.com/i, "asana"],
+  [/hubspot\.com/i, "hubspot"],
+  [/intercom\.io|intercom\.com/i, "intercom"],
+  [/airtable\.com/i, "airtable"],
+  [/dropbox\.com/i, "dropbox"],
+  [/zapier\.com/i, "zapier"],
+  [/discord\.com/i, "discord"],
+  [/spotify\.com/i, "spotify"],
+  [/zoom\.us/i, "zoom"],
+  [/salesforce\.com/i, "salesforce"],
+  [/monday\.com/i, "monday"],
+  [/telegram\.org/i, "telegram"],
+  [/deepwiki\.com/i, "deepwiki"],
+  [/exa\.ai/i, "exa"],
+  [/tavily\.com/i, "tavily"],
+  [/brave\.com/i, "brave"],
+  [/you\.com/i, "youcom"],
+  [/tinyfish/i, "tinyfish"],
+  [/linkedin\.com/i, "linkedin"],
+  [/youtube\.com/i, "youtube"],
+  [/drive\.google\.com/i, "googleDrive"],
+  [/calendar\.google\.com/i, "googleCalendar"],
+  [/mail\.google\.com|gmail\.com/i, "gmail"],
+  [/google\./i, "google"],
+  [/twitter\.com|x\.com/i, "twitter"],
+  [/reddit\.com/i, "reddit"],
+  [/twitch\.tv/i, "twitch"],
+  [/mailchimp\.com/i, "mailchimp"],
+  [/shopify\.com/i, "shopify"],
+  [/paypal\.com/i, "paypal"],
+  [/firebase/i, "firebase"],
+  [/amazonaws\.com|aws\.amazon/i, "aws"],
+  [/resend\.com/i, "resend"],
+  [/docker\.com/i, "docker"]
+];
+
+function resolveLogo(id: string, name?: string, mcpUrl?: string | null): { bg: string; src: string } | null {
+  const candidates = [id, name || ""]
+    .map((s) => String(s || "").replace(/^custom:/i, "").trim())
+    .filter(Boolean);
+
+  for (const raw of candidates) {
+    if (REAL_LOGOS[raw]) return REAL_LOGOS[raw];
+    const stripped = raw.replace(/[\s_-]*(?:api[\s_-]*)?(?:mcp|oauth|plugin|connector|server|app)$/i, "").trim();
+    if (REAL_LOGOS[stripped]) return REAL_LOGOS[stripped];
+    const norm = stripped.toLowerCase().replace(/[^a-z0-9.]/g, "");
+    if (ALIAS_MAP[norm] && REAL_LOGOS[ALIAS_MAP[norm]]) return REAL_LOGOS[ALIAS_MAP[norm]];
+    if (EXTRA_SVG_LOGOS[norm]) {
+      return { bg: EXTRA_SVG_LOGOS[norm].bg, src: `data:image/svg+xml;utf8,${encodeURIComponent(EXTRA_SVG_LOGOS[norm].svg)}` };
+    }
+    const lowerKey = Object.keys(REAL_LOGOS).find((k) => k.toLowerCase() === norm);
+    if (lowerKey) return REAL_LOGOS[lowerKey];
+  }
+
+  const hay = `${mcpUrl || ""} ${name || ""} ${id || ""}`;
+  for (const [re, target] of HOST_MATCHERS) {
+    if (re.test(hay)) {
+      if (REAL_LOGOS[target]) return REAL_LOGOS[target];
+      if (EXTRA_SVG_LOGOS[target]) {
+        return { bg: EXTRA_SVG_LOGOS[target].bg, src: `data:image/svg+xml;utf8,${encodeURIComponent(EXTRA_SVG_LOGOS[target].svg)}` };
+      }
+    }
+  }
+  return null;
+}
+
+export function ConnectorLogo({ id, name, logoUrl, mcpUrl, size = 38 }: Props & { mcpUrl?: string | null }) {
   const [imgErr, setImgErr] = useState(false);
   const cleanId = String(id || "").replace(/^custom:/, "");
-  const official = REAL_LOGOS[cleanId];
+  const official = resolveLogo(id, name, mcpUrl);
   const radius = Math.max(8, Math.round(size * 0.26));
 
   if (official && official.src && !imgErr) {
@@ -66,8 +201,13 @@ export function ConnectorLogo({ id, name, logoUrl, size = 38 }: Props) {
           height: size,
           borderRadius: radius,
           background: official.bg,
-          border: isDark ? "1px solid rgba(255,255,255,0.12)" : "1px solid rgba(0,0,0,0.08)",
-          padding: Math.max(3, Math.round(size * 0.14))
+          border: isDark ? "1px solid rgba(255,255,255,0.14)" : "1px solid rgba(0,0,0,0.08)",
+          padding: Math.max(2, Math.round(size * 0.14)),
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          flexShrink: 0,
+          overflow: "hidden"
         }}
       >
         <img
@@ -90,7 +230,12 @@ export function ConnectorLogo({ id, name, logoUrl, size = 38 }: Props) {
           borderRadius: radius,
           background: "#FFFFFF",
           border: "1px solid rgba(0,0,0,0.08)",
-          padding: Math.max(3, Math.round(size * 0.14))
+          padding: Math.max(2, Math.round(size * 0.14)),
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          flexShrink: 0,
+          overflow: "hidden"
         }}
       >
         <img
@@ -113,10 +258,15 @@ export function ConnectorLogo({ id, name, logoUrl, size = 38 }: Props) {
         width: size,
         height: size,
         borderRadius: radius,
-        background: `hsl(${hue} 52% 42%)`,
+        background: `linear-gradient(135deg, hsl(${hue} 62% 48%), hsl(${(hue + 28) % 360} 58% 36%))`,
         color: "#ffffff",
         fontWeight: 700,
-        fontSize: Math.round(size * 0.42)
+        fontSize: Math.round(size * 0.42),
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        flexShrink: 0,
+        boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.18)"
       }}
     >
       {cleanId ? initial : <Plug size="54%" />}

@@ -286,7 +286,7 @@ export function CommandPalette({
             lastGroup = entry.group;
             const headerLabel =
               entry.group === "dev"
-                ? "Pro Dev Workflows (Codex × Claude Code)"
+                ? "Pro Dev Workflows (NEXUS Studio)"
                 : entry.group === "spaces"
                   ? "Spaces"
                   : entry.group === "caps"

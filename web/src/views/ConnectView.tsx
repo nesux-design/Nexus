@@ -565,7 +565,7 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                 {customs.map((s) => (
                   <div className={`nx-app-card${s.connected ? " connected" : ""}`} key={s.id || s.name}>
                     <div className="nx-app-card-head">
-                      <ConnectorLogo id={`custom:${s.id}`} name={s.name} logoUrl={s.logoUrl} size={40} />
+                      <ConnectorLogo id={`custom:${s.id}`} name={s.name} logoUrl={s.logoUrl} mcpUrl={s.url || s.mcpUrl} size={40} />
                       <div className="nx-app-card-meta">
                         <div className="nx-app-card-title">{s.name}</div>
                         <div className="nx-app-card-desc" style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>{s.url || s.mcpUrl}</div>

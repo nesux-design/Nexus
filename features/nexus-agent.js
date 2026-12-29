@@ -1,5 +1,5 @@
 /**
- * NEXUS Agent — Claude Code × Grok Bot × Antigravity Suite
+ * NEXUS Agent — Autonomous Coding Studio, Persistent Cloud Bots & Dual-Engine QA
  * Strictly tier-gated via features/premium-admin-security.js (Free = Preview Only, 403 PREMIUM_REQUIRED).
  * Zero external dependencies, Cloudflare Workers & Node 22 compatible.
  * Never calls KV.list() — strictly per-user KV index keys.
@@ -70,7 +70,7 @@ function parseJsonLoose(raw) {
 }
 
 /**
- * Antigravity-grade Static Security + OWASP + A11y + SEO + JS Syntax Auditor.
+ * NEXUS Dual-Engine Static Security + OWASP + A11y + SEO + JS Syntax Auditor.
  * Reuses zero-eval `verifyHtmlAppStatic` from s-tier-suite.js.
  */
 export function qaAuditHtmlStatic(rawHtml) {
@@ -296,7 +296,7 @@ export async function handleNexusAgentRun(env, auth, userRow, body, deps = {}) {
 
   const maxSteps = Math.max(1, Math.min(Number(body.maxSteps || limits.maxSteps), limits.maxSteps));
   const systemPrompt = [
-    "You are NEXUS Agent (combining Claude Code's plan-edit-verify loop, Grok Bot's autonomous precision, and Antigravity's QA rigor).",
+    "You are NEXUS Agent, an autonomous software engineer specializing in structured planning, minimal safe diffs, shell verification, and OWASP/accessibility QA.",
     `Active mode: ${mode}. Approval mode: ${approvalMode}. Max steps allowed: ${maxSteps}.`,
     "Return ONLY valid JSON with this exact shape:",
     '{"title":"short title","summary":"2-sentence summary","phases":[{"phase":"Plan|Edit|Terminal|QA|Report","title":"...","detail":"...","status":"done"}],"commands":["shell or verify commands"],"diff":"unified diff or concise patch snippet","artifact":{"title":"...","language":"html|js|ts|md","content":"optional full working HTML or code file"},"verificationChecklist":["- [x] ..."],"finalMarkdown":"clear crisp engineering report"}',
@@ -584,3 +584,176 @@ export async function handleQaAudit(env, auth, userRow, body) {
     schemaVersion: 2
   });
 }
+
+const VALID_STEP_TOOLS = new Set(["list_files", "read_file", "write_file", "run_command", "web_search", "qa_test_subagents", "finish"]);
+
+function sanitizeWorkspacePath(raw) {
+  let p = String(raw || "").trim().replace(/\\/g, "/");
+  if (!p) return "/workspace/index.html";
+  if (!p.startsWith("/")) p = `/workspace/${p}`;
+  if (!p.startsWith("/workspace/")) p = `/workspace/${p.replace(/^\/+/, "")}`;
+  p = p.replace(/\/+/g, "/");
+  if (p.includes("..")) return null;
+  return p.slice(0, 120);
+}
+
+/**
+ * Multi-step real tool-calling agent turn.
+ * Returns EXACTLY ONE validated tool call based on actual /workspace files & tool observations.
+ * Charges 1 daily run credit only on stepIndex === 0.
+ */
+export async function handleNexusAgentStep(env, auth, userRow, body, deps = {}) {
+  if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const row = safeUserRow(userRow, auth);
+  const gate = checkEntitlement(auth, row, "nexus_agent");
+  if (!gate.allowed) return errRes(gate.code, gate.upgradeMessage, 403, gate);
+
+  const limits = getAgentLimits(auth, row);
+  const goal = sanitizeText(body.goal || body.prompt || "", 3000);
+  if (!goal) return errRes("GOAL_REQUIRED", "Provide a clear goal for NEXUS Agent.", 400);
+
+  const stepIndex = Math.max(0, Math.floor(Number(body.stepIndex || 0)));
+  if (stepIndex >= limits.maxSteps) {
+    return jsonRes({
+      success: true,
+      action: "nexus_agent_step",
+      stepIndex,
+      done: true,
+      decision: {
+        tool: "finish",
+        thought: `Reached max step limit (${limits.maxSteps}) for ${limits.planName}.`,
+        args: {
+          summary: `Completed ${stepIndex} step(s) within your ${limits.planName} step ceiling. Review modified files and QA results.`,
+          checklist: ["Review file diffs", "Run QA Subagents if HTML was modified"]
+        }
+      },
+      schemaVersion: 2
+    });
+  }
+
+  const today = dayKey();
+  const runKey = `nx_agent_runs:${auth.userId}:${today}`;
+  const runsUsed = Number(await env.KV.get(runKey).catch(() => "0")) || 0;
+  if (stepIndex === 0 && !limits.isAdmin && runsUsed >= limits.runsPerDay) {
+    return errRes(
+      "AGENT_DAILY_LIMIT",
+      `Daily NEXUS Agent limit reached (${runsUsed}/${limits.runsPerDay}) on ${limits.planName}. Upgrade for more daily runs.`,
+      429,
+      {
+        tier: limits.tier,
+        used: runsUsed,
+        limit: limits.runsPerDay,
+        premiumOffer: {
+          reason: `Daily NEXUS Agent quota (${runsUsed}/${limits.runsPerDay}) reached on ${limits.planName}.`,
+          limitType: "nexus_agent_daily",
+          tier: limits.tier
+        }
+      }
+    );
+  }
+
+  const mode = VALID_MODES.has(String(body.mode || "plan_build")) ? String(body.mode || "plan_build") : "plan_build";
+  const files = Array.isArray(body.files)
+    ? body.files.slice(0, 40).map((f) => `${String(f?.path || f)} (${Number(f?.size || 0)}B)`).join(", ")
+    : "(empty)";
+  const history = Array.isArray(body.history) ? body.history.slice(-12) : [];
+  const historyText = history.length
+    ? history.map((h, i) => `Step ${i + 1} -> ${h?.tool}(${JSON.stringify(h?.args || {}).slice(0, 260)})\nObservation: ${String(h?.observation || "").slice(0, 1400)}`).join("\n\n")
+    : "(no steps taken yet)";
+
+  const systemPrompt = [
+    "You are NEXUS Agent, an autonomous coding & QA engineer operating inside a real browser /workspace filesystem and sandbox terminal.",
+    `Mode: ${mode}. Step ${stepIndex + 1} of max ${limits.maxSteps}.`,
+    "Choose EXACTLY ONE tool call per turn to make concrete progress. Never fabricate tool results.",
+    "Available tools:",
+    '1) {"tool":"list_files","thought":"...","args":{}}',
+    '2) {"tool":"read_file","thought":"...","args":{"path":"/workspace/file.html"}}',
+    '3) {"tool":"write_file","thought":"...","args":{"path":"/workspace/index.html","summary":"short reason","content":"FULL complete file contents"}}',
+    '4) {"tool":"run_command","thought":"...","args":{"command":"node -v or python3 ...","reason":"why run it"}}',
+    '5) {"tool":"web_search","thought":"...","args":{"query":"search term"}}',
+    '6) {"tool":"qa_test_subagents","thought":"...","args":{"path":"/workspace/index.html"}}',
+    '7) {"tool":"finish","thought":"...","args":{"summary":"final engineering report","checklist":["verified ..."]}}',
+    "Rules:",
+    "- Prefer reading an existing file before editing it.",
+    "- When creating/fixing web apps, write complete responsive accessible HTML5 with addEventListener (never inline onclick, never innerHTML XSS, never hardcoded API keys, add lang='en', viewport meta, meta description, <main>, title).",
+    "- After writing or editing any .html file, call qa_test_subagents on it to verify Security, DOM clicks, Mobile 390px/Desktop 1280px layout, and A11y/SEO BEFORE calling finish!",
+    "- Return STRICT JSON ONLY with keys: thought, tool, args. No markdown fences or prose outside JSON."
+  ].join("\n");
+
+  const userPrompt = `Goal: ${goal}\n\nWorkspace files: ${files}\n\nHistory:\n${historyText}\n\nDecide the single best next tool call as JSON.`;
+
+  let rawOut = "";
+  let rawModel = "auto";
+  if (typeof deps.runLLM === "function") {
+    try {
+      const out = await deps.runLLM(systemPrompt, userPrompt, mode);
+      rawOut = String(out?.response || out?.text || out?.content || "");
+      rawModel = String(out?.model || "auto");
+    } catch {}
+  }
+
+  let parsed = parseJsonLoose(rawOut);
+  if (!parsed || typeof parsed !== "object" || !VALID_STEP_TOOLS.has(String(parsed.tool || ""))) {
+    const htmlMatch = rawOut.match(/(<!doctype\s+html[\s\S]*<\/html>|<html[\s\S]*<\/html>)/i);
+    if (htmlMatch) {
+      parsed = {
+        thought: "Extracted complete HTML deliverable and saving to workspace.",
+        tool: "write_file",
+        args: { path: "/workspace/index.html", summary: "Write HTML deliverable", content: htmlMatch[1].trim() }
+      };
+    } else if (stepIndex === 0) {
+      parsed = { thought: "Inspect workspace files first.", tool: "list_files", args: {} };
+    } else {
+      parsed = {
+        thought: "Finalizing with available output.",
+        tool: "finish",
+        args: { summary: rawOut.slice(0, 1200) || "Completed available agent steps.", checklist: ["Inspect workspace changes"] }
+      };
+    }
+  }
+
+  const tool = String(parsed.tool);
+  const rawArgs = parsed.args && typeof parsed.args === "object" ? parsed.args : {};
+  const cleanArgs = {};
+  if (tool === "read_file" || tool === "qa_test_subagents") {
+    const safePath = sanitizeWorkspacePath(rawArgs.path || "/workspace/index.html");
+    if (!safePath) return errRes("PATH_BLOCKED", "Path traversal outside /workspace is forbidden.", 400);
+    cleanArgs.path = safePath;
+  } else if (tool === "write_file") {
+    const safePath = sanitizeWorkspacePath(rawArgs.path || "/workspace/index.html");
+    if (!safePath) return errRes("PATH_BLOCKED", "Path traversal outside /workspace is forbidden.", 400);
+    cleanArgs.path = safePath;
+    cleanArgs.summary = sanitizeText(rawArgs.summary || "Update file", 160);
+    cleanArgs.content = String(rawArgs.content || "").slice(0, 60000);
+  } else if (tool === "run_command") {
+    cleanArgs.command = String(rawArgs.command || "ls -la /workspace").slice(0, 600);
+    cleanArgs.reason = sanitizeText(rawArgs.reason || "Verify workspace", 200);
+  } else if (tool === "web_search") {
+    cleanArgs.query = sanitizeText(rawArgs.query || goal, 220);
+  } else if (tool === "finish") {
+    cleanArgs.summary = sanitizeText(rawArgs.summary || "Task completed.", 2000);
+    cleanArgs.checklist = Array.isArray(rawArgs.checklist) ? rawArgs.checklist.slice(0, 12).map((x) => String(x).slice(0, 200)) : [];
+  }
+
+  if (stepIndex === 0 && !limits.isAdmin) {
+    await env.KV.put(runKey, String(runsUsed + 1), { expirationTtl: 86400 * 2 }).catch(() => {});
+  }
+
+  return jsonRes({
+    success: true,
+    action: "nexus_agent_step",
+    stepIndex,
+    maxSteps: limits.maxSteps,
+    done: tool === "finish",
+    model: typeof deps.maskModel === "function" ? deps.maskModel(rawModel, limits.isAdmin) : "NEXUS Agent Core",
+    decision: {
+      thought: sanitizeText(parsed.thought || "", 500),
+      tool,
+      args: cleanArgs
+    },
+    runsUsedToday: limits.isAdmin ? runsUsed : (stepIndex === 0 ? runsUsed + 1 : runsUsed),
+    runsRemainingToday: limits.isAdmin ? 999999 : Math.max(0, limits.runsPerDay - (stepIndex === 0 ? runsUsed + 1 : runsUsed)),
+    schemaVersion: 2
+  });
+}
+

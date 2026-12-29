@@ -1269,7 +1269,7 @@ export function SettingsView({
                     </span>
                   </div>
                   <p className="nx-muted" style={{ margin: 0, fontSize: 12.2 }}>
-                    Keys are AES-GCM encrypted server-side and never returned raw (masked only). Works like Antigravity 2.0 BYOK mode.
+                    Keys are AES-GCM encrypted server-side and never returned raw (masked only) inside your NEXUS BYOK Vault.
                   </p>
                   <div className="nx-row" style={{ gap: 8, flexWrap: "wrap" }}>
                     <select className="nx-select" style={{ maxWidth: 160 }} value={byokProvider} onChange={(e) => setByokProvider(e.target.value)}>
@@ -1371,7 +1371,7 @@ export function SettingsView({
                       <h3><RotateCcw size={14} color="var(--accent)" /> Banked 5h Resets</h3>
                       <span className="nx-badge ok">{sTier?.bankedResets?.remaining ?? 0} left</span>
                     </div>
-                    <p className="nx-muted" style={{ margin: 0, fontSize: 12 }}>Instantly reset your rolling 5-hour window without waiting — Codex Pro style.</p>
+                    <p className="nx-muted" style={{ margin: 0, fontSize: 12 }}>Instantly reset your rolling 5-hour window without waiting.</p>
                     <button
                       className="nx-btn sm primary"
                       style={{ alignSelf: "flex-start" }}
@@ -1394,7 +1394,7 @@ export function SettingsView({
                       <h3><Shield size={14} color="var(--accent)" /> Top-Up Spend Cap</h3>
                       <span className="nx-badge">₹{spendCapDraft.toLocaleString("en-IN")}/mo</span>
                     </div>
-                    <p className="nx-muted" style={{ margin: 0, fontSize: 12 }}>Hard monthly safety ceiling for extra credits — Grok Bot style.</p>
+                    <p className="nx-muted" style={{ margin: 0, fontSize: 12 }}>Hard monthly safety ceiling for extra credits &amp; automated agents.</p>
                     <div className="nx-row-nowrap" style={{ gap: 8, alignItems: "center" }}>
                       <input
                         className="nx-range"
@@ -1449,7 +1449,7 @@ export function SettingsView({
                 </div>
 
                 <div className="nx-panel" style={{ overflowX: "auto" }}>
-                  <h3>NEXUS S-Tier Feature Matrix (vs Claude Code · Codex · Antigravity · Grok Bot)</h3>
+                  <h3>NEXUS Capabilities &amp; Tier Matrix</h3>
                   <table className="nx-table" style={{ width: "100%", fontSize: 12.2 }}>
                     <thead>
                       <tr>
