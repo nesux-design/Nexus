@@ -310,6 +310,9 @@ import {
   handleNexusAgentBotToggle,
   handleNexusAgentBotRun,
   handleNexusAgentBotDelete,
+  handleNexusAgentSubagent,
+  handleNexusAgentCompact,
+  handleNexusAgentSessionSave,
   handleQaAudit
 } from "./features/nexus-agent.js";
 import {
@@ -8438,7 +8441,7 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
         try {
           const _domLabel = _urlInfo.urls.map((u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return u; } }).join(", ");
           ultra.thinking("Reading webpage: " + _domLabel);
-          const _fetched = await webFetchUrlPro(_urlInfo.urls, { maxCharacters: 6500, timeoutMs: 7000, purpose: String(message || "").slice(0, 400), apiKey: (env2 && env2.JINA_API_KEY) || undefined, tinyfishApiKey: (env2 && env2.TINYFISH_API_KEY) || undefined });
+          const _fetched = await webFetchUrlPro(_urlInfo.urls, { maxCharacters: 6500, timeoutMs: 7000, purpose: String(message || "").slice(0, 400), apiKey: getNextKey("jina") || undefined, tinyfishApiKey: getNextKey("tinyfish") || undefined });
           if (_fetched && _fetched.content && _fetched.content.length > 60) {
             streamEnginesUsed = [_fetched.engine === "tinyfish_fetch" ? "TinyFetch" : (_fetched.engine === "direct_fetch" ? "Direct Page Reader" : (_fetched.engine === "jina_reader" ? "Jina Reader" : "Exa Page Reader"))];
             streamSources = normalizeWebSources([{ title: _fetched.title || _domLabel, url: _fetched.url || _urlInfo.urls[0], snippet: _fetched.content.slice(0, 260) }]);
@@ -10729,16 +10732,31 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
         TINYFISH_API_KEYS: DIRECT_API_KEYS.tinyfish.length
       };
       let tinyfishLive = null;
-      if (configuredKeys.TINYFISH_API_KEY) {
+      const liveEngineChecks: Record<string, any> = {};
+      const runLiveProbe = async (key: string, fn: any, opts: any) => {
         const t0 = Date.now();
         try {
-          const tfRes = await searchWithRotatingKey("tinyfish", webSearchTinyFishApi, "Cloudflare Workers", { numResults: 3, timeoutMs: 6000 });
-          tinyfishLive = { ok: !!(tfRes && tfRes.sources && tfRes.sources.length), ms: Date.now() - t0, count: tfRes?.sources?.length || 0 };
-        } catch (e) {
-          tinyfishLive = { ok: false, ms: Date.now() - t0, error: (e && e.message) || "err" };
+          const r = await searchWithRotatingKey(key, fn, "Cloudflare Workers", opts);
+          return { ok: !!(r && r.sources && r.sources.length), ms: Date.now() - t0, count: r?.sources?.length || 0 };
+        } catch (e: any) {
+          return { ok: false, ms: Date.now() - t0, error: (e && e.message) || "err" };
         }
+      };
+      const diagTasks: Promise<void>[] = [];
+      if (configuredKeys.TINYFISH_API_KEY) {
+        diagTasks.push(runLiveProbe("tinyfish", webSearchTinyFishApi, { numResults: 3, timeoutMs: 6000 }).then((r) => { tinyfishLive = r; liveEngineChecks.tinyfish = r; }));
       }
-      return new Response(JSON.stringify({ success: true, action: "search_diag", configuredKeys, configuredKeyCounts, tinyfishLive, probes, schemaVersion: 3 }), {
+      if (configuredKeys.TAVILY_API_KEY) {
+        diagTasks.push(runLiveProbe("tavily", webSearchTavilyApi, { numResults: 3, timeoutMs: 6000 }).then((r) => { liveEngineChecks.tavily = r; }));
+      }
+      if (configuredKeys.SERPER_API_KEY) {
+        diagTasks.push(runLiveProbe("serper", webSearchSerperApi, { numResults: 3, region: "in", timeoutMs: 6000 }).then((r) => { liveEngineChecks.serper = r; }));
+      }
+      if (configuredKeys.JINA_API_KEY) {
+        diagTasks.push(runLiveProbe("jina", webSearchJinaApi, { numResults: 3, timeoutMs: 6500 }).then((r) => { liveEngineChecks.jina = r; }));
+      }
+      await Promise.allSettled(diagTasks);
+      return new Response(JSON.stringify({ success: true, action: "search_diag", configuredKeys, configuredKeyCounts, tinyfishLive, liveEngineChecks, probes, schemaVersion: 4 }), {
         headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
       });
     }
@@ -11206,6 +11224,59 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
           return { response: out?.response || "", model: out?.model || "auto" };
         },
         maskModel: maskPublicModel
+      });
+    }
+    case "nexus_agent_subagent": {
+      const uRowSub = devUserOk(auth) ? await getUser(env2, auth.userId).catch(() => ({})) : {};
+      return await handleNexusAgentSubagent(env2, auth, uRowSub, body, {
+        runLLM: async (sysPrompt, usrPrompt, mode) => {
+          const out = await quantumAIOrchestrator(usrPrompt, [
+            { role: "system", content: sysPrompt },
+            { role: "user", content: usrPrompt }
+          ], { webSearch: false, priority: "quality", taskType: mode === "security_audit" ? "code" : "general", env2 });
+          return { response: out?.response || "", model: out?.model || "auto" };
+        }
+      });
+    }
+    case "nexus_agent_compact": {
+      const uRowCmp = devUserOk(auth) ? await getUser(env2, auth.userId).catch(() => ({})) : {};
+      return await handleNexusAgentCompact(env2, auth, uRowCmp, body, {
+        runLLM: async (sysPrompt, usrPrompt) => {
+          const out = await quantumAIOrchestrator(usrPrompt, [
+            { role: "system", content: sysPrompt },
+            { role: "user", content: usrPrompt }
+          ], { webSearch: false, priority: "fast", taskType: "general", env2 });
+          return { response: out?.response || "", model: out?.model || "auto" };
+        }
+      });
+    }
+    case "nexus_agent_session_save":
+      return await handleNexusAgentSessionSave(env2, auth, body);
+    case "web_fetch": {
+      const rawUrl = String(body.url || "").trim();
+      if (!/^https:\/\//i.test(rawUrl)) {
+        return apiError("INVALID_URL", "Only public https:// URLs are allowed.", 400);
+      }
+      try {
+        const parsed = new URL(rawUrl);
+        if (/^(localhost|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\])/i.test(parsed.hostname)) {
+          return apiError("PRIVATE_URL_BLOCKED", "Private or loopback URLs are blocked.", 403);
+        }
+      } catch {
+        return apiError("INVALID_URL", "Malformed URL.", 400);
+      }
+      const fetched = await webFetchUrlPro([rawUrl], {
+        maxCharacters: Math.min(Number(body.maxCharacters) || 6500, 12000),
+        timeoutMs: 7000,
+        purpose: String(body.purpose || "").slice(0, 300),
+        apiKey: getNextKey("jina") || undefined,
+        tinyfishApiKey: getNextKey("tinyfish") || undefined
+      }).catch(() => null);
+      if (!fetched || !fetched.content) {
+        return apiError("FETCH_FAILED", "Could not fetch readable content from this URL.", 502);
+      }
+      return new Response(JSON.stringify({ success: true, action: "web_fetch", url: fetched.url || rawUrl, title: fetched.title || rawUrl, engine: fetched.engine, content: fetched.content }), {
+        headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
       });
     }
     case "nexus_agent_sessions":
@@ -11788,6 +11859,9 @@ case "integration_status": {
           "nexus_agent_status",
           "nexus_agent_run",
           "nexus_agent_step",
+          "nexus_agent_subagent",
+          "nexus_agent_compact",
+          "nexus_agent_session_save",
           "nexus_agent_sessions",
           "nexus_agent_session_get",
           "nexus_agent_session_delete",

@@ -5191,5 +5191,61 @@ html[data-theme="light"] .nx-term-console-col {
   }
 }
 
+/* ── NEXUS Agent Studio Slash Menu & Live Todo Dots ──────────────────────── */
+.nx-slash-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-pop);
+  max-height: 210px;
+  overflow-y: auto;
+  animation: nxPopIn 140ms var(--ease-out) both;
+}
+.nx-slash-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  font-size: 12.2px;
+  cursor: pointer;
+  transition: background 120ms var(--ease);
+}
+.nx-slash-item:hover,
+.nx-slash-item.active {
+  background: var(--bg-hover);
+}
+.nx-slash-item code {
+  color: var(--accent);
+  font-weight: 650;
+  min-width: 98px;
+}
+.nx-todo-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  margin-top: 5px;
+  flex-shrink: 0;
+  background: var(--text-muted);
+}
+.nx-todo-dot.in_progress {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.nx-todo-dot.completed {
+  background: var(--ok);
+}
+.nx-agent-step-card.status-awaiting_answer {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--bg-surface) 94%, var(--accent-soft) 6%);
+}
+
 
 

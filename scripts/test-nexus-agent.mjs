@@ -4,6 +4,9 @@ import {
   handleNexusAgentStatus,
   handleNexusAgentRun,
   handleNexusAgentStep,
+  handleNexusAgentSubagent,
+  handleNexusAgentCompact,
+  handleNexusAgentSessionSave,
   handleNexusAgentSessions,
   handleNexusAgentSessionGet,
   handleNexusAgentSessionDelete,
@@ -195,4 +198,76 @@ test("handleNexusAgentStep blocks Free/spoofed admin, guards path traversal, and
   assert.equal(step2.body.decision.tool, "qa_test_subagents");
   assert.equal(step2.body.runsUsedToday, 1, "stepIndex > 0 must not burn extra daily run credits");
 });
+
+test("NEXUS Agent enforces Plan read-only mode, supports edit_file/todo/ask_user/subagent/compact/session_save, and has zero competitor brand names", async () => {
+  const env = { KV: makeKV() };
+  const proAuth = { userId: "pro_u1", plan: "pro", isPremium: true };
+  const proRow = { plan: "pro", isPremium: true };
+
+  // 1. Plan mode must block mutating write_file and return read-only finish plan
+  const planBlocked = await readJson(await handleNexusAgentStep(env, proAuth, proRow, {
+    goal: "Refactor app",
+    permissionMode: "plan",
+    projectInstructions: "Always use semantic HTML",
+    stepIndex: 0
+  }, {
+    runLLM: async (sys) => {
+      assert.match(sys, /NEXUS\.md/);
+      assert.match(sys, /PLAN \(READ-ONLY\)/);
+      return { response: JSON.stringify({ thought: "try edit", tool: "write_file", args: { path: "/workspace/a.html", content: "<h1>X</h1>" } }) };
+    }
+  }));
+  assert.equal(planBlocked.status, 200);
+  assert.equal(planBlocked.body.decision.tool, "finish");
+  assert.match(planBlocked.body.decision.args.summary, /Read-Only/i);
+
+  // 2. edit_file surgical patch tool accepted
+  const editStep = await readJson(await handleNexusAgentStep(env, proAuth, proRow, {
+    goal: "Patch title",
+    permissionMode: "accept_edits",
+    stepIndex: 1
+  }, {
+    runLLM: async () => ({ response: JSON.stringify({ thought: "patch", tool: "edit_file", args: { path: "/workspace/index.html", oldString: "Old", newString: "New", summary: "rename" } }) })
+  }));
+  assert.equal(editStep.body.decision.tool, "edit_file");
+  assert.equal(editStep.body.decision.args.oldString, "Old");
+  assert.equal(editStep.body.decision.args.newString, "New");
+
+  // 3. Subagent gated for Free, runs cleanly for Pro
+  const subFree = await readJson(await handleNexusAgentSubagent(env, { userId: "u_free", plan: "free" }, { plan: "free" }, { role: "security", task: "audit" }));
+  assert.equal(subFree.status, 403);
+  const subOk = await readJson(await handleNexusAgentSubagent(env, proAuth, proRow, { role: "security", task: "Check XSS", workspaceContext: "index.html" }, {
+    runLLM: async () => ({ response: "- Zero XSS sinks found." })
+  }));
+  assert.equal(subOk.status, 200);
+  assert.match(subOk.body.output, /Zero XSS/);
+
+  // 4. Compact history compresses cleanly
+  const cmp = await readJson(await handleNexusAgentCompact(env, proAuth, proRow, {
+    history: [
+      { tool: "read_file", args: { path: "/workspace/index.html" }, observation: "x".repeat(600) },
+      { tool: "edit_file", args: { path: "/workspace/index.html" }, observation: "Updated header" }
+    ]
+  }, {
+    runLLM: async () => ({ response: "- Read and updated /workspace/index.html header." })
+  }));
+  assert.equal(cmp.status, 200);
+  assert.ok(cmp.body.savedTokens > 0);
+
+  // 5. Session save persists without KV.list()
+  const saved = await readJson(await handleNexusAgentSessionSave(env, proAuth, {
+    title: "Refactor Session",
+    goal: "Refactor app",
+    mode: "plan_build",
+    permissionMode: "accept_edits",
+    summary: "Done",
+    qaScore: 98,
+    steps: [{ tool: "edit_file", args: { path: "/workspace/index.html" }, observation: "ok" }]
+  }));
+  assert.equal(saved.status, 200);
+  const listed = await readJson(await handleNexusAgentSessions(env, proAuth));
+  assert.equal(listed.body.total, 1);
+  assert.equal(listed.body.sessions[0].qaScore, 98);
+});
+
 

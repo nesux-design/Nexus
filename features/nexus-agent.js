@@ -585,7 +585,40 @@ export async function handleQaAudit(env, auth, userRow, body) {
   });
 }
 
-const VALID_STEP_TOOLS = new Set(["list_files", "read_file", "write_file", "run_command", "web_search", "qa_test_subagents", "finish"]);
+const VALID_STEP_TOOLS = new Set([
+  "list_files",
+  "glob_files",
+  "grep_search",
+  "read_file",
+  "write_file",
+  "edit_file",
+  "run_command",
+  "web_search",
+  "web_fetch",
+  "todo_write",
+  "spawn_subagent",
+  "ask_user",
+  "qa_test_subagents",
+  "mcp_call",
+  "finish"
+]);
+
+const PLAN_READONLY_TOOLS = new Set([
+  "list_files",
+  "glob_files",
+  "grep_search",
+  "read_file",
+  "web_search",
+  "web_fetch",
+  "todo_write",
+  "spawn_subagent",
+  "ask_user",
+  "qa_test_subagents",
+  "finish"
+]);
+
+const VALID_PERMISSION_MODES = new Set(["ask", "plan", "accept_edits", "auto"]);
+const VALID_SUBAGENT_ROLES = new Set(["explore", "architect", "reviewer", "security", "qa"]);
 
 function sanitizeWorkspacePath(raw) {
   let p = String(raw || "").trim().replace(/\\/g, "/");
@@ -594,11 +627,11 @@ function sanitizeWorkspacePath(raw) {
   if (!p.startsWith("/workspace/")) p = `/workspace/${p.replace(/^\/+/, "")}`;
   p = p.replace(/\/+/g, "/");
   if (p.includes("..")) return null;
-  return p.slice(0, 120);
+  return p.slice(0, 140);
 }
 
 /**
- * Multi-step real tool-calling agent turn.
+ * Multi-step real tool-calling agent turn (14 tools, 4 permission modes, NEXUS.md memory).
  * Returns EXACTLY ONE validated tool call based on actual /workspace files & tool observations.
  * Charges 1 daily run credit only on stepIndex === 0.
  */
@@ -609,7 +642,7 @@ export async function handleNexusAgentStep(env, auth, userRow, body, deps = {}) 
   if (!gate.allowed) return errRes(gate.code, gate.upgradeMessage, 403, gate);
 
   const limits = getAgentLimits(auth, row);
-  const goal = sanitizeText(body.goal || body.prompt || "", 3000);
+  const goal = sanitizeText(body.goal || body.prompt || "", 4000);
   if (!goal) return errRes("GOAL_REQUIRED", "Provide a clear goal for NEXUS Agent.", 400);
 
   const stepIndex = Math.max(0, Math.floor(Number(body.stepIndex || 0)));
@@ -627,7 +660,7 @@ export async function handleNexusAgentStep(env, auth, userRow, body, deps = {}) 
           checklist: ["Review file diffs", "Run QA Subagents if HTML was modified"]
         }
       },
-      schemaVersion: 2
+      schemaVersion: 3
     });
   }
 
@@ -653,34 +686,67 @@ export async function handleNexusAgentStep(env, auth, userRow, body, deps = {}) 
   }
 
   const mode = VALID_MODES.has(String(body.mode || "plan_build")) ? String(body.mode || "plan_build") : "plan_build";
+  const rawPerm = String(body.permissionMode || (body.approvalMode === "autonomous" ? "auto" : "ask"));
+  const permissionMode = VALID_PERMISSION_MODES.has(rawPerm) ? rawPerm : "ask";
+  const projectInstructions = sanitizeText(body.projectInstructions || "", 3500);
+  const connectedApps = Array.isArray(body.connectedApps) ? body.connectedApps.slice(0, 12).map((a) => sanitizeText(String(a), 40)).join(", ") : "";
+  const todos = Array.isArray(body.todos) ? body.todos.slice(0, 20) : [];
   const files = Array.isArray(body.files)
-    ? body.files.slice(0, 40).map((f) => `${String(f?.path || f)} (${Number(f?.size || 0)}B)`).join(", ")
+    ? body.files.slice(0, 60).map((f) => `${String(f?.path || f)} (${Number(f?.size || 0)}B)`).join(", ")
     : "(empty)";
-  const history = Array.isArray(body.history) ? body.history.slice(-12) : [];
+  const attachedFiles = Array.isArray(body.attachedFiles)
+    ? body.attachedFiles.slice(0, 6).map((f) => `--- ${String(f?.path || "")} ---\n${String(f?.content || "").slice(0, 2000)}`).join("\n\n")
+    : "";
+  const history = Array.isArray(body.history) ? body.history.slice(-14) : [];
   const historyText = history.length
-    ? history.map((h, i) => `Step ${i + 1} -> ${h?.tool}(${JSON.stringify(h?.args || {}).slice(0, 260)})\nObservation: ${String(h?.observation || "").slice(0, 1400)}`).join("\n\n")
+    ? history.map((h, i) => `Step ${i + 1} -> ${h?.tool}(${JSON.stringify(h?.args || {}).slice(0, 300)})\nObservation: ${String(h?.observation || "").slice(0, 1600)}`).join("\n\n")
     : "(no steps taken yet)";
+  const compactSummary = sanitizeText(body.compactSummary || "", 2000);
+
+  const planRule = permissionMode === "plan"
+    ? "\nPERMISSION MODE = PLAN (READ-ONLY): Do NOT call write_file, edit_file, run_command, or mcp_call. Only explore, read, search, plan todos, spawn read-only subagents, ask clarifying questions, and call finish with a concrete step-by-step execution plan!"
+    : "";
 
   const systemPrompt = [
-    "You are NEXUS Agent, an autonomous coding & QA engineer operating inside a real browser /workspace filesystem and sandbox terminal.",
-    `Mode: ${mode}. Step ${stepIndex + 1} of max ${limits.maxSteps}.`,
-    "Choose EXACTLY ONE tool call per turn to make concrete progress. Never fabricate tool results.",
+    "You are NEXUS Agent, an autonomous full-stack software engineer operating inside a real /workspace filesystem, sandbox shell, live web search, MCP gateway, and 4 parallel QA subagents.",
+    `Mode: ${mode}. Permission mode: ${permissionMode}. Step ${stepIndex + 1} of max ${limits.maxSteps}.${planRule}`,
+    projectInstructions ? `\nProject instructions (from NEXUS.md):\n${projectInstructions}\n` : "",
+    connectedApps ? `Connected MCP apps: ${connectedApps}` : "",
+    "Choose EXACTLY ONE tool call per turn to make concrete progress. Never fabricate tool observations.",
     "Available tools:",
     '1) {"tool":"list_files","thought":"...","args":{}}',
-    '2) {"tool":"read_file","thought":"...","args":{"path":"/workspace/file.html"}}',
-    '3) {"tool":"write_file","thought":"...","args":{"path":"/workspace/index.html","summary":"short reason","content":"FULL complete file contents"}}',
-    '4) {"tool":"run_command","thought":"...","args":{"command":"node -v or python3 ...","reason":"why run it"}}',
-    '5) {"tool":"web_search","thought":"...","args":{"query":"search term"}}',
-    '6) {"tool":"qa_test_subagents","thought":"...","args":{"path":"/workspace/index.html"}}',
-    '7) {"tool":"finish","thought":"...","args":{"summary":"final engineering report","checklist":["verified ..."]}}',
-    "Rules:",
-    "- Prefer reading an existing file before editing it.",
-    "- When creating/fixing web apps, write complete responsive accessible HTML5 with addEventListener (never inline onclick, never innerHTML XSS, never hardcoded API keys, add lang='en', viewport meta, meta description, <main>, title).",
-    "- After writing or editing any .html file, call qa_test_subagents on it to verify Security, DOM clicks, Mobile 390px/Desktop 1280px layout, and A11y/SEO BEFORE calling finish!",
-    "- Return STRICT JSON ONLY with keys: thought, tool, args. No markdown fences or prose outside JSON."
-  ].join("\n");
+    '2) {"tool":"glob_files","thought":"...","args":{"pattern":"*.html"}}',
+    '3) {"tool":"grep_search","thought":"...","args":{"query":"innerHTML","caseSensitive":false}}',
+    '4) {"tool":"read_file","thought":"...","args":{"path":"/workspace/file.html","startLine":1,"endLine":200}}',
+    '5) {"tool":"write_file","thought":"...","args":{"path":"/workspace/index.html","summary":"create or rewrite file","content":"FULL file contents"}}',
+    '6) {"tool":"edit_file","thought":"...","args":{"path":"/workspace/index.html","summary":"minimal patch","oldString":"exact existing snippet","newString":"replacement snippet"}}',
+    '7) {"tool":"run_command","thought":"...","args":{"command":"node -v or python3 ...","reason":"why run it"}}',
+    '8) {"tool":"web_search","thought":"...","args":{"query":"search term"}}',
+    '9) {"tool":"web_fetch","thought":"...","args":{"url":"https://example.com/docs","purpose":"what to extract"}}',
+    '10) {"tool":"todo_write","thought":"...","args":{"todos":[{"id":"t1","text":"Inspect code","status":"completed"},{"id":"t2","text":"Patch bugs","status":"in_progress"}]}}',
+    '11) {"tool":"spawn_subagent","thought":"...","args":{"role":"explore|architect|reviewer|security|qa","task":"focused subtask"}}',
+    '12) {"tool":"ask_user","thought":"...","args":{"question":"Clarify choice?","options":["Option A","Option B"]}}',
+    '13) {"tool":"qa_test_subagents","thought":"...","args":{"path":"/workspace/index.html"}}',
+    '14) {"tool":"mcp_call","thought":"...","args":{"connector":"github","tool":"list_repos","arguments":{}}}',
+    '15) {"tool":"finish","thought":"...","args":{"summary":"crisp markdown engineering report","checklist":["verified ..."]}}',
+    "Best practices:",
+    "- Maintain a live todo_write checklist on multi-step tasks (keep exactly one item in_progress).",
+    "- Prefer glob_files / grep_search / read_file before editing, and prefer surgical edit_file over full write_file for existing files.",
+    "- If requirements are genuinely ambiguous, use ask_user with 2–4 concise options instead of guessing.",
+    "- When creating/fixing web apps, produce responsive accessible HTML5 using addEventListener (never inline onclick, never innerHTML XSS, never hardcoded secrets, include lang='en', viewport meta, meta description, <main>, title).",
+    "- After modifying any .html file, call qa_test_subagents to verify Security, DOM clicks, Mobile 390px/Desktop 1280px layout, and A11y/SEO BEFORE calling finish.",
+    "- Return STRICT JSON ONLY with keys: thought, tool, args. Zero markdown fences or prose outside JSON."
+  ].filter(Boolean).join("\n");
 
-  const userPrompt = `Goal: ${goal}\n\nWorkspace files: ${files}\n\nHistory:\n${historyText}\n\nDecide the single best next tool call as JSON.`;
+  const userPrompt = [
+    `Goal: ${goal}`,
+    `Workspace files: ${files}`,
+    todos.length ? `Current Todo Plan:\n${todos.map((t) => `- [${t.status}] ${t.text}`).join("\n")}` : "",
+    compactSummary ? `Prior Compacted Context:\n${compactSummary}` : "",
+    attachedFiles ? `Pinned @file Context:\n${attachedFiles}` : "",
+    `History:\n${historyText}`,
+    "Decide the single best next tool call as JSON."
+  ].filter(Boolean).join("\n\n");
 
   let rawOut = "";
   let rawModel = "auto";
@@ -695,7 +761,7 @@ export async function handleNexusAgentStep(env, auth, userRow, body, deps = {}) 
   let parsed = parseJsonLoose(rawOut);
   if (!parsed || typeof parsed !== "object" || !VALID_STEP_TOOLS.has(String(parsed.tool || ""))) {
     const htmlMatch = rawOut.match(/(<!doctype\s+html[\s\S]*<\/html>|<html[\s\S]*<\/html>)/i);
-    if (htmlMatch) {
+    if (htmlMatch && permissionMode !== "plan") {
       parsed = {
         thought: "Extracted complete HTML deliverable and saving to workspace.",
         tool: "write_file",
@@ -707,15 +773,32 @@ export async function handleNexusAgentStep(env, auth, userRow, body, deps = {}) 
       parsed = {
         thought: "Finalizing with available output.",
         tool: "finish",
-        args: { summary: rawOut.slice(0, 1200) || "Completed available agent steps.", checklist: ["Inspect workspace changes"] }
+        args: { summary: rawOut.slice(0, 1600) || "Completed available agent steps.", checklist: ["Inspect workspace changes"] }
       };
     }
   }
 
-  const tool = String(parsed.tool);
+  let tool = String(parsed.tool);
+  let thought = sanitizeText(parsed.thought || "", 600);
+  // Enforce read-only guarantee when permissionMode === "plan"
+  if (permissionMode === "plan" && !PLAN_READONLY_TOOLS.has(tool)) {
+    tool = "finish";
+    thought = "Plan mode is read-only — returning structured plan without modifying files or running commands.";
+    parsed.args = {
+      summary: `### Execution Plan (Read-Only)\n\nNext proposed mutation was **\`${String(parsed.tool)}\`** — switch permission mode to **Ask**, **Accept Edits**, or **Auto** to execute.\n\n${rawOut ? rawOut.slice(0, 1200) : ""}`,
+      checklist: ["Review plan steps", "Switch mode to execute"]
+    };
+  }
+
   const rawArgs = parsed.args && typeof parsed.args === "object" ? parsed.args : {};
   const cleanArgs = {};
-  if (tool === "read_file" || tool === "qa_test_subagents") {
+  if (tool === "read_file") {
+    const safePath = sanitizeWorkspacePath(rawArgs.path || "/workspace/index.html");
+    if (!safePath) return errRes("PATH_BLOCKED", "Path traversal outside /workspace is forbidden.", 400);
+    cleanArgs.path = safePath;
+    if (Number(rawArgs.startLine) > 0) cleanArgs.startLine = Math.floor(Number(rawArgs.startLine));
+    if (Number(rawArgs.endLine) > 0) cleanArgs.endLine = Math.floor(Number(rawArgs.endLine));
+  } else if (tool === "qa_test_subagents") {
     const safePath = sanitizeWorkspacePath(rawArgs.path || "/workspace/index.html");
     if (!safePath) return errRes("PATH_BLOCKED", "Path traversal outside /workspace is forbidden.", 400);
     cleanArgs.path = safePath;
@@ -724,36 +807,191 @@ export async function handleNexusAgentStep(env, auth, userRow, body, deps = {}) 
     if (!safePath) return errRes("PATH_BLOCKED", "Path traversal outside /workspace is forbidden.", 400);
     cleanArgs.path = safePath;
     cleanArgs.summary = sanitizeText(rawArgs.summary || "Update file", 160);
-    cleanArgs.content = String(rawArgs.content || "").slice(0, 60000);
+    cleanArgs.content = String(rawArgs.content || "").slice(0, 65000);
+  } else if (tool === "edit_file") {
+    const safePath = sanitizeWorkspacePath(rawArgs.path || "/workspace/index.html");
+    if (!safePath) return errRes("PATH_BLOCKED", "Path traversal outside /workspace is forbidden.", 400);
+    cleanArgs.path = safePath;
+    cleanArgs.summary = sanitizeText(rawArgs.summary || "Patch file", 160);
+    cleanArgs.oldString = String(rawArgs.oldString || "").slice(0, 12000);
+    cleanArgs.newString = String(rawArgs.newString || "").slice(0, 16000);
+  } else if (tool === "glob_files") {
+    cleanArgs.pattern = sanitizeText(rawArgs.pattern || "*", 120);
+  } else if (tool === "grep_search") {
+    cleanArgs.query = sanitizeText(rawArgs.query || "", 200);
+    cleanArgs.caseSensitive = Boolean(rawArgs.caseSensitive);
+    if (rawArgs.path) {
+      const safeP = sanitizeWorkspacePath(rawArgs.path);
+      if (safeP) cleanArgs.path = safeP;
+    }
   } else if (tool === "run_command") {
     cleanArgs.command = String(rawArgs.command || "ls -la /workspace").slice(0, 600);
     cleanArgs.reason = sanitizeText(rawArgs.reason || "Verify workspace", 200);
   } else if (tool === "web_search") {
     cleanArgs.query = sanitizeText(rawArgs.query || goal, 220);
+  } else if (tool === "web_fetch") {
+    const u = String(rawArgs.url || "").trim();
+    cleanArgs.url = /^https:\/\//i.test(u) ? u.slice(0, 1000) : "";
+    cleanArgs.purpose = sanitizeText(rawArgs.purpose || goal, 240);
+  } else if (tool === "todo_write") {
+    const arr = Array.isArray(rawArgs.todos) ? rawArgs.todos : [];
+    cleanArgs.todos = arr.slice(0, 16).map((t, idx) => ({
+      id: sanitizeText(t?.id || `t${idx + 1}`, 24),
+      text: sanitizeText(t?.text || "Task item", 180),
+      status: t?.status === "completed" || t?.status === "in_progress" ? t.status : "pending"
+    }));
+  } else if (tool === "spawn_subagent") {
+    const role = String(rawArgs.role || "explore").toLowerCase();
+    cleanArgs.role = VALID_SUBAGENT_ROLES.has(role) ? role : "explore";
+    cleanArgs.task = sanitizeText(rawArgs.task || goal, 1200);
+  } else if (tool === "ask_user") {
+    cleanArgs.question = sanitizeText(rawArgs.question || "How would you like to proceed?", 320);
+    cleanArgs.options = Array.isArray(rawArgs.options)
+      ? rawArgs.options.slice(0, 5).map((o) => sanitizeText(String(o || ""), 100)).filter(Boolean)
+      : ["Proceed with recommended option", "Show plan first"];
+  } else if (tool === "mcp_call") {
+    cleanArgs.connector = sanitizeText(rawArgs.connector || "", 64);
+    cleanArgs.tool = sanitizeText(rawArgs.tool || "", 128);
+    cleanArgs.arguments = rawArgs.arguments && typeof rawArgs.arguments === "object" ? rawArgs.arguments : {};
   } else if (tool === "finish") {
-    cleanArgs.summary = sanitizeText(rawArgs.summary || "Task completed.", 2000);
-    cleanArgs.checklist = Array.isArray(rawArgs.checklist) ? rawArgs.checklist.slice(0, 12).map((x) => String(x).slice(0, 200)) : [];
+    cleanArgs.summary = sanitizeText(rawArgs.summary || "Task completed.", 3000);
+    cleanArgs.checklist = Array.isArray(rawArgs.checklist) ? rawArgs.checklist.slice(0, 14).map((x) => String(x).slice(0, 220)) : [];
   }
 
   if (stepIndex === 0 && !limits.isAdmin) {
     await env.KV.put(runKey, String(runsUsed + 1), { expirationTtl: 86400 * 2 }).catch(() => {});
   }
 
+  const approxTokens = Math.round((systemPrompt.length + userPrompt.length + rawOut.length) / 4);
+
   return jsonRes({
     success: true,
     action: "nexus_agent_step",
     stepIndex,
     maxSteps: limits.maxSteps,
+    permissionMode,
     done: tool === "finish",
     model: typeof deps.maskModel === "function" ? deps.maskModel(rawModel, limits.isAdmin) : "NEXUS Agent Core",
-    decision: {
-      thought: sanitizeText(parsed.thought || "", 500),
-      tool,
-      args: cleanArgs
-    },
+    approxTokens,
+    decision: { thought, tool, args: cleanArgs },
     runsUsedToday: limits.isAdmin ? runsUsed : (stepIndex === 0 ? runsUsed + 1 : runsUsed),
     runsRemainingToday: limits.isAdmin ? 999999 : Math.max(0, limits.runsPerDay - (stepIndex === 0 ? runsUsed + 1 : runsUsed)),
-    schemaVersion: 2
+    schemaVersion: 3
   });
 }
+
+/** Focused isolated subagent call spawned inside a NEXUS Agent loop (shares parent run credit). */
+export async function handleNexusAgentSubagent(env, auth, userRow, body, deps = {}) {
+  if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const row = safeUserRow(userRow, auth);
+  const gate = checkEntitlement(auth, row, "nexus_agent");
+  if (!gate.allowed) return errRes(gate.code, gate.upgradeMessage, 403, gate);
+
+  const role = VALID_SUBAGENT_ROLES.has(String(body.role || "").toLowerCase()) ? String(body.role).toLowerCase() : "explore";
+  const task = sanitizeText(body.task || "", 2000);
+  if (!task) return errRes("TASK_REQUIRED", "Subagent task is required.", 400);
+  const workspaceContext = String(body.workspaceContext || "").slice(0, 14000);
+
+  const roleGuide = {
+    explore: "Fast codebase explorer. Map files, entry points, dependencies, and exact line numbers.",
+    architect: "Software architect. Propose minimal clean structure, data flow, edge cases, and step-by-step plan.",
+    reviewer: "Senior code reviewer. Flag bugs, regressions, dead code, race conditions, and maintainability issues.",
+    security: "Security auditor. Hunt for XSS, injection, hardcoded secrets, auth bypasses, SSRF, and unsafe DOM sinks.",
+    qa: "QA engineer. Identify broken interactions, mobile overflow risks, missing error states, and accessibility gaps."
+  }[role];
+
+  const sysPrompt = `You are a NEXUS Agent specialized subagent (${role}). ${roleGuide}\nRespond concisely in structured Markdown bullets (<= 220 words). Cite exact file names and snippets. Do not fabricate files that are not in context.`;
+  const usrPrompt = workspaceContext ? `Task: ${task}\n\nWorkspace Snapshot:\n${workspaceContext}` : `Task: ${task}`;
+
+  let output = `Subagent (${role}) ready: no model response returned.`;
+  if (typeof deps.runLLM === "function") {
+    try {
+      const llm = await deps.runLLM(sysPrompt, usrPrompt, role === "security" ? "security_audit" : "qa_sweep");
+      if (llm?.response) output = String(llm.response).slice(0, 6000);
+    } catch {}
+  }
+
+  return jsonRes({
+    success: true,
+    action: "nexus_agent_subagent",
+    role,
+    output,
+    approxTokens: Math.round((sysPrompt.length + usrPrompt.length + output.length) / 4),
+    schemaVersion: 3
+  });
+}
+
+/** Compress long agent history into a concise state summary (/compact). */
+export async function handleNexusAgentCompact(env, auth, userRow, body, deps = {}) {
+  if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const row = safeUserRow(userRow, auth);
+  const gate = checkEntitlement(auth, row, "nexus_agent");
+  if (!gate.allowed) return errRes(gate.code, gate.upgradeMessage, 403, gate);
+
+  const history = Array.isArray(body.history) ? body.history.slice(-30) : [];
+  if (!history.length) return jsonRes({ success: true, action: "nexus_agent_compact", summary: "Session context is already compact.", savedTokens: 0, schemaVersion: 3 });
+
+  const rawText = history.map((h, i) => `${i + 1}. ${h?.tool}(${JSON.stringify(h?.args || {}).slice(0, 200)}): ${String(h?.observation || "").slice(0, 400)}`).join("\n");
+  let summary = `Compacted ${history.length} step(s):\n${history.slice(-6).map((h) => `- ${h?.tool}: ${String(h?.observation || "").slice(0, 120)}`).join("\n")}`;
+
+  if (typeof deps.runLLM === "function") {
+    try {
+      const llm = await deps.runLLM(
+        "Compress this coding agent tool history into <= 10 concise bullet points preserving modified file paths, key findings, test scores, errors, and open todos.",
+        rawText,
+        "plan_build"
+      );
+      if (llm?.response) summary = String(llm.response).slice(0, 2400);
+    } catch {}
+  }
+  const beforeTokens = Math.round(rawText.length / 4);
+  const afterTokens = Math.round(summary.length / 4);
+  return jsonRes({
+    success: true,
+    action: "nexus_agent_compact",
+    summary,
+    beforeTokens,
+    afterTokens,
+    savedTokens: Math.max(0, beforeTokens - afterTokens),
+    schemaVersion: 3
+  });
+}
+
+/** Save a completed interactive loop session to per-user KV (zero KV.list()). */
+export async function handleNexusAgentSessionSave(env, auth, body) {
+  if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const sessionId = sanitizeText(body.id || "", 60) || uid("nxa");
+  const title = sanitizeText(body.title || body.goal || "Agent Session", 90);
+  const goal = sanitizeText(body.goal || title, 3000);
+  const mode = VALID_MODES.has(String(body.mode || "plan_build")) ? String(body.mode) : "plan_build";
+  const permissionMode = VALID_PERMISSION_MODES.has(String(body.permissionMode || "ask")) ? String(body.permissionMode) : "ask";
+  const steps = Array.isArray(body.steps) ? body.steps.slice(0, 30) : [];
+  const todos = Array.isArray(body.todos) ? body.todos.slice(0, 20) : [];
+  const qaScore = typeof body.qaScore === "number" ? body.qaScore : null;
+  const session = {
+    id: sessionId,
+    title,
+    goal,
+    mode,
+    permissionMode,
+    summary: sanitizeText(body.summary || "", 1800),
+    checklist: Array.isArray(body.checklist) ? body.checklist.slice(0, 14).map((x) => String(x).slice(0, 200)) : [],
+    steps,
+    todos,
+    qaScore,
+    approxTokens: Number(body.approxTokens || 0),
+    createdAt: nowIso()
+  };
+
+  await env.KV.put(`nx_agent_session:${auth.userId}:${sessionId}`, JSON.stringify(session), { expirationTtl: 86400 * 30 });
+  const prevIdx = (await env.KV.get(`nx_agent_sessions:${auth.userId}`, { type: "json" }).catch(() => null)) || [];
+  const nextIdx = [
+    { id: session.id, title: session.title, mode: session.mode, qaScore, createdAt: session.createdAt },
+    ...(Array.isArray(prevIdx) ? prevIdx.filter((s) => s && s.id !== session.id) : [])
+  ].slice(0, 40);
+  await env.KV.put(`nx_agent_sessions:${auth.userId}`, JSON.stringify(nextIdx));
+
+  return jsonRes({ success: true, action: "nexus_agent_session_save", session, schemaVersion: 3 });
+}
+
 

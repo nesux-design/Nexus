@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Bot, CheckCircle2, Cpu, Crown, Eye, FileCode2, FilePlus2, FolderOpen,
-  Globe, History, Lock, MessageSquare, MousePointerClick, Pause, Play, Plus,
-  RefreshCw, RotateCcw, Search, ShieldAlert, ShieldCheck, Smartphone,
-  Sparkles, Square, Terminal, Trash2, Undo2, XCircle
+  Bot, CheckCircle2, Cpu, Crown, Download, Eye, FileCode2, FilePlus2,
+  FolderOpen, GitCompare, History, ListChecks, Lock, MessageSquare,
+  MousePointerClick, Pause, Play, Plus, RefreshCw, RotateCcw, Search,
+  ShieldAlert, ShieldCheck, Smartphone, Sparkles, Square, Terminal,
+  Trash2, Undo2, XCircle, Zap
 } from "lucide-react";
 import { api } from "../lib/api";
 import { sharedBrowserShell } from "../lib/terminalBridge";
@@ -44,23 +45,35 @@ interface DiffSummary {
   text: string;
 }
 
+interface TodoItem {
+  id: string;
+  text: string;
+  status: "pending" | "in_progress" | "completed";
+}
+
 interface TimelineStep {
   id: string;
   stepNum: number;
   tool: string;
   thought: string;
   args: Record<string, any>;
-  status: "running" | "awaiting_approval" | "done" | "skipped" | "error";
+  status: "running" | "awaiting_approval" | "awaiting_answer" | "done" | "skipped" | "error";
   observation?: string;
   diff?: DiffSummary;
   previousContent?: string | null;
   fileExistedBefore?: boolean;
   reverted?: boolean;
   sources?: Array<{ title?: string; url?: string }>;
+  subagentRole?: string;
+  subagentMarkdown?: string;
+  question?: string;
+  options?: string[];
   qaScore?: number;
   qaGrade?: string;
   qaCards?: SubagentCard[];
 }
+
+type PermissionMode = "ask" | "plan" | "accept_edits" | "auto";
 
 const MODES = [
   { id: "plan_build", label: "Plan & Build" },
@@ -69,7 +82,37 @@ const MODES = [
   { id: "qa_sweep", label: "QA Sweep" }
 ] as const;
 
+const PERMISSION_MODES: Array<{ id: PermissionMode; label: string; hint: string }> = [
+  { id: "ask", label: "Ask", hint: "Approve every edit and shell command" },
+  { id: "plan", label: "Plan", hint: "Read-only exploration & structured plan" },
+  { id: "accept_edits", label: "Accept Edits", hint: "Auto-apply file edits; approve commands" },
+  { id: "auto", label: "Auto", hint: "Autonomous safe workflow" }
+];
+
+const SLASH_COMMANDS = [
+  { cmd: "/init", desc: "Create or update /workspace/NEXUS.md project rules" },
+  { cmd: "/plan", desc: "Switch to read-only Plan mode" },
+  { cmd: "/ask", desc: "Switch to Ask permission mode" },
+  { cmd: "/accept-edits", desc: "Switch to Accept Edits mode" },
+  { cmd: "/auto", desc: "Switch to Autonomous mode" },
+  { cmd: "/review", desc: "Run reviewer + security subagents on /workspace" },
+  { cmd: "/qa", desc: "Run all 4 parallel QA subagents on active HTML" },
+  { cmd: "/compact", desc: "Compress long tool history to save context" },
+  { cmd: "/diff", desc: "Show all changes vs latest checkpoint" },
+  { cmd: "/rewind", desc: "Restore the most recent workspace checkpoint" },
+  { cmd: "/cost", desc: "Show session step count, token & quota metrics" },
+  { cmd: "/clear", desc: "Reset current session timeline & todos" },
+  { cmd: "/help", desc: "List available NEXUS Agent slash commands" }
+];
+
 const SCOPES = ["workspace", "terminal", "web_search", "qa_audit", "mcp", "memory"] as const;
+
+const DEFAULT_NEXUS_MD = `# NEXUS Project Rules
+- Write clean, responsive, accessible HTML5/CSS/JS.
+- Always use addEventListener instead of inline onclick handlers.
+- Never hardcode API keys or use unsafe innerHTML sinks.
+- Verify HTML edits with QA Subagents (390px mobile + 1280px desktop).
+`;
 
 const SAMPLE_CLEAN_HTML = `<!doctype html>
 <html lang="en">
@@ -155,7 +198,7 @@ function computeSimpleDiff(before: string, after: string): DiffSummary {
   let i = 0;
   let j = 0;
   let guard = 0;
-  while ((i < aLines.length || j < bLines.length) && guard < 400) {
+  while ((i < aLines.length || j < bLines.length) && guard < 420) {
     guard++;
     if (i < aLines.length && j < bLines.length && aLines[i] === bLines[j]) {
       if (out.length === 0 || out[out.length - 1].startsWith("+") || out[out.length - 1].startsWith("-")) {
@@ -174,6 +217,18 @@ function computeSimpleDiff(before: string, after: string): DiffSummary {
     }
   }
   return { additions, deletions, text: out.join("\n") || "  (no changes)" };
+}
+
+function globMatch(filePath: string, pattern: string): boolean {
+  const rel = filePath.replace(/^\/workspace\//, "");
+  const esc = String(pattern || "*")
+    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*\*/g, "___GLOBSTAR___")
+    .replace(/\*/g, "[^/]*")
+    .replace(/___GLOBSTAR___/g, ".*")
+    .replace(/\?/g, ".");
+  const re = new RegExp(`^${esc}$`, "i");
+  return re.test(rel) || re.test(filePath) || re.test(rel.split("/").pop() || "");
 }
 
 function runIframeSubagentProbe(html: string, widthPx: number, testClicks: boolean, timeoutMs = 2600): Promise<any> {
@@ -319,21 +374,33 @@ export function NexusAgentView({
   const [tab, setTab] = useState<"studio" | "qa" | "bots">("studio");
   const [status, setStatus] = useState<AgentStatus | null>(null);
 
-  // Real /workspace file explorer & checkpoints
+  // Real /workspace file explorer, NEXUS.md rules, pinned @files & checkpoints
   const [wsFiles, setWsFiles] = useState<Array<{ path: string; size: number }>>([]);
   const [newFileName, setNewFileName] = useState("");
+  const [pinnedFiles, setPinnedFiles] = useState<string[]>([]);
+  const [nexusMd, setNexusMd] = useState("");
+  const [showRulesEditor, setShowRulesEditor] = useState(false);
+  const [autoQaHook, setAutoQaHook] = useState(true);
   const [checkpoints, setCheckpoints] = useState<Array<{ id: string; label: string; ts: string; files: Array<[string, string]> }>>([]);
+  const [connectedApps, setConnectedApps] = useState<string[]>([]);
 
   // Agent Studio loop
   const [goal, setGoal] = useState("");
   const [mode, setMode] = useState<(typeof MODES)[number]["id"]>("plan_build");
-  const [approvalMode, setApprovalMode] = useState<"safe_ask" | "autonomous">("safe_ask");
+  const [permissionMode, setPermissionMode] = useState<PermissionMode>("ask");
   const [running, setRunning] = useState(false);
   const [steps, setSteps] = useState<TimelineStep[]>([]);
+  const [todos, setTodos] = useState<TodoItem[]>([]);
+  const [compactSummary, setCompactSummary] = useState("");
+  const [approxTokens, setApproxTokens] = useState(0);
   const [sessions, setSessions] = useState<any[]>([]);
   const [activeSummary, setActiveSummary] = useState<{ summary: string; checklist: string[] } | null>(null);
+  const [customAnswer, setCustomAnswer] = useState("");
+  const [slashIndex, setSlashIndex] = useState(0);
   const stopRef = useRef(false);
   const approvalResolverRef = useRef<((approved: boolean) => void) | null>(null);
+  const answerResolverRef = useRef<((answer: string) => void) | null>(null);
+  const historyRef = useRef<Array<{ tool: string; args: any; observation: string }>>([]);
 
   // QA Subagents Lab
   const [qaHtml, setQaHtml] = useState(SAMPLE_CLEAN_HTML);
@@ -360,18 +427,24 @@ export function NexusAgentView({
         .map(([path, content]) => ({ path, size: content.length }))
         .sort((a, b) => a.path.localeCompare(b.path));
       setWsFiles(list);
+      const md = sharedBrowserShell.fs.readFile("/workspace/NEXUS.md");
+      if (md != null) setNexusMd(md);
     } catch {}
   }, []);
 
   const loadAll = useCallback(async () => {
-    const [st, ss, bl] = await Promise.all([
+    const [st, ss, bl, mc] = await Promise.all([
       api({ action: "nexus_agent_status" }),
       api({ action: "nexus_agent_sessions" }),
-      api({ action: "nexus_agent_bot_list" })
+      api({ action: "nexus_agent_bot_list" }),
+      api({ action: "mcp_connectors" }).catch(() => null)
     ]);
     if (st?.success) setStatus(st);
     if (Array.isArray(ss?.sessions)) setSessions(ss.sessions);
     if (Array.isArray(bl?.bots)) setBots(bl.bots);
+    if (Array.isArray(mc?.connectors)) {
+      setConnectedApps(mc.connectors.filter((c: any) => c?.connected).map((c: any) => String(c.id)));
+    }
   }, []);
 
   useEffect(() => {
@@ -385,12 +458,30 @@ export function NexusAgentView({
     return plan === "free" && !quota?.isVerifiedAdmin;
   }, [status, quota]);
 
+  const matchingSlash = useMemo(() => {
+    const trimmed = goal.trimStart();
+    if (!trimmed.startsWith("/") || trimmed.includes(" ")) return [];
+    const q = trimmed.toLowerCase();
+    return SLASH_COMMANDS.filter((c) => c.cmd.startsWith(q));
+  }, [goal]);
+
+  const workspaceSnapshot = useCallback((maxChars = 12000) => {
+    let out = "";
+    for (const [p, c] of sharedBrowserShell.fs.files.entries()) {
+      if (!p.startsWith("/workspace/")) continue;
+      const chunk = `\n=== ${p} (${c.length}B) ===\n${c.slice(0, 2200)}\n`;
+      if (out.length + chunk.length > maxChars) break;
+      out += chunk;
+    }
+    return out || "(empty /workspace)";
+  }, []);
+
   const saveCheckpoint = (label = "Manual snapshot") => {
     const snap: Array<[string, string]> = [];
     for (const [k, v] of sharedBrowserShell.fs.files.entries()) {
       if (k.startsWith("/workspace/")) snap.push([k, v]);
     }
-    setCheckpoints((prev) => [{ id: `cp_${Date.now()}`, label, ts: new Date().toLocaleTimeString(), files: snap }, ...prev].slice(0, 6));
+    setCheckpoints((prev) => [{ id: `cp_${Date.now()}`, label, ts: new Date().toLocaleTimeString(), files: snap }, ...prev].slice(0, 8));
     toast(`Saved checkpoint (${snap.length} files)`, "ok");
   };
 
@@ -403,6 +494,38 @@ export function NexusAgentView({
     toast(`Restored checkpoint: ${cp.label}`, "ok");
   };
 
+  const computeWorkspaceDiff = () => {
+    if (!checkpoints.length) return "No checkpoints saved yet. Click Save in /workspace first.";
+    const base = new Map(checkpoints[0].files);
+    const cur = new Map<string, string>();
+    for (const [k, v] of sharedBrowserShell.fs.files.entries()) {
+      if (k.startsWith("/workspace/")) cur.set(k, v);
+    }
+    const allKeys = [...new Set([...base.keys(), ...cur.keys()])].sort();
+    const parts: string[] = [];
+    for (const k of allKeys) {
+      const b = base.get(k) ?? "";
+      const c = cur.get(k) ?? "";
+      if (b === c) continue;
+      const d = computeSimpleDiff(b, c);
+      parts.push(`### ${k} (+${d.additions} / -${d.deletions})\n\`\`\`diff\n${d.text.slice(0, 1800)}\n\`\`\``);
+    }
+    return parts.length ? parts.join("\n\n") : "Workspace matches the latest checkpoint — zero uncommitted edits.";
+  };
+
+  const exportWorkspaceJson = () => {
+    const files: Record<string, string> = {};
+    for (const [k, v] of sharedBrowserShell.fs.files.entries()) {
+      if (k.startsWith("/workspace/")) files[k] = v;
+    }
+    const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), files }, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "nexus-workspace.json";
+    a.click();
+    toast("Exported nexus-workspace.json", "ok");
+  };
+
   const runFourQaSubagents = useCallback(async (htmlInput: string, onProgress?: (cards: SubagentCard[]) => void) => {
     const cards: SubagentCard[] = makeIdleSubagents().map((c) => ({ ...c, status: "running", summary: "Analyzing…" }));
     onProgress?.([...cards]);
@@ -413,7 +536,6 @@ export function NexusAgentView({
       runIframeSubagentProbe(htmlInput, 1280, false, 2400)
     ]);
 
-    // 1. Security & Static Subagent
     const secIssues: string[] = (auditRes?.issues || [])
       .filter((i: any) => /SECRET|XSS|INLINE|TABNABBING|HTTP|LOCALSTORAGE|EVAL|URI|WRITE|SYNTAX|UNBALANCED/i.test(i.code || ""))
       .map((i: any) => `[${String(i.severity).toUpperCase()}] ${i.message}`);
@@ -426,7 +548,6 @@ export function NexusAgentView({
       findings: secIssues.length ? secIssues : ["Zero XSS sinks, secrets, mixed-content links, or syntax errors."]
     };
 
-    // 2. Interactive DOM Subagent
     const domFindings: string[] = [];
     if (mobileRes.errors?.length) domFindings.push(...mobileRes.errors.map((e: string) => `[ERROR] Runtime: ${e}`));
     if (mobileRes.brokenImages > 0) domFindings.push(`[ERROR] ${mobileRes.brokenImages} broken <img> asset(s) failed to load`);
@@ -440,7 +561,6 @@ export function NexusAgentView({
       findings: domFindings.length ? domFindings : [`Zero runtime errors; clicked ${mobileRes.clicked} button(s) cleanly.`]
     };
 
-    // 3. Responsive Layout Subagent
     const respFindings: string[] = [];
     if (mobileRes.overflowX) respFindings.push(`[ERROR] Mobile 390px horizontal overflow (${mobileRes.scrollWidth}px > ${mobileRes.clientWidth}px)`);
     if (desktopRes.overflowX) respFindings.push(`[WARN] Desktop 1280px horizontal overflow (${desktopRes.scrollWidth}px > ${desktopRes.clientWidth}px)`);
@@ -454,7 +574,6 @@ export function NexusAgentView({
       findings: respFindings.length ? respFindings : ["Zero horizontal overflow on both 390px mobile and 1280px desktop."]
     };
 
-    // 4. Accessibility & SEO Subagent
     const a11yFindings: string[] = [];
     if (!mobileRes.hasLang) a11yFindings.push("[WARN] Missing <html lang=\"en\"> attribute");
     if (!mobileRes.hasMain) a11yFindings.push("[WARN] Missing semantic <main> landmark");
@@ -495,25 +614,124 @@ export function NexusAgentView({
     void loadAll();
   };
 
-  const waitForApproval = (): Promise<boolean> => {
-    return new Promise((resolve) => {
-      approvalResolverRef.current = resolve;
-    });
+  const runDirectSubagent = async (role: "explore" | "architect" | "reviewer" | "security", task: string) => {
+    const sid = `sub_${Date.now()}_${role}`;
+    setSteps((prev) => [...prev, { id: sid, stepNum: prev.length + 1, tool: "spawn_subagent", thought: `Running ${role} subagent…`, args: { role, task }, status: "running", subagentRole: role }]);
+    const d = await api({ action: "nexus_agent_subagent", role, task, workspaceContext: workspaceSnapshot() });
+    if (d?.code === "PREMIUM_REQUIRED") {
+      setSteps((prev) => prev.map((s) => (s.id === sid ? { ...s, status: "error", observation: d.error } : s)));
+      onOpenPlans();
+      return;
+    }
+    const out = d?.output || d?.error || "No response";
+    setApproxTokens((t) => t + Number(d?.approxTokens || 0));
+    setSteps((prev) => prev.map((s) => (s.id === sid ? { ...s, status: d?.success ? "done" : "error", subagentMarkdown: out, observation: out.slice(0, 160) } : s)));
   };
+
+  const handleSlashCommand = async (raw: string): Promise<boolean> => {
+    const [cmd, ...rest] = raw.trim().split(/\s+/);
+    const lower = cmd.toLowerCase();
+    const arg = rest.join(" ");
+    if (lower === "/init") {
+      sharedBrowserShell.fs.writeFile("/workspace/NEXUS.md", nexusMd.trim() || DEFAULT_NEXUS_MD);
+      setNexusMd(nexusMd.trim() || DEFAULT_NEXUS_MD);
+      refreshWorkspace();
+      setShowRulesEditor(true);
+      toast("Initialized /workspace/NEXUS.md", "ok");
+      setGoal("");
+      return true;
+    }
+    if (lower === "/plan") { setPermissionMode("plan"); setGoal(""); toast("Permission mode → Plan (read-only)", "info"); return true; }
+    if (lower === "/ask") { setPermissionMode("ask"); setGoal(""); toast("Permission mode → Ask", "info"); return true; }
+    if (lower === "/accept-edits") { setPermissionMode("accept_edits"); setGoal(""); toast("Permission mode → Accept Edits", "info"); return true; }
+    if (lower === "/auto") { setPermissionMode("auto"); setGoal(""); toast("Permission mode → Auto", "info"); return true; }
+    if (lower === "/clear") {
+      setSteps([]); setTodos([]); setActiveSummary(null); setCompactSummary(""); setApproxTokens(0); historyRef.current = []; setGoal("");
+      toast("Session cleared", "info");
+      return true;
+    }
+    if (lower === "/rewind") {
+      if (checkpoints.length) restoreCheckpoint(checkpoints[0]);
+      else toast("No checkpoint saved yet", "err");
+      setGoal("");
+      return true;
+    }
+    if (lower === "/diff") {
+      setActiveSummary({ summary: computeWorkspaceDiff(), checklist: [] });
+      setGoal("");
+      return true;
+    }
+    if (lower === "/qa") {
+      setTab("qa");
+      setGoal("");
+      void runQaLab();
+      return true;
+    }
+    if (lower === "/review") {
+      setGoal("");
+      await Promise.all([
+        runDirectSubagent("reviewer", arg || "Review all /workspace files for bugs, edge cases, and maintainability."),
+        runDirectSubagent("security", arg || "Audit all /workspace files for XSS, secrets, injection, and CSP hygiene.")
+      ]);
+      return true;
+    }
+    if (lower === "/compact") {
+      setGoal("");
+      const d = await api({ action: "nexus_agent_compact", history: historyRef.current });
+      if (d?.success) {
+        setCompactSummary(d.summary);
+        historyRef.current = [];
+        toast(`Compacted context (saved ~${d.savedTokens || 0} tokens)`, "ok");
+      } else {
+        toast(d?.error || "Compact unavailable", "err");
+      }
+      return true;
+    }
+    if (lower === "/cost") {
+      setActiveSummary({
+        summary: `### Session Metrics\n- **Steps run:** ${steps.length}\n- **Approx tokens:** ~${approxTokens.toLocaleString()}\n- **Runs used today:** ${status?.isAdmin ? "Unlimited (Admin)" : `${status?.runsUsedToday ?? 0} / ${status?.runsPerDay ?? 0}`}\n- **Permission mode:** \`${permissionMode}\`\n- **Active todos:** ${todos.filter((t) => t.status !== "completed").length} open / ${todos.length} total`,
+        checklist: []
+      });
+      setGoal("");
+      return true;
+    }
+    if (lower === "/help") {
+      setActiveSummary({
+        summary: `### NEXUS Agent Commands\n${SLASH_COMMANDS.map((c) => `- \`${c.cmd}\` — ${c.desc}`).join("\n")}`,
+        checklist: []
+      });
+      setGoal("");
+      return true;
+    }
+    return false;
+  };
+
+  const waitForApproval = (): Promise<boolean> => new Promise((resolve) => { approvalResolverRef.current = resolve; });
+  const waitForAnswer = (): Promise<string> => new Promise((resolve) => { answerResolverRef.current = resolve; });
 
   const runAgentLoop = async (overrideGoal?: string) => {
     const activeGoal = (overrideGoal ?? goal).trim();
-    if (!activeGoal) return toast("Describe the engineering or QA task first", "err");
+    if (!activeGoal) return toast("Describe the task or type /help", "err");
+    if (activeGoal.startsWith("/") && await handleSlashCommand(activeGoal)) return;
     if (running) return;
+
     await sharedBrowserShell.init();
     saveCheckpoint(`Before: ${activeGoal.slice(0, 26)}`);
     stopRef.current = false;
     setRunning(true);
     setSteps([]);
     setActiveSummary(null);
+    historyRef.current = [];
+    let currentTodos = [...todos];
+    let sessionTokens = approxTokens;
+    let lastQaScore: number | null = null;
+    let finalSum = "";
+    let finalChk: string[] = [];
 
-    const history: Array<{ tool: string; args: any; observation: string }> = [];
-    const maxLoop = Math.max(1, Math.min(status?.maxSteps || 8, 12));
+    const maxLoop = Math.max(1, Math.min(status?.maxSteps || 10, 18));
+    const attachedPayload = pinnedFiles
+      .map((p) => ({ path: p, content: sharedBrowserShell.fs.readFile(p) || "" }))
+      .filter((f) => f.content);
 
     for (let i = 0; i < maxLoop; i++) {
       if (stopRef.current) {
@@ -528,10 +746,15 @@ export function NexusAgentView({
         action: "nexus_agent_step",
         goal: activeGoal,
         mode,
-        approvalMode,
+        permissionMode,
         stepIndex: i,
         files: filesSnapshot,
-        history
+        attachedFiles: attachedPayload,
+        projectInstructions: nexusMd,
+        connectedApps,
+        todos: currentTodos,
+        compactSummary,
+        history: historyRef.current
       });
 
       if (res?.code === "PREMIUM_REQUIRED" || res?.status === 403) {
@@ -545,10 +768,12 @@ export function NexusAgentView({
         break;
       }
 
+      sessionTokens += Number(res.approxTokens || 0);
+      setApproxTokens(sessionTokens);
+
       const { tool, thought, args } = res.decision;
       const stepId = `st_${Date.now()}_${i}`;
-      const newStep: TimelineStep = { id: stepId, stepNum: i + 1, tool, thought, args: args || {}, status: "running" };
-      setSteps((prev) => [...prev, newStep]);
+      setSteps((prev) => [...prev, { id: stepId, stepNum: i + 1, tool, thought, args: args || {}, status: "running" }]);
 
       let observation = "";
       if (tool === "list_files") {
@@ -557,26 +782,90 @@ export function NexusAgentView({
           .map(([p, c]) => `${p} (${c.length}B)`);
         observation = list.length ? `Files:\n${list.join("\n")}` : "/workspace is empty.";
         setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation } : s)));
+      } else if (tool === "glob_files") {
+        const pat = String(args?.pattern || "*");
+        const matches = Array.from(sharedBrowserShell.fs.files.keys()).filter((p) => p.startsWith("/workspace/") && globMatch(p, pat));
+        observation = matches.length ? `Matches (${matches.length}):\n${matches.join("\n")}` : `No files matched "${pat}".`;
+        setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation } : s)));
+      } else if (tool === "grep_search") {
+        const q = String(args?.query || "");
+        const cs = Boolean(args?.caseSensitive);
+        const target = args?.path ? String(args.path) : "/workspace/";
+        const hits: string[] = [];
+        for (const [p, c] of sharedBrowserShell.fs.files.entries()) {
+          if (!p.startsWith(target)) continue;
+          const lines = c.split("\n");
+          for (let li = 0; li < lines.length && hits.length < 40; li++) {
+            const hay = cs ? lines[li] : lines[li].toLowerCase();
+            const needle = cs ? q : q.toLowerCase();
+            if (needle && hay.includes(needle)) hits.push(`${p}:${li + 1}: ${lines[li].trim().slice(0, 140)}`);
+          }
+        }
+        observation = hits.length ? hits.join("\n") : `No matches for "${q}".`;
+        setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation } : s)));
       } else if (tool === "read_file") {
         const fp = String(args?.path || "/workspace/index.html");
         const content = sharedBrowserShell.fs.readFile(fp);
-        observation = content != null ? content.slice(0, 6000) : `File not found: ${fp}`;
-        setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: content != null ? "done" : "error", observation: content != null ? `Read ${content.length} bytes from ${fp}` : observation } : s)));
-      } else if (tool === "write_file") {
+        if (content != null) {
+          const allLines = content.split("\n");
+          const sL = Math.max(1, Number(args?.startLine || 1));
+          const eL = Math.min(allLines.length, Number(args?.endLine || allLines.length));
+          const numbered = allLines.slice(sL - 1, eL).map((ln, idx) => `${sL + idx}: ${ln}`).join("\n");
+          observation = numbered.slice(0, 6500);
+          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation: `Read lines ${sL}–${eL} (${content.length}B) from ${fp}` } : s)));
+        } else {
+          observation = `File not found: ${fp}`;
+          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "error", observation } : s)));
+        }
+      } else if (tool === "write_file" || tool === "edit_file") {
         const fp = String(args?.path || "/workspace/index.html");
-        const nextContent = String(args?.content || "");
         const prevContent = sharedBrowserShell.fs.readFile(fp);
         const existed = prevContent != null;
-        sharedBrowserShell.fs.writeFile(fp, nextContent);
+        let nextContent = "";
+        if (tool === "edit_file") {
+          const oldStr = String(args?.oldString || "");
+          const newStr = String(args?.newString || "");
+          if (!existed || !oldStr || !(prevContent || "").includes(oldStr)) {
+            observation = !existed ? `Cannot edit missing file: ${fp}` : `oldString not found in ${fp}. Read the file again and match exact lines.`;
+            setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "error", observation } : s)));
+            historyRef.current.push({ tool, args, observation });
+            continue;
+          }
+          nextContent = (prevContent || "").replace(oldStr, newStr);
+        } else {
+          nextContent = String(args?.content || "");
+        }
         const diff = computeSimpleDiff(prevContent || "", nextContent);
-        refreshWorkspace();
-        observation = `Wrote ${nextContent.length} bytes to ${fp} (+${diff.additions} / -${diff.deletions}).`;
-        setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation, diff, previousContent: prevContent, fileExistedBefore: existed } : s)));
+        let approved = permissionMode === "accept_edits" || permissionMode === "auto";
+        if (!approved) {
+          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "awaiting_approval", diff, observation: `Approve ${tool} on ${fp}?` } : s)));
+          approved = await waitForApproval();
+        }
+        if (!approved || stopRef.current) {
+          observation = `User skipped ${tool} on ${fp}.`;
+          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "skipped", observation } : s)));
+        } else {
+          sharedBrowserShell.fs.writeFile(fp, nextContent);
+          refreshWorkspace();
+          observation = `Applied ${tool} to ${fp} (+${diff.additions} / -${diff.deletions}).`;
+          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation, diff, previousContent: prevContent, fileExistedBefore: existed } : s)));
+          if (autoQaHook && /\.html?$/i.test(fp)) {
+            const qaRes = await runFourQaSubagents(nextContent);
+            lastQaScore = qaRes.score;
+            observation += `\n[Auto-QA Hook] Score ${qaRes.score}/100 (${qaRes.grade})${qaRes.passed ? " PASS" : " — issues found"}`;
+          }
+        }
+      } else if (tool === "todo_write") {
+        const nextTodos: TodoItem[] = Array.isArray(args?.todos) ? args.todos : [];
+        currentTodos = nextTodos;
+        setTodos(nextTodos);
+        observation = `Updated todo plan (${nextTodos.filter((t) => t.status === "completed").length}/${nextTodos.length} completed).`;
+        setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation } : s)));
       } else if (tool === "run_command") {
         const cmd = String(args?.command || "ls -la /workspace");
-        let approved = approvalMode === "autonomous";
+        let approved = permissionMode === "auto";
         if (!approved) {
-          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "awaiting_approval", observation: `Waiting for approval: ${cmd}` } : s)));
+          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "awaiting_approval", observation: `Approve shell command: ${cmd}` } : s)));
           approved = await waitForApproval();
         }
         if (!approved || stopRef.current) {
@@ -587,7 +876,7 @@ export function NexusAgentView({
           try {
             const shellRes = await sharedBrowserShell.exec(cmd);
             const combined = [shellRes.stdout, shellRes.stderr].filter(Boolean).join("\n").trim() || "(no output)";
-            observation = `Exit code ${shellRes.exitCode}:\n${combined.slice(0, 2000)}`;
+            observation = `Exit code ${shellRes.exitCode}:\n${combined.slice(0, 2200)}`;
             setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: shellRes.exitCode === 0 ? "done" : "error", observation } : s)));
             refreshWorkspace();
           } catch (e: any) {
@@ -603,29 +892,106 @@ export function NexusAgentView({
           ? results.map((r: any, idx: number) => `${idx + 1}. ${r.title} (${r.url})\n${String(r.snippet || "").slice(0, 180)}`).join("\n\n")
           : "No web results returned.";
         setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation: `Found ${results.length} sources for "${q}"`, sources: results } : s)));
+      } else if (tool === "web_fetch") {
+        const u = String(args?.url || "");
+        const fr = await api({ action: "web_fetch", url: u, purpose: args?.purpose }).catch(() => null);
+        observation = fr?.content ? String(fr.content).slice(0, 3500) : `Fetch failed: ${fr?.error || "unavailable"}`;
+        setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: fr?.success ? "done" : "error", observation: fr?.success ? `Read ${fr.content.length} chars from ${u}` : observation } : s)));
+      } else if (tool === "spawn_subagent") {
+        const role = String(args?.role || "explore");
+        const task = String(args?.task || activeGoal);
+        const sub = await api({ action: "nexus_agent_subagent", role, task, workspaceContext: workspaceSnapshot() });
+        const out = sub?.output || sub?.error || "Subagent returned empty response.";
+        sessionTokens += Number(sub?.approxTokens || 0);
+        setApproxTokens(sessionTokens);
+        observation = `[Subagent ${role}]\n${out.slice(0, 2200)}`;
+        setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: sub?.success ? "done" : "error", subagentRole: role, subagentMarkdown: out, observation: out.slice(0, 140) } : s)));
+      } else if (tool === "ask_user") {
+        const question = String(args?.question || "Choose how to continue:");
+        const options = Array.isArray(args?.options) ? args.options : ["Continue", "Show plan first"];
+        setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "awaiting_answer", question, options } : s)));
+        const ans = await waitForAnswer();
+        setCustomAnswer("");
+        observation = `User answered: ${ans}`;
+        setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation } : s)));
+      } else if (tool === "mcp_call") {
+        const connector = String(args?.connector || "");
+        const tName = String(args?.tool || "");
+        const tArgs = args?.arguments || {};
+        let approved = false;
+        setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "awaiting_approval", observation: `Approve MCP ${connector}.${tName}` } : s)));
+        approved = await waitForApproval();
+        if (!approved || stopRef.current) {
+          observation = `Skipped MCP call ${connector}.${tName}`;
+          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "skipped", observation } : s)));
+        } else {
+          const mr = await api({ action: "mcp_tools_call", connector, name: tName, arguments: tArgs });
+          observation = String(mr?.normalized?.text || mr?.error || JSON.stringify(mr?.data || mr)).slice(0, 2000);
+          setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: mr?.success !== false && !mr?.isError ? "done" : "error", observation } : s)));
+        }
       } else if (tool === "qa_test_subagents") {
         const fp = String(args?.path || "/workspace/index.html");
         const html = sharedBrowserShell.fs.readFile(fp) || qaHtml;
         const qaRes = await runFourQaSubagents(html, (cards) => {
           setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, qaCards: cards } : s)));
         });
+        lastQaScore = qaRes.score;
         observation = `QA Subagents Score: ${qaRes.score}/100 (${qaRes.grade}). Passed: ${qaRes.passed}.\n${qaRes.cards.map((c) => `- ${c.name}: ${c.status.toUpperCase()} (${c.score}) — ${c.findings.join("; ")}`).join("\n")}`;
         setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: qaRes.passed ? "done" : "error", observation: `${qaRes.score}/100 (${qaRes.grade})`, qaScore: qaRes.score, qaGrade: qaRes.grade, qaCards: qaRes.cards } : s)));
       } else if (tool === "finish") {
-        const sum = String(args?.summary || "Agent task complete.");
-        const chk = Array.isArray(args?.checklist) ? args.checklist : [];
-        setActiveSummary({ summary: sum, checklist: chk });
-        setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation: sum } : s)));
-        toast("Agent finished task", "ok");
+        finalSum = String(args?.summary || "Agent task complete.");
+        finalChk = Array.isArray(args?.checklist) ? args.checklist : [];
+        setActiveSummary({ summary: finalSum, checklist: finalChk });
+        setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, status: "done", observation: finalSum } : s)));
+        toast("NEXUS Agent finished task", "ok");
         break;
       }
 
-      history.push({ tool, args, observation });
+      historyRef.current.push({ tool, args, observation });
       if (res.done) break;
     }
 
     setRunning(false);
+    // Persist completed interactive loop session cleanly (zero KV.list())
+    if (historyRef.current.length || finalSum) {
+      await api({
+        action: "nexus_agent_session_save",
+        title: activeGoal.slice(0, 68),
+        goal: activeGoal,
+        mode,
+        permissionMode,
+        summary: finalSum,
+        checklist: finalChk,
+        todos: currentTodos,
+        qaScore: lastQaScore,
+        approxTokens: sessionTokens,
+        steps: historyRef.current.slice(0, 20).map((h) => ({ tool: h.tool, args: h.args, observation: String(h.observation || "").slice(0, 400) }))
+      }).catch(() => {});
+    }
     void loadAll();
+  };
+
+  const resumeSavedSession = async (id: string) => {
+    const d = await api({ action: "nexus_agent_session_get", id });
+    if (!d?.success || !d?.session) return toast("Could not load session", "err");
+    const s = d.session;
+    setGoal(s.goal || "");
+    if (s.mode) setMode(s.mode);
+    if (s.permissionMode) setPermissionMode(s.permissionMode);
+    if (Array.isArray(s.todos)) setTodos(s.todos);
+    if (s.summary) setActiveSummary({ summary: s.summary, checklist: Array.isArray(s.checklist) ? s.checklist : [] });
+    if (Array.isArray(s.steps)) {
+      setSteps(s.steps.map((st: any, idx: number) => ({
+        id: `loaded_${idx}`,
+        stepNum: idx + 1,
+        tool: st.tool || "step",
+        thought: "",
+        args: st.args || {},
+        status: "done",
+        observation: st.observation || ""
+      })));
+    }
+    toast(`Loaded session: ${s.title}`, "ok");
   };
 
   const revertStepFile = (st: TimelineStep) => {
@@ -675,9 +1041,13 @@ export function NexusAgentView({
     }
   };
 
+  const togglePinFile = (fp: string) => {
+    setPinnedFiles((prev) => prev.includes(fp) ? prev.filter((x) => x !== fp) : [...prev, fp].slice(-5));
+  };
+
   return (
     <div className="nx-page">
-      <div className="nx-page-inner" style={{ maxWidth: 1220 }}>
+      <div className="nx-page-inner" style={{ maxWidth: 1260 }}>
         <div className="nx-page-header" style={{ flexWrap: "wrap", gap: 10 }}>
           <div>
             <h1 className="nx-page-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -687,14 +1057,19 @@ export function NexusAgentView({
               </span>
             </h1>
             <p className="nx-page-desc">
-              Real multi-step workspace coding loop with live diffs, command approvals, 4 parallel QA subagents &amp; persistent Cloud Bots.
+              Full-stack autonomous coding studio — 14 live tools, surgical diffs, slash commands, NEXUS.md rules, subagents, 4 QA runners &amp; Cloud Bots.
             </p>
           </div>
-          {isLocked && (
-            <button className="nx-btn primary sm" onClick={onOpenPlans}>
-              <Crown size={14} /> Upgrade Plan
+          <div className="nx-row" style={{ gap: 6, flexWrap: "wrap" }}>
+            <button className="nx-btn sm" onClick={exportWorkspaceJson} title="Download /workspace bundle">
+              <Download size={13} /> Export
             </button>
-          )}
+            {isLocked && (
+              <button className="nx-btn primary sm" onClick={onOpenPlans}>
+                <Crown size={14} /> Upgrade Plan
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Live Metrics Strip */}
@@ -702,9 +1077,10 @@ export function NexusAgentView({
           <div className="nx-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
             <div className="nx-row" style={{ gap: 16, flexWrap: "wrap", fontSize: 12.5 }}>
               <span><span className="nx-muted">Runs Today:</span> <strong>{status?.isAdmin ? "Unlimited" : `${status?.runsUsedToday ?? 0} / ${status?.runsPerDay ?? 0}`}</strong></span>
-              <span><span className="nx-muted">Cloud Bots:</span> <strong>{status?.isAdmin ? `${status?.persistentBotCount ?? 0} / ∞` : `${status?.persistentBotCount ?? 0} / ${status?.persistentBots ?? 0}`}</strong></span>
               <span><span className="nx-muted">Max Steps:</span> <strong>{status?.maxSteps ?? 0}</strong></span>
-              <span><span className="nx-muted">Workspace Files:</span> <strong>{wsFiles.length}</strong></span>
+              <span><span className="nx-muted">Mode:</span> <strong style={{ textTransform: "capitalize" }}>{permissionMode.replace("_", " ")}</strong></span>
+              <span><span className="nx-muted">Tokens:</span> <strong>~{approxTokens.toLocaleString()}</strong></span>
+              <span><span className="nx-muted">Cloud Bots:</span> <strong>{status?.isAdmin ? `${status?.persistentBotCount ?? 0} / ∞` : `${status?.persistentBotCount ?? 0} / ${status?.persistentBots ?? 0}`}</strong></span>
               <span>
                 <span className="nx-muted">Last QA:</span>{" "}
                 <strong style={{ color: scoreColor(status?.lastQa?.score ?? null) }}>
@@ -713,6 +1089,13 @@ export function NexusAgentView({
               </span>
             </div>
             <div className="nx-row" style={{ gap: 6 }}>
+              <button
+                className={`nx-chip${autoQaHook ? " active" : ""}`}
+                title="Automatically run 4 QA subagents after HTML edits"
+                onClick={() => setAutoQaHook((v) => !v)}
+              >
+                <Zap size={11} /> Auto-QA Hook {autoQaHook ? "ON" : "OFF"}
+              </button>
               <button className="nx-btn sm" onClick={() => { refreshWorkspace(); void loadAll(); }}><RefreshCw size={12} /> Sync</button>
             </div>
           </div>
@@ -724,20 +1107,51 @@ export function NexusAgentView({
           <button className={`nx-subtab${tab === "bots" ? " active" : ""}`} onClick={() => setTab("bots")}>Cloud Bots ({bots.length})</button>
         </div>
 
-        {/* ── TAB 1: REAL MULTI-STEP AGENT STUDIO ── */}
+        {/* ── TAB 1: FULL-PARITY AGENT STUDIO ── */}
         {tab === "studio" && (
           <div className="nx-agent-shell">
-            {/* Left Rail: /workspace Files + Templates + Checkpoints */}
+            {/* Left Rail: /workspace, NEXUS.md, Templates, Checkpoints, Sessions */}
             <aside className="nx-agent-rail">
               <div className="nx-panel" style={{ gap: 8 }}>
                 <div className="nx-row" style={{ justifyContent: "space-between" }}>
                   <strong style={{ fontSize: 13, display: "flex", alignItems: "center", gap: 6 }}>
                     <FolderOpen size={14} color="var(--accent)" /> /workspace ({wsFiles.length})
                   </strong>
-                  <button className="nx-chip" style={{ padding: "2px 7px", fontSize: 11 }} onClick={() => saveCheckpoint()}>
-                    <History size={11} /> Save
-                  </button>
+                  <div className="nx-row-nowrap" style={{ gap: 4 }}>
+                    <button className="nx-chip" style={{ padding: "2px 7px", fontSize: 11 }} onClick={() => setShowRulesEditor((v) => !v)} title="Edit NEXUS.md project rules">
+                      NEXUS.md
+                    </button>
+                    <button className="nx-chip" style={{ padding: "2px 7px", fontSize: 11 }} onClick={() => saveCheckpoint()}>
+                      <History size={11} /> Save
+                    </button>
+                  </div>
                 </div>
+
+                {showRulesEditor && (
+                  <div className="nx-col" style={{ gap: 6, padding: 8, borderRadius: 10, border: "1px solid var(--accent-border)", background: "var(--bg-app)" }}>
+                    <div className="nx-row" style={{ justifyContent: "space-between" }}>
+                      <strong style={{ fontSize: 11.5 }}>NEXUS.md Project Rules</strong>
+                      <button
+                        className="nx-chip active"
+                        style={{ padding: "2px 7px", fontSize: 10.5 }}
+                        onClick={() => {
+                          sharedBrowserShell.fs.writeFile("/workspace/NEXUS.md", nexusMd || DEFAULT_NEXUS_MD);
+                          refreshWorkspace();
+                          toast("Saved /workspace/NEXUS.md", "ok");
+                        }}
+                      >
+                        Save
+                      </button>
+                    </div>
+                    <textarea
+                      className="nx-input nx-schema-json"
+                      rows={4}
+                      value={nexusMd}
+                      onChange={(e) => setNexusMd(e.target.value)}
+                      placeholder={DEFAULT_NEXUS_MD}
+                    />
+                  </div>
+                )}
 
                 <div className="nx-row-nowrap" style={{ gap: 5 }}>
                   <input
@@ -773,45 +1187,57 @@ export function NexusAgentView({
                 </div>
 
                 <div className="nx-col" style={{ gap: 4, maxHeight: 220, overflowY: "auto" }}>
-                  {wsFiles.map((f) => (
-                    <div key={f.path} className="nx-agent-file-row">
-                      <button
-                        type="button"
-                        className="nx-agent-file-btn"
-                        onClick={() => {
-                          const content = sharedBrowserShell.fs.readFile(f.path) || "";
-                          const ext = f.path.split(".").pop() || "txt";
-                          onOpenArtifact({
-                            id: f.path,
-                            title: f.path.split("/").pop() || f.path,
-                            kind: /\.html?$/i.test(f.path) ? "html" : /\.svg$/i.test(f.path) ? "svg" : /\.md$/i.test(f.path) ? "markdown" : "code",
-                            language: ext,
-                            content
-                          });
-                        }}
-                      >
-                        <FileCode2 size={13} />
-                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                          {f.path.replace("/workspace/", "")}
-                        </span>
-                      </button>
-                      {/\.html?$/i.test(f.path) && (
-                        <button className="nx-icon-btn" title="Run QA Subagents on file" onClick={() => loadWorkspaceIntoQa(f.path)}>
-                          <ShieldCheck size={12} />
+                  {wsFiles.map((f) => {
+                    const isPinned = pinnedFiles.includes(f.path);
+                    return (
+                      <div key={f.path} className="nx-agent-file-row">
+                        <button
+                          type="button"
+                          className="nx-agent-file-btn"
+                          onClick={() => {
+                            const content = sharedBrowserShell.fs.readFile(f.path) || "";
+                            const ext = f.path.split(".").pop() || "txt";
+                            onOpenArtifact({
+                              id: f.path,
+                              title: f.path.split("/").pop() || f.path,
+                              kind: /\.html?$/i.test(f.path) ? "html" : /\.svg$/i.test(f.path) ? "svg" : /\.md$/i.test(f.path) ? "markdown" : "code",
+                              language: ext,
+                              content
+                            });
+                          }}
+                        >
+                          <FileCode2 size={13} />
+                          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {f.path.replace("/workspace/", "")}
+                          </span>
                         </button>
-                      )}
-                      <button
-                        className="nx-icon-btn"
-                        title="Delete file"
-                        onClick={() => {
-                          sharedBrowserShell.fs.deletePath(f.path, false);
-                          refreshWorkspace();
-                        }}
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    </div>
-                  ))}
+                        <button
+                          className="nx-icon-btn"
+                          title={isPinned ? "Unpin @file context" : "Pin as @file context"}
+                          style={{ color: isPinned ? "var(--accent)" : undefined, fontSize: 11, fontWeight: 700 }}
+                          onClick={() => togglePinFile(f.path)}
+                        >
+                          @
+                        </button>
+                        {/\.html?$/i.test(f.path) && (
+                          <button className="nx-icon-btn" title="Run QA Subagents on file" onClick={() => loadWorkspaceIntoQa(f.path)}>
+                            <ShieldCheck size={12} />
+                          </button>
+                        )}
+                        <button
+                          className="nx-icon-btn"
+                          title="Delete file"
+                          onClick={() => {
+                            sharedBrowserShell.fs.deletePath(f.path, false);
+                            setPinnedFiles((p) => p.filter((x) => x !== f.path));
+                            refreshWorkspace();
+                          }}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    );
+                  })}
                   {!wsFiles.length && <div className="nx-muted" style={{ fontSize: 12 }}>No files yet — pick a starter template below.</div>}
                 </div>
 
@@ -837,6 +1263,22 @@ export function NexusAgentView({
                 </div>
               </div>
 
+              {todos.length > 0 && (
+                <div className="nx-panel" style={{ gap: 6 }}>
+                  <strong style={{ fontSize: 12.5, display: "flex", alignItems: "center", gap: 6 }}>
+                    <ListChecks size={14} color="var(--accent)" /> Plan Todos ({todos.filter((t) => t.status === "completed").length}/{todos.length})
+                  </strong>
+                  <div className="nx-col" style={{ gap: 4 }}>
+                    {todos.map((td) => (
+                      <div key={td.id} className="nx-row-nowrap" style={{ gap: 6, fontSize: 11.8, alignItems: "flex-start" }}>
+                        <span className={`nx-todo-dot ${td.status}`} />
+                        <span style={{ textDecoration: td.status === "completed" ? "line-through" : undefined, opacity: td.status === "completed" ? 0.65 : 1 }}>{td.text}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {checkpoints.length > 0 && (
                 <div className="nx-panel" style={{ gap: 6 }}>
                   <strong style={{ fontSize: 12.5 }}>Checkpoints ({checkpoints.length})</strong>
@@ -853,13 +1295,31 @@ export function NexusAgentView({
 
               <div className="nx-panel" style={{ gap: 6 }}>
                 <strong style={{ fontSize: 12.5 }}>Saved Sessions ({sessions.length})</strong>
-                {sessions.slice(0, 6).map((s) => (
-                  <div key={s.id} className="nx-row" style={{ justifyContent: "space-between", fontSize: 12 }}>
-                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{s.title}</span>
-                    {s.qaScore != null && <span className="nx-badge accent">QA {s.qaScore}</span>}
+                {sessions.slice(0, 8).map((s) => (
+                  <div key={s.id} className="nx-row-nowrap" style={{ justifyContent: "space-between", gap: 5, fontSize: 12 }}>
+                    <button
+                      type="button"
+                      className="nx-agent-file-btn"
+                      style={{ flex: 1, minWidth: 0, textAlign: "left" }}
+                      onClick={() => void resumeSavedSession(s.id)}
+                      title="Load & resume session"
+                    >
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{s.title}</span>
+                    </button>
+                    {s.qaScore != null && <span className="nx-badge accent">{s.qaScore}</span>}
+                    <button
+                      className="nx-icon-btn"
+                      title="Delete session"
+                      onClick={async () => {
+                        await api({ action: "nexus_agent_session_delete", id: s.id });
+                        void loadAll();
+                      }}
+                    >
+                      <Trash2 size={11} />
+                    </button>
                   </div>
                 ))}
-                {!sessions.length && <div className="nx-muted" style={{ fontSize: 11.8 }}>Session logs appear after runs.</div>}
+                {!sessions.length && <div className="nx-muted" style={{ fontSize: 11.8 }}>Session logs save automatically after runs.</div>}
               </div>
             </aside>
 
@@ -870,36 +1330,51 @@ export function NexusAgentView({
                   <div style={{ flex: 1, minWidth: 220 }}>
                     <strong><Crown size={14} style={{ verticalAlign: "-2px" }} /> Premium Workspace · Autonomous Loop</strong>
                     <div className="nx-muted" style={{ fontSize: 12.3, marginTop: 2 }}>
-                      Free tier includes the interactive File Explorer, Templates &amp; full <strong>QA Subagents (4)</strong> lab. Upgrade to Go (₹319 · 5 runs/day), Pro (₹1,599 · 25 runs/day), or Ultra (₹4,999 · 100 runs/day) for multi-step autonomous coding loops &amp; Cloud Bots.
+                      Free tier includes the File Explorer, Templates, <code>NEXUS.md</code> rules &amp; full <strong>QA Subagents (4)</strong> lab. Upgrade to Go (₹319 · 5 runs/day), Pro (₹1,599 · 25 runs/day), or Ultra (₹4,999 · 100 runs/day) for multi-step coding loops, subagents &amp; Cloud Bots.
                     </div>
                   </div>
                   <button className="nx-btn primary sm" onClick={onOpenPlans}>View Plans</button>
                 </div>
               )}
 
+              {compactSummary && (
+                <div className="nx-panel" style={{ gap: 6, borderColor: "var(--accent-border)" }}>
+                  <strong style={{ fontSize: 12.5 }}>Compacted Context Summary</strong>
+                  <Markdown text={compactSummary} toast={toast} />
+                </div>
+              )}
+
               {steps.length === 0 && (
                 <div className="nx-panel" style={{ gap: 12 }}>
-                  <strong style={{ fontSize: 14 }}>How NEXUS Agent Works</strong>
+                  <div className="nx-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+                    <strong style={{ fontSize: 14 }}>NEXUS Agent Studio · Ready</strong>
+                    <div className="nx-row" style={{ gap: 5, flexWrap: "wrap" }}>
+                      <button className="nx-chip" onClick={() => void handleSlashCommand("/init")}>/init NEXUS.md</button>
+                      <button className="nx-chip" onClick={() => void handleSlashCommand("/review")}>/review</button>
+                      <button className="nx-chip" onClick={() => void handleSlashCommand("/diff")}><GitCompare size={11} /> /diff</button>
+                      <button className="nx-chip" onClick={() => void handleSlashCommand("/help")}>/help</button>
+                    </div>
+                  </div>
                   <div className="nx-guide-grid">
                     <div className="nx-guide-step">
                       <span className="nx-guide-num">1</span>
                       <div>
-                        <div className="nx-guide-title">Workspace Files</div>
-                        <div className="nx-muted" style={{ fontSize: 12 }}>Create files or pick a template on the left rail. Every edit is saved in your real sandbox.</div>
+                        <div className="nx-guide-title">14 Live Engineering Tools</div>
+                        <div className="nx-muted" style={{ fontSize: 12 }}><code>glob</code>, <code>grep</code>, <code>read</code>, <code>edit</code>, <code>write</code>, <code>shell</code>, <code>web_search</code>, <code>web_fetch</code>, <code>todo</code>, <code>subagent</code>, <code>ask_user</code> &amp; <code>MCP</code>.</div>
                       </div>
                     </div>
                     <div className="nx-guide-step">
                       <span className="nx-guide-num">2</span>
                       <div>
-                        <div className="nx-guide-title">Live Tool Loop</div>
-                        <div className="nx-muted" style={{ fontSize: 12 }}>Agent inspects files, proposes diffs, asks permission before shell commands, and searches the web.</div>
+                        <div className="nx-guide-title">4 Permission Modes</div>
+                        <div className="nx-muted" style={{ fontSize: 12 }}>Switch seamlessly between <strong>Ask</strong>, read-only <strong>Plan</strong>, <strong>Accept Edits</strong>, and <strong>Auto</strong>.</div>
                       </div>
                     </div>
                     <div className="nx-guide-step">
                       <span className="nx-guide-num">3</span>
                       <div>
-                        <div className="nx-guide-title">4 QA Subagents</div>
-                        <div className="nx-muted" style={{ fontSize: 12 }}>Auto-verifies OWASP security, real button clicks, 390px/1280px layout &amp; A11y/SEO before finishing.</div>
+                        <div className="nx-guide-title">Auto-QA &amp; Checkpoints</div>
+                        <div className="nx-muted" style={{ fontSize: 12 }}>Auto-snapshots every run, surgical diffs with Revert, and 4 parallel QA Subagents before finish.</div>
                       </div>
                     </div>
                   </div>
@@ -914,10 +1389,10 @@ export function NexusAgentView({
                       <div className="nx-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
                         <div className="nx-row-nowrap" style={{ gap: 8 }}>
                           <span className="nx-badge accent">Step {st.stepNum} · {st.tool}</span>
-                          <strong style={{ fontSize: 13 }}>{st.args?.path || st.args?.command || st.args?.query || st.thought.slice(0, 56)}</strong>
+                          <strong style={{ fontSize: 13 }}>{st.args?.path || st.args?.command || st.args?.pattern || st.args?.query || st.args?.url || st.args?.role || st.thought.slice(0, 56)}</strong>
                         </div>
                         <span className={`nx-status-tag ${st.status === "done" ? "ok" : st.status === "error" ? "warn" : "subtle"}`}>
-                          {st.status === "awaiting_approval" ? "Needs Approval" : st.status}
+                          {st.status === "awaiting_approval" ? "Needs Approval" : st.status === "awaiting_answer" ? "Needs Input" : st.status}
                         </span>
                       </div>
 
@@ -925,11 +1400,40 @@ export function NexusAgentView({
 
                       {st.status === "awaiting_approval" && (
                         <div className="nx-approval-bar">
-                          <code style={{ fontSize: 12 }}>$ {st.args?.command}</code>
+                          <code style={{ fontSize: 12 }}>
+                            {st.args?.command ? `$ ${st.args.command}` : st.args?.connector ? `MCP ${st.args.connector}.${st.args.tool}` : `${st.tool} → ${st.args?.path}`}
+                          </code>
                           <div className="nx-row-nowrap" style={{ gap: 6 }}>
                             <button className="nx-btn sm primary" onClick={() => approvalResolverRef.current?.(true)}>Approve &amp; Run</button>
                             <button className="nx-btn sm" onClick={() => approvalResolverRef.current?.(false)}>Skip</button>
                           </div>
+                        </div>
+                      )}
+
+                      {st.status === "awaiting_answer" && st.question && (
+                        <div className="nx-col" style={{ gap: 8, padding: 10, borderRadius: 10, border: "1px solid var(--accent-border)", background: "var(--bg-app)" }}>
+                          <strong style={{ fontSize: 13 }}>{st.question}</strong>
+                          <div className="nx-row" style={{ gap: 6, flexWrap: "wrap" }}>
+                            {(st.options || []).map((opt) => (
+                              <button key={opt} className="nx-btn sm" onClick={() => answerResolverRef.current?.(opt)}>{opt}</button>
+                            ))}
+                          </div>
+                          <div className="nx-row-nowrap" style={{ gap: 6 }}>
+                            <input
+                              className="nx-input"
+                              placeholder="Or write a custom answer…"
+                              value={customAnswer}
+                              onChange={(e) => setCustomAnswer(e.target.value)}
+                              onKeyDown={(e) => { if (e.key === "Enter" && customAnswer.trim()) answerResolverRef.current?.(customAnswer.trim()); }}
+                            />
+                            <button className="nx-btn sm primary" onClick={() => { if (customAnswer.trim()) answerResolverRef.current?.(customAnswer.trim()); }}>Send</button>
+                          </div>
+                        </div>
+                      )}
+
+                      {st.subagentMarkdown && (
+                        <div className="nx-item-card" style={{ padding: 10 }}>
+                          <Markdown text={st.subagentMarkdown} toast={toast} />
                         </div>
                       )}
 
@@ -951,7 +1455,7 @@ export function NexusAgentView({
                               >
                                 <Eye size={11} /> Workbench
                               </button>
-                              {!st.reverted && (
+                              {!st.reverted && st.status === "done" && (
                                 <button className="nx-chip" onClick={() => revertStepFile(st)}>
                                   <Undo2 size={11} /> Revert
                                 </button>
@@ -986,7 +1490,7 @@ export function NexusAgentView({
                         </div>
                       )}
 
-                      {st.observation && !st.diff && !st.qaCards && (
+                      {st.observation && !st.diff && !st.qaCards && !st.subagentMarkdown && (
                         <pre className="nx-pre" style={{ maxHeight: 160, overflow: "auto", margin: 0, fontSize: 11.6 }}>{st.observation}</pre>
                       )}
                     </div>
@@ -997,7 +1501,7 @@ export function NexusAgentView({
               {activeSummary && (
                 <div className="nx-panel" style={{ borderColor: "var(--ok)" }}>
                   <strong style={{ color: "var(--ok)", display: "flex", alignItems: "center", gap: 6 }}>
-                    <CheckCircle2 size={15} /> Engineering Summary
+                    <CheckCircle2 size={15} /> Engineering Report
                   </strong>
                   <Markdown text={activeSummary.summary} toast={toast} />
                   {activeSummary.checklist.length > 0 && (
@@ -1008,8 +1512,8 @@ export function NexusAgentView({
                 </div>
               )}
 
-              {/* Task Composer */}
-              <div className="nx-panel" style={{ gap: 10 }}>
+              {/* Task Composer with Slash Autocomplete + @files + 4 Permission Modes */}
+              <div className="nx-panel" style={{ gap: 10, position: "relative" }}>
                 <div className="nx-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
                   <div className="nx-row" style={{ gap: 6, flexWrap: "wrap" }}>
                     {MODES.map((m) => (
@@ -1018,31 +1522,75 @@ export function NexusAgentView({
                       </button>
                     ))}
                   </div>
-                  <div className="nx-row" style={{ gap: 5 }}>
-                    <button className={`nx-chip${approvalMode === "safe_ask" ? " active" : ""}`} onClick={() => setApprovalMode("safe_ask")} title="Ask before executing shell commands">Safe Ask</button>
-                    <button className={`nx-chip${approvalMode === "autonomous" ? " active" : ""}`} onClick={() => setApprovalMode("autonomous")} title="Run safe commands automatically">Autonomous</button>
+                  <div className="nx-row" style={{ gap: 4, flexWrap: "wrap" }}>
+                    {PERMISSION_MODES.map((pm) => (
+                      <button
+                        key={pm.id}
+                        className={`nx-chip${permissionMode === pm.id ? " active" : ""}`}
+                        onClick={() => setPermissionMode(pm.id)}
+                        title={pm.hint}
+                      >
+                        {pm.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
+
+                {pinnedFiles.length > 0 && (
+                  <div className="nx-row" style={{ gap: 5, flexWrap: "wrap" }}>
+                    {pinnedFiles.map((fp) => (
+                      <button key={fp} className="nx-chip active" style={{ fontSize: 11 }} onClick={() => togglePinFile(fp)}>
+                        @{fp.replace("/workspace/", "")} ×
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {matchingSlash.length > 0 && (
+                  <div className="nx-slash-menu">
+                    {matchingSlash.map((sc, idx) => (
+                      <button
+                        key={sc.cmd}
+                        type="button"
+                        className={`nx-slash-item${idx === slashIndex ? " active" : ""}`}
+                        onClick={() => { setGoal(sc.cmd); setSlashIndex(0); }}
+                      >
+                        <code>{sc.cmd}</code>
+                        <span className="nx-muted">{sc.desc}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 <textarea
                   className="nx-textarea"
                   style={{ minHeight: 84 }}
-                  placeholder="e.g. Read /workspace/buggy-demo.html, fix every XSS, mobile overflow, and accessibility bug, then verify with QA Subagents…"
+                  placeholder="Describe task or type / for commands (/init, /plan, /review, /compact, /diff, /qa, /help)…"
                   value={goal}
-                  onChange={(e) => setGoal(e.target.value)}
+                  onChange={(e) => { setGoal(e.target.value); setSlashIndex(0); }}
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                      e.preventDefault();
+                      void runAgentLoop();
+                    }
+                  }}
                 />
                 <div className="nx-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
-                  <span className="nx-muted" style={{ fontSize: 11.8 }}>
-                    Tools: <code>list_files</code> · <code>read_file</code> · <code>write_file</code> · <code>run_command</code> · <code>web_search</code> · <code>qa_test_subagents</code>
-                  </span>
+                  <div className="nx-row" style={{ gap: 5, flexWrap: "wrap" }}>
+                    <button className="nx-chip" style={{ fontSize: 11 }} onClick={() => void handleSlashCommand("/compact")}>/compact</button>
+                    <button className="nx-chip" style={{ fontSize: 11 }} onClick={() => void handleSlashCommand("/diff")}>/diff</button>
+                    <button className="nx-chip" style={{ fontSize: 11 }} onClick={() => void handleSlashCommand("/review")}>/review</button>
+                    <button className="nx-chip" style={{ fontSize: 11 }} onClick={() => void handleSlashCommand("/clear")}>/clear</button>
+                  </div>
                   <div className="nx-row-nowrap" style={{ gap: 6 }}>
                     {running && (
-                      <button className="nx-btn sm danger" onClick={() => { stopRef.current = true; approvalResolverRef.current?.(false); }}>
+                      <button className="nx-btn sm danger" onClick={() => { stopRef.current = true; approvalResolverRef.current?.(false); answerResolverRef.current?.("Cancelled by user"); }}>
                         <Square size={12} /> Stop
                       </button>
                     )}
                     <button className="nx-btn primary" disabled={running} onClick={() => void runAgentLoop()}>
-                      {isLocked ? <Lock size={14} /> : <Play size={14} />}
-                      {running ? "Running Loop…" : isLocked ? "Unlock & Run Loop" : "Run Agent Loop"}
+                      {isLocked && !goal.trim().startsWith("/") ? <Lock size={14} /> : <Play size={14} />}
+                      {running ? "Running…" : goal.trim().startsWith("/") ? "Run Command" : isLocked ? "Unlock & Run" : "Run Agent Loop"}
                     </button>
                   </div>
                 </div>
