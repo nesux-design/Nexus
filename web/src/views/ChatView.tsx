@@ -1740,6 +1740,28 @@ export function ChatView({
       )}
 
       <div className={`nx-composer${(mode !== "chat" || selectedQuickTool || selectedApp || activeSkillId || agentWorkflow !== "ask" || attachment || editingMsgId || temporary) ? " has-selection" : ""}`}>
+        {selectedApp && (
+          <div className="nx-composer-conn-bar" role="status">
+            <div className="nx-row-nowrap" style={{ gap: 8, alignItems: "center", minWidth: 0 }}>
+              <ConnectorLogo id={selectedApp.id} name={selectedApp.name} mcpUrl={selectedApp.mcpUrl} size={20} />
+              <strong style={{ fontSize: 12.6, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                {selectedApp.name}
+              </strong>
+              <span className="nx-conn-live-tag">
+                <span className="nx-conn-dot" /> Live MCP
+              </span>
+            </div>
+            <button
+              type="button"
+              className="nx-chip"
+              style={{ padding: "2px 8px", fontSize: 11 }}
+              title={`Clear ${selectedApp.name} from composer`}
+              onClick={() => setSelectedApp(null)}
+            >
+              <X size={11} /> Clear
+            </button>
+          </div>
+        )}
         {editingMsgId && (
           <div className="nx-editing-banner" role="status">
             <span className="nx-row-nowrap" style={{ gap: 6, alignItems: "center" }}>
