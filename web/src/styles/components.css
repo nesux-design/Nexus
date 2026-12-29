@@ -990,6 +990,13 @@
   padding: 8px 12px;
   text-align: left;
   border-bottom: 1px solid var(--border-subtle);
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+.nx-table th:first-child,
+.nx-table td:first-child {
+  white-space: nowrap;
+  min-width: 84px;
 }
 .nx-table th {
   font-weight: 600;
@@ -998,6 +1005,19 @@
 }
 .nx-table tr:last-child td {
   border-bottom: none;
+}
+.nx-editing-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  margin-bottom: 6px;
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--accent);
+  font-size: 12px;
+  color: var(--text-primary);
 }
 
 /* ── Artifact Split Pane (Claude signature) ── */

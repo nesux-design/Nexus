@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Bot, Compass, Download, EyeOff, FolderOpen, Headphones, LogIn, LogOut, MessageSquare,
+  Bot, Compass, Cpu, Download, EyeOff, FolderOpen, Headphones, LogIn, LogOut, MessageSquare,
   Moon, MoreHorizontal, PanelLeft, Pencil, Pin, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Sun, TerminalSquare, Trash2, UserCheck, Wrench
 } from "lucide-react";
 import { api, downloadTextFile, loadCredentials, loadLocalChats, saveLocalChats, uid } from "./lib/api";
@@ -18,6 +18,7 @@ import { ArtifactPane } from "./components/ArtifactPane";
 import { WorkspaceDrawer } from "./components/WorkspaceDrawer";
 import { CommandPalette } from "./components/CommandPalette";
 import { ChatView } from "./views/ChatView";
+import { NexusAgentView } from "./views/NexusAgentView";
 import { DiscoverView } from "./views/DiscoverView";
 import { LibraryView } from "./views/LibraryView";
 import { AutomateView } from "./views/AutomateView";
@@ -41,6 +42,7 @@ interface LocalChatRecord {
 
 const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: any }> = [
   { id: "chat", label: "Chat", icon: MessageSquare },
+  { id: "agent", label: "NEXUS Agent", icon: Cpu },
   { id: "discover", label: "Discover", icon: Compass },
   { id: "library", label: "Library", icon: FolderOpen },
   { id: "automate", label: "Automate", icon: Bot },
@@ -52,6 +54,7 @@ const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: any }> = [
 
 const TITLES: Record<NavSection, string> = {
   chat: "NEXUS",
+  agent: "NEXUS Agent",
   discover: "Discover",
   library: "Library",
   automate: "Automate",
@@ -158,7 +161,14 @@ export function App() {
       const localBase = localSeed ?? loadLocalChats<LocalChatRecord>(userId);
       const { ok, chats: serverChats } = await pullServerChats();
       if (ok) {
-        const merged = mergeChatLists(localBase, serverChats);
+        let tombstones: string[] = [];
+        try {
+          const rawT = localStorage.getItem(`nx_del_chats:${userId}`);
+          tombstones = rawT ? JSON.parse(rawT) : [];
+        } catch {}
+        const deadSet = new Set(Array.isArray(tombstones) ? tombstones : []);
+        const filteredServer = serverChats.filter((c) => !deadSet.has(c.id) && !(c.convId && deadSet.has(c.convId)));
+        const merged = mergeChatLists(localBase, filteredServer);
         saveLocalChats(merged, userId);
         if (authUserRef.current?.id === userId) {
           setChats(merged);
@@ -254,10 +264,13 @@ export function App() {
   useEffect(() => {
     if (!acctMenuOpen && !chatMenuId) return;
     const onDocClick = (e: MouseEvent) => {
+      const el = e.target as HTMLElement | null;
       if (profileWrapRef.current && !profileWrapRef.current.contains(e.target as Node)) {
         setAcctMenuOpen(false);
       }
-      if (chatMenuId) setChatMenuId(null);
+      if (chatMenuId && !el?.closest?.(".nx-chat-menu-pop, .nx-chat-row-more")) {
+        setChatMenuId(null);
+      }
     };
     document.addEventListener("mousedown", onDocClick);
     return () => document.removeEventListener("mousedown", onDocClick);
@@ -392,9 +405,10 @@ export function App() {
     const updatedAt = new Date().toISOString();
     const safeTitle = title || "New chat";
     setChats((prev) => {
+      const existing = prev.find((c) => c.id === activeLocalId || c.convId === finalConvId);
       const clean = prev.filter((c) => c.id !== activeLocalId && c.convId !== finalConvId);
       const next: LocalChatRecord[] = [
-        { id: activeLocalId, convId: finalConvId, title: safeTitle, updatedAt, messages: msgs.slice(-60) },
+        { id: activeLocalId, convId: finalConvId, title: safeTitle, updatedAt, messages: msgs.slice(-60), pinned: existing?.pinned },
         ...clean
       ].slice(0, 60);
       saveLocalChats(next, chatScope);
@@ -416,6 +430,14 @@ export function App() {
 
   const deleteChat = (id: string) => {
     const target = chats.find((c) => c.id === id);
+    if (authUserRef.current && target) {
+      try {
+        const tKey = `nx_del_chats:${authUserRef.current.id}`;
+        const cur: string[] = JSON.parse(localStorage.getItem(tKey) || "[]");
+        const nextT = [...new Set([target.id, ...(target.convId ? [target.convId] : []), ...(Array.isArray(cur) ? cur : [])])].slice(0, 120);
+        localStorage.setItem(tKey, JSON.stringify(nextT));
+      } catch {}
+    }
     setChats((prev) => {
       const next = prev.filter((c) => c.id !== id);
       saveLocalChats(next, chatScope);
@@ -797,9 +819,18 @@ export function App() {
             </div>
             {section !== "chat" && (
               <div key={section} className="nx-view-enter">
-                {section === "discover" && <DiscoverView toast={toast} />}
+                {section === "agent" && (
+                  <NexusAgentView
+                    quota={quota}
+                    onOpenPlans={() => { setSettingsInitTab("plans"); navigate("settings"); }}
+                    onOpenArtifact={setArtifact}
+                    onRunInChat={runInChat}
+                    toast={toast}
+                  />
+                )}
+                {section === "discover" && <DiscoverView onRunInChat={runInChat} toast={toast} />}
                 {section === "library" && <LibraryView onOpenArtifact={setArtifact} onUseProject={(id, name) => { setProjectId(id); toast(`Active project: ${name}`, "ok"); navigate("chat"); }} toast={toast} />}
-                {section === "automate" && <AutomateView toast={toast} />}
+                {section === "automate" && <AutomateView onRunInChat={runInChat} toast={toast} />}
                 {section === "studio" && <StudioView initialEditImage={studioEditImage} clearInitialEditImage={() => setStudioEditImage(null)} toast={toast} />}
                 {section === "terminal" && <TerminalView sessionId={activeLocalId} toast={toast} />}
                 {section === "lab" && <ApexLabView onRunInChat={runInChat} toast={toast} />}

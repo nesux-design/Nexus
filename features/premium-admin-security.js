@@ -36,7 +36,8 @@ export const PREMIUM_TIERS_V2 = {
       dreaming: "manual", pulse: false, multiRefImage: false, priorityRouting: false,
       speedModes: ["standard"], thinkingLevels: ["low", "medium"],
       orchestrator: false, parallelTasks: 1, monthlyTopupCapInr: 0,
-      crossProjectMemory: false, autoVerifyApps: false, byokEnabled: false, bankedResets: 0
+      crossProjectMemory: false, autoVerifyApps: false, byokEnabled: false, bankedResets: 0,
+      nexusAgent: { enabled: false, previewOnly: true, runsPerDay: 0, maxSteps: 0, persistentBots: 0, qaLiveRunner: false }
     },
     history: "7 days",
     support: "community"
@@ -69,7 +70,8 @@ export const PREMIUM_TIERS_V2 = {
       dreaming: "weekly", pulse: true, multiRefImage: true, priorityRouting: false,
       speedModes: ["standard", "fast"], thinkingLevels: ["low", "medium", "high"],
       orchestrator: true, parallelTasks: 2, monthlyTopupCapInr: 1000,
-      crossProjectMemory: false, autoVerifyApps: true, byokEnabled: true, bankedResets: 1
+      crossProjectMemory: false, autoVerifyApps: true, byokEnabled: true, bankedResets: 1,
+      nexusAgent: { enabled: true, previewOnly: false, runsPerDay: 5, maxSteps: 5, persistentBots: 2, qaLiveRunner: true }
     },
     history: "30 days",
     support: "standard"
@@ -102,7 +104,8 @@ export const PREMIUM_TIERS_V2 = {
       dreaming: "daily", pulse: true, multiRefImage: true, priorityRouting: true,
       speedModes: ["standard", "fast", "ultrafast"], thinkingLevels: ["low", "medium", "high", "xhigh"],
       orchestrator: true, parallelTasks: 5, monthlyTopupCapInr: 5000,
-      crossProjectMemory: true, autoVerifyApps: true, byokEnabled: true, bankedResets: 2
+      crossProjectMemory: true, autoVerifyApps: true, byokEnabled: true, bankedResets: 2,
+      nexusAgent: { enabled: true, previewOnly: false, runsPerDay: 25, maxSteps: 12, persistentBots: 10, qaLiveRunner: true }
     },
     history: "180 days",
     support: "priority-24x7"
@@ -135,7 +138,8 @@ export const PREMIUM_TIERS_V2 = {
       dreaming: "twice-daily", pulse: true, multiRefImage: true, priorityRouting: true,
       speedModes: ["standard", "fast", "ultrafast"], thinkingLevels: ["low", "medium", "high", "xhigh"],
       orchestrator: true, parallelTasks: 12, monthlyTopupCapInr: 25000,
-      crossProjectMemory: true, autoVerifyApps: true, byokEnabled: true, bankedResets: 5
+      crossProjectMemory: true, autoVerifyApps: true, byokEnabled: true, bankedResets: 5,
+      nexusAgent: { enabled: true, previewOnly: false, runsPerDay: 100, maxSteps: 25, persistentBots: 50, qaLiveRunner: true }
     },
     history: "unlimited",
     support: "dedicated-24x7"
@@ -173,7 +177,10 @@ export const CREDIT_COSTS = {
   doc_export: 2,
   action_card: 1,
   rag_index: 1,
-  app_verify: 0
+  app_verify: 0,
+  nexus_agent_run: 4,
+  nexus_agent_bot_run: 2,
+  qa_audit: 0
 };
 
 export function resolveTier(planName) {
@@ -194,7 +201,9 @@ const FEATURE_MIN_TIER = {
   spend_cap: "go",
   pulse: "go",
   multi_ref_image: "go",
-  priority_routing: "pro"
+  priority_routing: "pro",
+  nexus_agent: "go",
+  qa_live_runner: "go"
 };
 
 const TIER_LABEL = {
@@ -224,6 +233,8 @@ export function checkEntitlement(auth, userRow, feature) {
   else if (feature === "pulse") ok = !!ent.pulse;
   else if (feature === "multi_ref_image") ok = !!ent.multiRefImage;
   else if (feature === "priority_routing") ok = !!ent.priorityRouting;
+  else if (feature === "nexus_agent") ok = !!(ent.nexusAgent && ent.nexusAgent.enabled);
+  else if (feature === "qa_live_runner") ok = !!(ent.nexusAgent && ent.nexusAgent.qaLiveRunner);
 
   if (ok) return { allowed: true, unlimited: false, tier: tier.id, feature, entitlements: ent };
 

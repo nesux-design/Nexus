@@ -545,8 +545,12 @@ function renderInline(line: string, keyPrefix: string, sources?: SourceItem[]): 
             </a>
           );
         });
+      } else if (sources && sources.length > 0) {
+        // Out-of-range citation when sources exist: drop cleanly rather than printing broken brackets
+        void 0;
       } else {
-        out.push(tok);
+        // No web sources attached this turn: hide orphaned LLM citation markers like [1][5]
+        void 0;
       }
     } else if (tok.startsWith("[")) {
       const lm = tok.match(/^\[([^\]]+)\]\(([^)\s]+)\)$/);
@@ -953,16 +957,33 @@ function parseBlocks(src: string): Block[] {
       continue;
     }
 
-    // GFM Table
-    if (/^\|.*\|$/.test(line.trim()) && i + 1 < lines.length && /^\|[\s:|\-]+\|$/.test(lines[i + 1].trim())) {
-      const parseRow = (r: string) =>
-        r.trim().slice(1, -1).split("|").map((c) => c.trim());
-      const headers = parseRow(line);
+    // GFM Table (resilient to missing outer pipes, trailing spaces, or a stray blank line while streaming)
+    const isTableSep = (s: string) => /^\|?[\s:|\-]*-[\s:|\-]*\|?$/.test(s.trim()) && s.includes("|") && s.includes("-");
+    const isTableLine = (s: string) => {
+      const t = s.trim();
+      return t.includes("|") && (/^\|/.test(t) || /\|\s*$/.test(t) || t.split("|").length >= 3);
+    };
+    const parseTableRow = (r: string) => {
+      let t = r.trim();
+      if (t.startsWith("|")) t = t.slice(1);
+      if (t.endsWith("|")) t = t.slice(0, -1);
+      return t.split("|").map((c) => c.trim());
+    };
+    if (isTableLine(line) && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+      const headers = parseTableRow(line);
       const alignments = parseAlignments(lines[i + 1]);
       i += 2;
       const rows: string[][] = [];
-      while (i < lines.length && /^\|.*\|$/.test(lines[i].trim())) {
-        rows.push(parseRow(lines[i]));
+      while (i < lines.length) {
+        if (!lines[i].trim()) {
+          if (i + 1 < lines.length && isTableLine(lines[i + 1]) && !isTableSep(lines[i + 1])) {
+            i++;
+            continue;
+          }
+          break;
+        }
+        if (!isTableLine(lines[i]) || isTableSep(lines[i])) break;
+        rows.push(parseTableRow(lines[i]));
         i++;
       }
       blocks.push({ type: "table", headers, alignments, rows });

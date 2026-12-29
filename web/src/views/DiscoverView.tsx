@@ -5,7 +5,13 @@ import type { ActionCardData, ToastFn } from "../lib/types";
 import { ActionCardWidget } from "../components/ChatWidgets";
 import { Markdown } from "../components/Markdown";
 
-export function DiscoverView({ toast }: { toast: ToastFn }) {
+export function DiscoverView({
+  onRunInChat,
+  toast
+}: {
+  onRunInChat?: (prompt: string) => void;
+  toast: ToastFn;
+}) {
   const [tab, setTab] = useState<"pulse" | "cards" | "briefings">("cards");
 
   // Cards
@@ -15,6 +21,7 @@ export function DiscoverView({ toast }: { toast: ToastFn }) {
   const [cardBudget, setCardBudget] = useState("");
   const [card, setCard] = useState<ActionCardData | null>(null);
   const [savedCards, setSavedCards] = useState<any[]>([]);
+  const [agents, setAgents] = useState<Array<{ id: string; name: string; icon?: string; blurb?: string }>>([]);
   const [busy, setBusy] = useState(false);
 
   // Pulse
@@ -46,12 +53,15 @@ export function DiscoverView({ toast }: { toast: ToastFn }) {
     } else toast(d.error || "Card failed", "err");
   };
 
-  const loadSaved = async () => {
+  const loadSaved = async (showToast = true) => {
     const d = await api({ action: "card_saved_list" });
-    if (d && d.success === false) return toast(d.error || "Failed to load saved cards", "err");
+    if (d && d.success === false) {
+      if (showToast) toast(d.error || "Failed to load saved cards", "err");
+      return;
+    }
     const list = d.cards || d.items || [];
     setSavedCards(list);
-    toast(`Loaded ${list.length} saved cards`, "ok");
+    if (showToast) toast(`Loaded ${list.length} saved cards`, "ok");
   };
 
   const loadPulse = async (generate = false) => {
@@ -75,7 +85,12 @@ export function DiscoverView({ toast }: { toast: ToastFn }) {
   };
 
   useEffect(() => {
-    void loadSaved();
+    void loadSaved(false);
+    api({ action: "agents_list" })
+      .then((d) => {
+        if (Array.isArray(d?.catalog)) setAgents(d.catalog);
+      })
+      .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -96,7 +111,7 @@ export function DiscoverView({ toast }: { toast: ToastFn }) {
         <div className="nx-page-header">
           <div>
             <h1 className="nx-page-title">Discover</h1>
-            <p className="nx-page-desc">Live verified places, shopping &amp; travel cards, personalized Pulse feed, and scheduled briefings.</p>
+            <p className="nx-page-desc">Live verified places, shopping &amp; travel cards, Specialist Agents, Pulse feed, and scheduled briefings.</p>
           </div>
         </div>
 
@@ -124,10 +139,34 @@ export function DiscoverView({ toast }: { toast: ToastFn }) {
                   <input className="nx-input" style={{ width: 120 }} placeholder="Budget ₹" value={cardBudget} onChange={(e) => setCardBudget(e.target.value)} />
                 )}
                 <button className="nx-btn primary" disabled={busy} onClick={() => void runCard()}>{busy ? "Fetching…" : "Generate"}</button>
-                <button className="nx-btn" onClick={() => void loadSaved()}>Saved ({savedCards.length})</button>
+                <button className="nx-btn" onClick={() => void loadSaved(true)}>Saved ({savedCards.length})</button>
               </div>
               {card && <ActionCardWidget card={card} />}
             </div>
+
+            {agents.length > 0 && (
+              <div className="nx-panel">
+                <h3><Sparkles size={15} color="var(--accent)" /> Specialist Agents ({agents.length})</h3>
+                <div className="nx-grid-3">
+                  {agents.map((ag) => (
+                    <div className="nx-item-card" key={ag.id}>
+                      <strong>{ag.icon || "🤖"} {ag.name}</strong>
+                      <div className="nx-muted" style={{ fontSize: 12 }}>{ag.blurb || "Built-in specialist agent"}</div>
+                      <button
+                        className="nx-chip active"
+                        style={{ alignSelf: "flex-start" }}
+                        onClick={() => {
+                          if (onRunInChat) onRunInChat(`Act as ${ag.name} and ask me what I want to work on first.`);
+                          else toast(`Open Automate → Specialist Agents to run ${ag.name}`, "info");
+                        }}
+                      >
+                        <Play size={11} /> Launch
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {savedCards.length > 0 && (
               <div className="nx-panel">

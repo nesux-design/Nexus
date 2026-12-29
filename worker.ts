@@ -293,6 +293,19 @@ import {
   handleCrossProjectContext
 } from "./features/s-tier-suite.js";
 import {
+  handleNexusAgentStatus,
+  handleNexusAgentRun,
+  handleNexusAgentSessions,
+  handleNexusAgentSessionGet,
+  handleNexusAgentSessionDelete,
+  handleNexusAgentBotCreate,
+  handleNexusAgentBotList,
+  handleNexusAgentBotToggle,
+  handleNexusAgentBotRun,
+  handleNexusAgentBotDelete,
+  handleQaAudit
+} from "./features/nexus-agent.js";
+import {
   handleOutcomeRun,
   handleOutcomeList,
   handleOutcomeGet,
@@ -8195,30 +8208,36 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
       }
       const _streamCanAutoRoute = options.autoRoute !== false && !options.hasClarifyAnswers;
       const streamIsDiscovery = (decision.intent === "general_chat" || decision.intent === "web_search") && isCapabilityDiscoveryQuestion(message);
+      const _isEduOrFollowUpPrompt = /\b(chapters?|units?|titles?|syllabus|textbook|book|contents?|ncert|cbse|kaveri|ganita|manjari|ganga|sharada|exploration|next\s*step|baaki|agla|sare|saare|sabhi|english|hindi|maths?|science|social|sanskrit)\b/i.test(String(message || ""));
       let _streamUnifiedDecision = null;
       if (
         _streamCanAutoRoute &&
         !streamIsDiscovery &&
         !_preIsWebSearchReq &&
         !_preIsWeatherReq &&
+        !_isEduOrFollowUpPrompt &&
         decision.intent !== "discover_capabilities" &&
         decision.intent !== "capability_schema" &&
         decision.intent !== "invoke_capability"
       ) {
         try {
           _streamUnifiedDecision = await _unifiedPromise;
+          if (_streamUnifiedDecision && /^(?:discover_capabilities|capabilities_search|capability_schema)$/i.test(String(_streamUnifiedDecision.action || "")) && !streamIsDiscovery) {
+            _streamUnifiedDecision = null;
+          }
         } catch (uErr) {
           console.error("stream unified router", uErr && uErr.message);
         }
       }
-      const streamStrongHint = (!_streamUnifiedDecision && (decision.intent === "general_chat" || decision.intent === "web_search"))
+      const streamStrongHint = (!_streamUnifiedDecision && !_isEduOrFollowUpPrompt && (decision.intent === "general_chat" || decision.intent === "web_search"))
         ? detectStrongCapabilityHint(message)
         : null;
+      const _allowDecisionMeta = (
+        (decision.intent === "discover_capabilities" || decision.intent === "capability_schema") && streamIsDiscovery
+      ) || (decision.intent === "invoke_capability" && !_isEduOrFollowUpPrompt);
       if (
         (_streamUnifiedDecision && _streamUnifiedDecision.decision === "invoke") ||
-        decision.intent === "discover_capabilities" ||
-        decision.intent === "capability_schema" ||
-        decision.intent === "invoke_capability" ||
+        _allowDecisionMeta ||
         streamStrongHint ||
         streamIsDiscovery
       ) {
@@ -8228,7 +8247,7 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
             ? { action: "invoke_capability", args: { action: _streamUnifiedDecision.action, args: _streamUnifiedDecision.args || {} } }
             : streamStrongHint
               ? { action: streamStrongHint.action, args: streamStrongHint.args || {} }
-              : { action: decision.intent, args: decision.args || {} };
+              : { action: streamIsDiscovery ? "discover_capabilities" : decision.intent, args: decision.args || {} };
           if (_streamUnifiedDecision && _streamUnifiedDecision.decision === "invoke") {
             ultra.thinking("Auto-routing to " + (_streamUnifiedDecision.title || _streamUnifiedDecision.action) + "...");
           }
@@ -8340,25 +8359,44 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
           }
         }
       } catch (eW) { console.error("PHASE9 stream weather", eW && eW.message); }
-      // Force search for news/live/web-search requests even if planner said general
-      let streamNeedSearch = _preIsWebSearchReq || (decision && decision.intent === "web_search");
-      if (!streamNeedSearch && /\b(news|latest|today|breaking|headline|score|price|current|who won|election)\b/i.test(String(message || ""))) {
+      // Force search for news/live/web-search/textbook/syllabus follow-up requests even if planner said general
+      const _msgLowSearch = String(message || "").trim();
+      const _hasEduChapterCue = /\b(chapters?|units?|titles?|syllabus|textbook|contents?|ncert|cbse|kaveri|ganita|manjari|ganga|sharada|exploration|index|book\s+list)\b/i.test(_msgLowSearch);
+      const _isContextualFollowUp = /^(?:next\s*step(?:\s*karo)?|agla(?:\s*step)?|baaki(?:\s*subjects?|\s*chapters?|\s*batao)?|continue|go\s+on|more\s+details?|puri\s+list|complete\s+list|har\s+unit\s+ke\s+chapter)/i.test(_msgLowSearch) || (_msgLowSearch.length <= 90 && /\b(kya\s+aapko|unke|iske|inka|har\s+unit|baaki|same\s+book|all\s+chapters|chapter\s+titles?|sare\s+chapters?|saare\s+chapters?|sabhi\s+chapters?)\b/i.test(_msgLowSearch));
+      let streamNeedSearch = _preIsWebSearchReq || (decision && decision.intent === "web_search") || _hasEduChapterCue;
+      if (!streamNeedSearch && /\b(news|latest|today|breaking|headline|score|price|current|who won|election)\b/i.test(_msgLowSearch)) {
         streamNeedSearch = true;
       }
-      // Resolve vague follow-up search commands ("Aree web search karke khojo na") from the previous user turn
+      // Resolve vague or contextual follow-up search queries using prior conversation topic (e.g. "NCERT Class 9")
       let effectiveSearchQuery = (decision && decision.args && decision.args.search_query) || message;
-      const isVagueSearchFollowUp = /^(?:aree?|are|yaar|bhai|please|pls)?\s*(?:web\s*search|google\s*search|search|online\s*search|dobara\s*search|phir\s*se\s*search|google\s*it|khojo|khoj)(?:\s+(?:kar|karke|karo|na|do|ke|online|internet|par|pe|batao|dekho|khojo|khoj|it|that|this))*[.!?\s]*$/i.test(String(message || "").trim());
-      if (isVagueSearchFollowUp && streamNeedSearch) {
-        const prevMsgs = Array.isArray(options.existingMessages) ? options.existingMessages : [];
-        const priorUser = [...prevMsgs].reverse().find((m) => {
+      const isVagueSearchFollowUp = /^(?:aree?|are|yaar|bhai|please|pls)?\s*(?:web\s*search|google\s*search|search|online\s*search|dobara\s*search|phir\s*se\s*search|google\s*it|khojo|khoj)(?:\s+(?:kar|karke|karo|na|do|ke|online|internet|par|pe|batao|dekho|khojo|khoj|it|that|this))*[.!?\s]*$/i.test(_msgLowSearch);
+      const _prevTurns = Array.isArray(options.existingMessages) ? options.existingMessages : [];
+      const _prevBlob = (_prevTurns.slice(-6).map((m) => String(m?.content || m?.user || "")).join(" ") + " " + String(context || "").slice(-1600));
+      const _needsTopicPrefix = !/\b(ncert|cbse|class\s*\d+|grade\s*\d+|icse)\b/i.test(_msgLowSearch) && /\b(ncert|cbse|class\s*9|class\s*10|class\s*11|class\s*12|ganita\s*manjari|kaveri|exploration)\b/i.test(_prevBlob);
+      if ((isVagueSearchFollowUp || _isContextualFollowUp || (_hasEduChapterCue && _needsTopicPrefix)) && (streamNeedSearch || _isContextualFollowUp)) {
+        const priorUser = [..._prevTurns].reverse().find((m) => {
           const txt = String(m?.user || (m?.role === "user" ? m.content : "") || "").trim();
-          return txt.length > 10 && !/^(?:aree?|are|yaar|bhai)?\s*(?:web\s*search|search|khojo)/i.test(txt);
+          return txt.length > 12 && !/^(?:aree?|are|yaar|bhai)?\s*(?:web\s*search|search|khojo|next\s*step)/i.test(txt);
         });
-        if (priorUser) {
+        const ctxTopicMatch = _prevBlob.match(/\b(NCERT\s+Class\s+\d+(?:\s+[A-Za-z]+)?|CBSE\s+Class\s+\d+(?:\s+[A-Za-z]+)?|Ganita\s+Manjari|Kaveri|Exploration|Ganga|Sharada)\b/i);
+        if (_isContextualFollowUp && !/\b(english|hindi|maths?|science|social|sanskrit)\b/i.test(_msgLowSearch) && priorUser) {
+          streamNeedSearch = true;
+          const pTxt = String(priorUser.user || priorUser.content || "").trim();
+          const baseBook = /kaveri/i.test(_prevBlob.slice(-700)) ? "NCERT Class 9 English Kaveri chapters list 2026-27"
+            : /ganita\s*manjari/i.test(_prevBlob.slice(-700)) ? "NCERT Class 9 Maths Ganita Manjari Part 1 Part 2 all 14 chapters 2026-27"
+            : (pTxt + " complete chapter list 2026-27");
+          effectiveSearchQuery = baseBook;
+          streamThinkingSteps.push({ title: "Follow-up search", detail: effectiveSearchQuery.slice(0, 72), status: "done" });
+        } else if (_hasEduChapterCue && _needsTopicPrefix) {
+          streamNeedSearch = true;
+          const prefix = ctxTopicMatch ? ctxTopicMatch[1].replace(/\s+/g, " ") : "NCERT Class 9";
+          const subj = _msgLowSearch.match(/\b(english|hindi|maths?|mathematics|science|social\s*science|sanskrit|kaveri|ganita\s*manjari|exploration|ganga|sharada)\b/i)?.[1] || "";
+          effectiveSearchQuery = `${prefix} ${subj ? subj + " " : ""}${_msgLowSearch} 2026-27`.replace(/\s+/g, " ").trim();
+          streamThinkingSteps.push({ title: "Follow-up search", detail: effectiveSearchQuery.slice(0, 72), status: "done" });
+        } else if (isVagueSearchFollowUp && priorUser) {
           effectiveSearchQuery = String(priorUser.user || priorUser.content || "").trim();
           streamThinkingSteps.push({ title: "Follow-up context", detail: "Searching: " + effectiveSearchQuery.slice(0, 70), status: "done" });
-        } else {
-          // Try extracting last substantive user turn from buildContext
+        } else if (isVagueSearchFollowUp) {
           const ctxUsers = [...String(context || "").matchAll(/\*\*User:\*\*\s*([^\n]+)/g)].map((m) => m[1].trim()).filter((t) => t.length > 10 && !/^(?:aree?|are|yaar|bhai)?\s*(?:web\s*search|search|khojo)/i.test(t));
           if (ctxUsers.length) {
             effectiveSearchQuery = ctxUsers[ctxUsers.length - 1];
@@ -8412,7 +8450,8 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
       const _sStyle = getResponseStylePrompt(options.style || "normal");
       const _sEffort = getEffortPrompt(options.effort || "medium");
       const _sOrch = options.orchestrator ? "\n\n**ORCHESTRATOR MODE (ACTIVE):** Execute as a senior architect: (1) Concise Plan with clear phases, (2) Verified Execution / Solution with concrete code, numbers, or grounded citations, and (3) Verification Checklist (`- [ ]` tests/edge cases/risks). Be direct and thorough." : "";
-      let streamSystem = getMasterPrompt() + "\n\n**Response Language:** " + _langLabel + "\n**Today:** " + liveDate + (_sStyle ? "\n\n" + _sStyle : "") + (_sEffort ? "\n\n" + _sEffort : "") + _sOrch;
+      const _noSrcGuard = streamSources.length === 0 ? "\n\n**NO CITATIONS THIS TURN:** No web sources were fetched for this turn. NEVER emit bracket numbers like [1], [2], or [5] anywhere in your reply or tables." : "";
+      let streamSystem = getMasterPrompt() + "\n\n**Response Language:** " + _langLabel + "\n**Today:** " + liveDate + (_sStyle ? "\n\n" + _sStyle : "") + (_sEffort ? "\n\n" + _sEffort : "") + _sOrch + _noSrcGuard;
       if (options.deepResearch) {
         streamSystem += "\n\n**DEEP RESEARCH OUTPUT FORMAT (required):** Start with a 3–5 sentence executive summary, then clear `##` sections with `-` bullets and tables, inline `[1][2]` citations (never grouped), and cite directly from verified sources.";
       }
@@ -9391,6 +9430,14 @@ async function checkReminders(env2) {
     if (reminder.time <= now) {
       await env2.KV.put(`pending_notification:${reminder.userId}`, reminder.message, { expirationTtl: 86400 * 7 });
       await env2.KV.delete(keyName);
+      try {
+        const uKey = "reminders:user:" + reminder.userId;
+        const uList = await env2.KV.get(uKey, { type: "json" }).catch(() => null);
+        if (Array.isArray(uList)) {
+          const updated = uList.map((r) => (r && r.id === id ? { ...r, delivered: true, deliveredAt: new Date(now).toISOString() } : r));
+          await env2.KV.put(uKey, JSON.stringify(updated.slice(-100)));
+        }
+      } catch (_) {}
       console.log(`\u2705 Reminder triggered for user: ${reminder.userId}`);
     } else {
       remaining.push(id);
@@ -9404,46 +9451,56 @@ __name(checkReminders, "checkReminders");
 __name2(checkReminders, "checkReminders");
 function parseChatGPTTime(timeText) {
   const now = Date.now();
-  const inMatch = timeText.match(/(?:in|after)\s+(\d+)\s*(min|minute|hour|day|sec)/i);
+  const s = String(timeText || "");
+  const inMatch = s.match(/(?:in|after)\s+(\d+)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)\b/i);
   if (inMatch) {
-    const value = parseInt(inMatch[1]);
+    const value = parseInt(inMatch[1], 10);
     const unit = inMatch[2].toLowerCase();
-    if (unit.startsWith("hour"))
-      return now + value * 60 * 60 * 1e3;
-    if (unit.startsWith("day"))
-      return now + value * 24 * 60 * 60 * 1e3;
-    if (unit.startsWith("sec"))
-      return now + value * 1e3;
+    if (unit.startsWith("h")) return now + value * 60 * 60 * 1e3;
+    if (unit.startsWith("d")) return now + value * 24 * 60 * 60 * 1e3;
+    if (unit.startsWith("s")) return now + value * 1e3;
     return now + value * 60 * 1e3;
   }
-  const atMatch = timeText.match(/(\d{1,2})(?=(?::\d{2})|(?:\s*(?:am|pm)))(?::(\d{2}))?\s*(am|pm)?/i);
+  const hiMatch = s.match(/(\d+)\s*(min(?:ute)?s?|ghant[ea]|hr|hrs|hour|hours|din|day|days|m|h|d)\s*(?:baad|mein|me)\b/i);
+  if (hiMatch) {
+    const value = parseInt(hiMatch[1], 10);
+    const unit = hiMatch[2].toLowerCase();
+    if (unit.startsWith("g") || unit.startsWith("h")) return now + value * 60 * 60 * 1e3;
+    if (unit.startsWith("d")) return now + value * 24 * 60 * 60 * 1e3;
+    return now + value * 60 * 1e3;
+  }
+  const atMatch = s.match(/(\d{1,2})(?=(?::\d{2})|(?:\s*(?:am|pm)))(?::(\d{2}))?\s*(am|pm)?/i);
   if (atMatch) {
+    let hour = parseInt(atMatch[1], 10);
+    const minute = atMatch[2] ? parseInt(atMatch[2], 10) : 0;
+    const ampm = atMatch[3] ? atMatch[3].toLowerCase() : "";
+    if (ampm === "pm" && hour !== 12) hour += 12;
+    if (ampm === "am" && hour === 12) hour = 0;
+    const isUtc = /\b(utc|gmt)\b/i.test(s);
+    const offsetMs = isUtc ? 0 : 330 * 60 * 1e3; // IST (UTC+5:30)
+    const nowShifted = new Date(now + offsetMs);
+    nowShifted.setUTCHours(hour, minute, 0, 0);
+    let ts = nowShifted.getTime() - offsetMs;
+    if (/tomorrow|\bkal\b/i.test(s) || ts <= now) {
+      ts += 24 * 60 * 60 * 1e3;
+    }
+    return ts;
+  }
+  const simpleMatch = s.match(/\b(\d+)\s*(min(?:ute)?s?|hours?|hrs?|days?|m|h|d)\b/i);
+  if (simpleMatch) {
+    const value = parseInt(simpleMatch[1], 10);
+    const unit = simpleMatch[2].toLowerCase();
+    if (unit.startsWith("h")) return now + value * 60 * 60 * 1e3;
+    if (unit.startsWith("d")) return now + value * 24 * 60 * 60 * 1e3;
+    return now + value * 60 * 1e3;
+  }
+  if (/tomorrow|\bkal\b/i.test(s)) {
     const date = /* @__PURE__ */ new Date();
-    let hour = parseInt(atMatch[1]);
-    const minute = atMatch[2] ? parseInt(atMatch[2]) : 0;
-    const ampm = atMatch[3];
-    if (ampm === "pm" && hour !== 12)
-      hour += 12;
-    if (ampm === "am" && hour === 12)
-      hour = 0;
-    date.setHours(hour, minute, 0, 0);
-    if (timeText.toLowerCase().includes("tomorrow"))
-      date.setDate(date.getDate() + 1);
-    else if (date <= /* @__PURE__ */ new Date())
-      date.setDate(date.getDate() + 1);
+    date.setDate(date.getDate() + 1);
+    date.setHours(3, 30, 0, 0); // 09:00 IST in UTC
     return date.getTime();
   }
-  const simpleMatch = timeText.match(/(\d+)\s*(min|minute|hour|day)/i);
-  if (simpleMatch) {
-    const value = parseInt(simpleMatch[1]);
-    const unit = simpleMatch[2].toLowerCase();
-    if (unit.startsWith("hour"))
-      return now + value * 60 * 60 * 1e3;
-    if (unit.startsWith("day"))
-      return now + value * 24 * 60 * 60 * 1e3;
-    return now + value * 60 * 1e3;
-  }
-  return now + 5 * 60 * 1e3;
+  return now + 60 * 60 * 1e3;
 }
 __name(parseChatGPTTime, "parseChatGPTTime");
 __name2(parseChatGPTTime, "parseChatGPTTime");
@@ -10447,22 +10504,50 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       return await handleFileAnalysisAction(env2, auth, body);
     case "qr_generate":
       return await handleQRAction(body);
-    case "reminder": {
-      // PHASE23_REMINDER_DX — minutes OR timeText; list support
+    case "reminder_list":
+    case "reminders_list": {
       if (!auth.userId || auth.userId === "anonymous") {
         return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
       }
-      if (body.list === true || body.op === "list" || body.action === "reminders_list") {
-        try {
-          const idxKey = "reminders:user:" + auth.userId;
-          const indexed = await env2.KV.get(idxKey, { type: "json" }).catch(() => null);
-          const nowMs = Date.now();
-          const items = (Array.isArray(indexed) ? indexed : []).filter((r) => r && r.id && (!r.time || r.time > nowMs - 86400000));
-          items.sort((a, b) => (a.time || 0) - (b.time || 0));
-          return jsonResponse({ success: true, reminders: items, total: items.length, source: "index", schemaVersion: 2 });
-        } catch (e) {
-          return apiError("REMINDER_LIST_FAILED", e && e.message ? e.message : "list failed", 500);
-        }
+      try {
+        const idxKey = "reminders:user:" + auth.userId;
+        const indexed = await env2.KV.get(idxKey, { type: "json" }).catch(() => null);
+        const nowMs = Date.now();
+        const items = (Array.isArray(indexed) ? indexed : []).filter((r) => r && r.id && (!r.time || r.time > nowMs - 86400000 * 7));
+        items.sort((a, b) => (a.time || 0) - (b.time || 0));
+        return jsonResponse({ success: true, action: "reminder_list", reminders: items, total: items.length, source: "index", schemaVersion: 2 });
+      } catch (e) {
+        return apiError("REMINDER_LIST_FAILED", e && e.message ? e.message : "list failed", 500);
+      }
+    }
+    case "reminder_delete": {
+      if (!auth.userId || auth.userId === "anonymous") {
+        return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+      }
+      const rid = String(body.id || body.reminderId || "").trim();
+      if (!rid) return apiError("REMINDER_ID_REQUIRED", "id is required", 400);
+      const idxKey = "reminders:user:" + auth.userId;
+      const indexed = (await env2.KV.get(idxKey, { type: "json" }).catch(() => null)) || [];
+      const owned = (Array.isArray(indexed) ? indexed : []).some((r) => r && r.id === rid);
+      if (owned) {
+        await env2.KV.delete("reminder:" + rid).catch(() => {});
+        const nextList = indexed.filter((r) => r && r.id !== rid);
+        await env2.KV.put(idxKey, JSON.stringify(nextList));
+      }
+      return jsonResponse({ success: true, action: "reminder_delete", deleted: owned ? rid : null, schemaVersion: 2 });
+    }
+    case "reminder": {
+      // PHASE23_REMINDER_DX — minutes OR timeText OR parsed from message; list support
+      if (!auth.userId || auth.userId === "anonymous") {
+        return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+      }
+      if (body.list === true || body.op === "list") {
+        const idxKey = "reminders:user:" + auth.userId;
+        const indexed = await env2.KV.get(idxKey, { type: "json" }).catch(() => null);
+        const nowMs = Date.now();
+        const items = (Array.isArray(indexed) ? indexed : []).filter((r) => r && r.id && (!r.time || r.time > nowMs - 86400000 * 7));
+        items.sort((a, b) => (a.time || 0) - (b.time || 0));
+        return jsonResponse({ success: true, reminders: items, total: items.length, source: "index", schemaVersion: 2 });
       }
       const message = body.message || body.text || body.reminder;
       const timeText = body.timeText || body.when || null;
@@ -10472,7 +10557,10 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
         const reminderResult = await setChatGPTReminder(env2, auth.userId, message, timeText);
         return jsonResponse({ ...reminderResult, schemaVersion: 2 });
       }
-      if (minutes == null || isNaN(minutes)) minutes = 60;
+      if (minutes == null || isNaN(minutes)) {
+        const parsedMin = typeof parseChatGPTTimeToMinutes === "function" ? parseChatGPTTimeToMinutes(String(message)) : 60;
+        minutes = parsedMin > 0 ? parsedMin : 60;
+      }
       minutes = Math.max(1, Math.min(minutes, 60 * 24 * 30));
       const result = await setQuantumReminder(env2, auth.userId, message, minutes);
       return jsonResponse({ ...result, schemaVersion: 2 });
@@ -11061,6 +11149,57 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       const uRowCp = devUserOk(auth) ? await getUser(env2, auth.userId).catch(() => ({})) : {};
       return await handleCrossProjectContext(env2, auth, uRowCp, body);
     }
+    case "nexus_agent_status": {
+      const uRowNa = devUserOk(auth) ? await getUser(env2, auth.userId).catch(() => ({})) : {};
+      return await handleNexusAgentStatus(env2, auth, uRowNa);
+    }
+    case "nexus_agent_run": {
+      const uRowNr = devUserOk(auth) ? await getUser(env2, auth.userId).catch(() => ({})) : {};
+      return await handleNexusAgentRun(env2, auth, uRowNr, body, {
+        runLLM: async (sysPrompt, usrPrompt, mode) => {
+          const out = await quantumAIOrchestrator(usrPrompt, [
+            { role: "system", content: sysPrompt },
+            { role: "user", content: usrPrompt }
+          ], { webSearch: mode === "qa_sweep", priority: "quality", taskType: mode === "plan_build" || mode === "debug_fix" ? "code" : "general", env2 });
+          return { response: out?.response || "", model: out?.model || "auto" };
+        },
+        maskModel: maskPublicModel
+      });
+    }
+    case "nexus_agent_sessions":
+      return await handleNexusAgentSessions(env2, auth);
+    case "nexus_agent_session_get":
+      return await handleNexusAgentSessionGet(env2, auth, body);
+    case "nexus_agent_session_delete":
+      return await handleNexusAgentSessionDelete(env2, auth, body);
+    case "nexus_agent_bot_create": {
+      const uRowNb = devUserOk(auth) ? await getUser(env2, auth.userId).catch(() => ({})) : {};
+      return await handleNexusAgentBotCreate(env2, auth, uRowNb, body);
+    }
+    case "nexus_agent_bot_list": {
+      const uRowNl = devUserOk(auth) ? await getUser(env2, auth.userId).catch(() => ({})) : {};
+      return await handleNexusAgentBotList(env2, auth, uRowNl);
+    }
+    case "nexus_agent_bot_toggle":
+      return await handleNexusAgentBotToggle(env2, auth, body);
+    case "nexus_agent_bot_run": {
+      const uRowNbr = devUserOk(auth) ? await getUser(env2, auth.userId).catch(() => ({})) : {};
+      return await handleNexusAgentBotRun(env2, auth, uRowNbr, body, {
+        runLLM: async (sysPrompt, usrPrompt) => {
+          const out = await quantumAIOrchestrator(usrPrompt, [
+            { role: "system", content: sysPrompt },
+            { role: "user", content: usrPrompt }
+          ], { webSearch: true, priority: "balanced", taskType: "general", env2 });
+          return { response: out?.response || "", model: out?.model || "auto" };
+        }
+      });
+    }
+    case "nexus_agent_bot_delete":
+      return await handleNexusAgentBotDelete(env2, auth, body);
+    case "qa_audit": {
+      const uRowQa = devUserOk(auth) ? await getUser(env2, auth.userId).catch(() => ({})) : {};
+      return await handleQaAudit(env2, auth, uRowQa, body);
+    }
     case "admin_token_issue":
       return await handleAdminTokenIssue(request, env2, auth, body);
     case "admin_token_revoke":
@@ -11556,7 +11695,20 @@ case "integration_status": {
           "quota_banked_reset",
           "session_usage_cost",
           "app_verify",
-          "project_cross_context"
+          "project_cross_context",
+          "reminder_list",
+          "reminder_delete",
+          "nexus_agent_status",
+          "nexus_agent_run",
+          "nexus_agent_sessions",
+          "nexus_agent_session_get",
+          "nexus_agent_session_delete",
+          "nexus_agent_bot_create",
+          "nexus_agent_bot_list",
+          "nexus_agent_bot_toggle",
+          "nexus_agent_bot_run",
+          "nexus_agent_bot_delete",
+          "qa_audit"
         ]
       }), { status: 400, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   }
@@ -15240,7 +15392,7 @@ async function handleSkillGet(env2, auth, body) {
 }
 async function handleSkillDelete(env2, auth, body) {
   if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
-  const id = devSlug(body.id || body.name);
+  const id = devSlug(body.id || body.skillId || body.name);
   await env2.KV.delete("skill:" + auth.userId + ":" + id);
   const index = (await skillIndex(env2, auth.userId)).filter(function(s) { return s.id !== id; });
   await env2.KV.put("skills:" + auth.userId, JSON.stringify(index));
@@ -15250,14 +15402,34 @@ async function handleSkillFromPrompt(env2, auth, body) {
   if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
   const prompt = String(body.prompt || body.message || "").trim();
   if (!prompt) return apiError("PROMPT_REQUIRED", "prompt is required", 400);
-  const written = await callGroq([
-    { role: "system", content: "Design one reusable skill. Reply with JSON only: {\"name\",\"description\",\"instructions\",\"triggers\":[]}. instructions are the exact rules the model must follow. No markdown." },
-    { role: "user", content: prompt.slice(0, 3000) }
-  ], false);
-  let parsed;
-  try { parsed = JSON.parse(stripCodeFence(written && written.content ? written.content : "")); }
-  catch (_) { return apiError("SKILL_WRITE_FAILED", "Model did not return skill JSON", 502); }
-  return handleSkillSave(env2, auth, parsed);
+  const sysMsg = "Design one reusable skill. Reply with JSON only: {\"name\",\"description\",\"instructions\",\"triggers\":[]}. instructions are the exact rules the model must follow. No markdown.";
+  let rawOut = "";
+  try {
+    const written = await callGroq([
+      { role: "system", content: sysMsg },
+      { role: "user", content: prompt.slice(0, 3000) }
+    ], false);
+    rawOut = written && written.content ? written.content : "";
+  } catch (_) {}
+  let parsed = rawOut ? parseJsonObjectFromText(stripCodeFence(rawOut)) : null;
+  if (!parsed || !parsed.name || !parsed.instructions) {
+    try {
+      const fb = await quantumAIOrchestrator(sysMsg + "\n\n" + prompt.slice(0, 3000), [
+        { role: "system", content: sysMsg },
+        { role: "user", content: prompt.slice(0, 3000) }
+      ], { webSearch: false, priority: "speed", taskType: "general", env2 });
+      parsed = parseJsonObjectFromText(stripCodeFence(fb && fb.response ? fb.response : ""));
+    } catch (_) {}
+  }
+  if (!parsed || typeof parsed !== "object" || (!parsed.name && !parsed.instructions)) {
+    return apiError("SKILL_WRITE_FAILED", "Could not generate structured skill JSON. Try describing the workflow more clearly.", 502);
+  }
+  return handleSkillSave(env2, auth, {
+    ...parsed,
+    name: String(parsed.name || prompt.slice(0, 36)).trim(),
+    description: String(parsed.description || prompt.slice(0, 140)).trim(),
+    instructions: String(parsed.instructions || prompt).trim()
+  });
 }
 async function handleSkillRun(env2, auth, body) {
   if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
@@ -15266,17 +15438,32 @@ async function handleSkillRun(env2, auth, body) {
   if (!skill) return apiError("SKILL_NOT_FOUND", "No skill with that id", 404);
   const input = String(body.input || body.message || "").trim();
   if (!input) return apiError("INPUT_REQUIRED", "input is required", 400);
-  const result = await callGroq([
-    { role: "system", content: "Follow this skill exactly. Do not mention that a skill was loaded unless the user asks.\n\n" + skill.instructions },
-    { role: "user", content: input.slice(0, 6000) }
-  ], false);
-  const response = result && result.content ? result.content : "";
-  if (!response) return apiError("SKILL_RUN_FAILED", "Model returned nothing", 502);
+  const sysPrompt = "Follow this skill exactly. Do not mention that a skill was loaded unless the user asks.\n\n" + skill.instructions;
+  let response = "";
+  let usedModel = "groq";
+  try {
+    const result = await callGroq([
+      { role: "system", content: sysPrompt },
+      { role: "user", content: input.slice(0, 6000) }
+    ], false);
+    response = result && result.content ? result.content : "";
+  } catch (_) {}
+  if (!response) {
+    try {
+      const fb = await quantumAIOrchestrator(sysPrompt + "\n\n" + input.slice(0, 6000), [
+        { role: "system", content: sysPrompt },
+        { role: "user", content: input.slice(0, 6000) }
+      ], { webSearch: false, priority: "balanced", taskType: "general", env2 });
+      response = fb && fb.response ? fb.response : "";
+      usedModel = (fb && fb.model) || "auto";
+    } catch (_) {}
+  }
+  if (!response) return apiError("SKILL_RUN_FAILED", "All models returned empty response", 502);
   return jsonResponse({
     success: true,
     response,
     skill: { id: skill.id, name: skill.name },
-    model: "groq",
+    model: maskPublicModel(usedModel, !!auth?.isVerifiedAdmin),
     intent: "skill_run",
     schemaVersion: 2,
     thinking_steps: devSteps([

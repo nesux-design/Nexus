@@ -7,6 +7,7 @@ export interface SyncedChatRecord {
   title: string;
   updatedAt: string;
   messages: ChatMessage[];
+  pinned?: boolean;
 }
 
 export function compactMessagesForSync(msgs: ChatMessage[]): any[] {
@@ -62,7 +63,8 @@ export function normalizeServerConversation(raw: any): SyncedChatRecord | null {
     convId: String(raw.id),
     title: String(raw.title || firstUser.slice(0, 50) || "New chat").trim() || "New chat",
     updatedAt,
-    messages
+    messages,
+    pinned: raw.pinned === true
   };
 }
 
@@ -75,10 +77,13 @@ export function mergeChatLists(local: SyncedChatRecord[], server: SyncedChatReco
       byKey.set(key, item);
       return;
     }
+    const pinned = Boolean(prev.pinned || item.pinned);
     const pTime = Date.parse(prev.updatedAt || "") || 0;
     const nTime = Date.parse(item.updatedAt || "") || 0;
     if (nTime > pTime || (nTime === pTime && (item.messages?.length || 0) >= (prev.messages?.length || 0))) {
-      byKey.set(key, item);
+      byKey.set(key, { ...item, pinned });
+    } else if (pinned && !prev.pinned) {
+      byKey.set(key, { ...prev, pinned });
     }
   };
   for (const c of server) put(c);

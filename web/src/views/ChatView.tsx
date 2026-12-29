@@ -313,6 +313,7 @@ export function ChatView({
   const [refineOpenId, setRefineOpenId] = useState<string | null>(null);
   const [moreOpenId, setMoreOpenId] = useState<string | null>(null);
   const [agentWorkflow, setAgentWorkflow] = useState<AgentWorkflow>("ask");
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [holdMsg, setHoldMsg] = useState<ChatMessage | null>(null);
   const msgHoldTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -352,12 +353,39 @@ export function ChatView({
     return () => document.removeEventListener("mousedown", onDown);
   }, [optsOpen]);
 
+  useEffect(() => {
+    if (!refineOpenId && !moreOpenId) return;
+    const onDown = (e: MouseEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (!el?.closest?.(".nx-refine-wrap, .nx-more-wrap")) {
+        setRefineOpenId(null);
+        setMoreOpenId(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setRefineOpenId(null);
+        setMoreOpenId(null);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [refineOpenId, moreOpenId]);
+
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
     const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
     nearBottomRef.current = dist < 140;
     setShowScrollPill(dist > 220);
+    if (refineOpenId || moreOpenId) {
+      setRefineOpenId(null);
+      setMoreOpenId(null);
+    }
   };
 
   useEffect(() => {
@@ -684,9 +712,11 @@ export function ChatView({
     else if (text.startsWith("/research ")) { activeMode = "deep_research"; text = text.slice(10).trim(); }
     else if (text.startsWith("/terminal ")) { activeMode = "terminal"; text = text.slice(10).trim(); }
 
+    const editTargetId = !rawText ? editingMsgId : null;
     if (!rawText) {
       setInput("");
       setAttachment(null);
+      if (editingMsgId) setEditingMsgId(null);
     }
     setOptsOpen(false);
 
@@ -708,7 +738,15 @@ export function ChatView({
       thinkingSteps: [],
       userPrompt: text
     };
-    setMessages((prev) => [...prev, userMsg, aiPlaceholder]);
+    setMessages((prev) => {
+      if (editTargetId) {
+        const idx = prev.findIndex((x) => x.id === editTargetId);
+        if (idx >= 0) {
+          return [...prev.slice(0, idx), userMsg, aiPlaceholder];
+        }
+      }
+      return [...prev, userMsg, aiPlaceholder];
+    });
     setLoading(true);
 
     const ctrl = new AbortController();
@@ -821,8 +859,8 @@ export function ChatView({
       await streamChatSSE(
         {
           message: text,
-          sessionId,
-          conversationId,
+          sessionId: editTargetId ? uid("ed") : sessionId,
+          conversationId: editTargetId ? null : conversationId,
           mode: activeMode,
           style,
           effort,
@@ -1499,6 +1537,23 @@ export function ChatView({
       )}
 
       <div className="nx-composer">
+        {editingMsgId && (
+          <div className="nx-editing-banner" role="status">
+            <span className="nx-row-nowrap" style={{ gap: 6, alignItems: "center" }}>
+              <Pencil size={12} color="var(--accent)" />
+              <strong>Editing message</strong>
+              <span className="nx-muted">Send replaces this turn and replies below it.</span>
+            </span>
+            <button
+              type="button"
+              className="nx-chip"
+              style={{ padding: "2px 8px", fontSize: 11 }}
+              onClick={() => { setEditingMsgId(null); setInput(""); }}
+            >
+              Cancel
+            </button>
+          </div>
+        )}
         {attachment && (
           <div className="nx-row" style={{ gap: 8, padding: "4px 4px 2px", alignItems: "center" }}>
             {attachment.kind === "image" && attachment.dataUrl ? (
@@ -1769,8 +1824,8 @@ export function ChatView({
                   </button>
                   <button
                     className="nx-icon-btn"
-                    title="Edit & reuse prompt"
-                    onClick={() => { setInput(m.content); taRef.current?.focus(); }}
+                    title="Edit message & re-run from here"
+                    onClick={() => { setEditingMsgId(m.id); setInput(m.content); taRef.current?.focus(); }}
                   >
                     <Pencil size={12} />
                   </button>
@@ -2184,8 +2239,8 @@ export function ChatView({
               </button>
             )}
             {holdMsg.role === "user" ? (
-              <button type="button" onClick={() => { setInput(holdMsg.content); setHoldMsg(null); taRef.current?.focus(); }}>
-                <Pencil size={15} /> Edit &amp; reuse
+              <button type="button" onClick={() => { setEditingMsgId(holdMsg.id); setInput(holdMsg.content); setHoldMsg(null); taRef.current?.focus(); }}>
+                <Pencil size={15} /> Edit &amp; replace
               </button>
             ) : holdMsg.userPrompt ? (
               <button type="button" onClick={() => { const p = holdMsg.userPrompt!; setHoldMsg(null); void sendMessage(p); }}>

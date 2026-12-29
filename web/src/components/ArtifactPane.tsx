@@ -44,6 +44,10 @@ interface VerifyReport {
   passed: boolean;
   errorCount: number;
   warnCount: number;
+  grade?: string;
+  securityScore?: number;
+  a11yScore?: number;
+  seoScore?: number;
   issues: Array<{ severity: string; code: string; message: string }>;
 }
 
@@ -194,16 +198,23 @@ export function ArtifactPane({ artifact, onClose, onFixInChat, onWorkspaceChange
     if (!draft.trim() || verifying) return;
     setVerifying(true);
     try {
-      const res = await api({ action: "app_verify", html: draft });
+      let res = await api({ action: "qa_audit", html: draft });
+      if (!res || typeof res.score !== "number") {
+        res = await api({ action: "app_verify", html: draft });
+      }
       if (res && typeof res.score === "number") {
         setVerifyReport({
           score: res.score,
           passed: !!res.passed,
           errorCount: Number(res.errorCount || 0),
           warnCount: Number(res.warnCount || 0),
+          grade: res.grade,
+          securityScore: res.securityScore,
+          a11yScore: res.a11yScore,
+          seoScore: res.seoScore,
           issues: Array.isArray(res.issues) ? res.issues : []
         });
-        toast(`Verified: ${res.score}/100 (${res.errorCount || 0} errors)`, res.passed ? "ok" : "err");
+        toast(`QA Audit: ${res.score}/100${res.grade ? ` (${res.grade})` : ""} · ${res.errorCount || 0} errors`, res.passed ? "ok" : "err");
       }
     } catch {
       toast("Verification check failed", "err");
@@ -216,7 +227,7 @@ export function ArtifactPane({ artifact, onClose, onFixInChat, onWorkspaceChange
     if (!onFixInChat || !verifyReport?.issues?.length) return;
     const list = verifyReport.issues.map((it) => `- [${it.severity.toUpperCase()}] ${it.code}: ${it.message}`).join("\n");
     onFixInChat(
-      `Fix these verification issues in "${artifact.title}" (current score ${verifyReport.score}/100):\n\n${list}\n\nCurrent code:\n\`\`\`${suggestedExt}\n${draft.slice(0, 6000)}\n\`\`\``
+      `Fix these QA & security issues in "${artifact.title}" (current score ${verifyReport.score}/100):\n\n${list}\n\nCurrent code:\n\`\`\`${suggestedExt}\n${draft.slice(0, 6000)}\n\`\`\``
     );
   };
 
@@ -385,9 +396,14 @@ export function ArtifactPane({ artifact, onClose, onFixInChat, onWorkspaceChange
           <div className="nx-row" style={{ justifyContent: "space-between", alignItems: "center", gap: 8 }}>
             <div className="nx-row-nowrap" style={{ gap: 6, alignItems: "center" }}>
               <ShieldCheck size={13} color={verifyReport.passed ? "var(--ok)" : "var(--err)"} />
-              <strong>Verify Score: {verifyReport.score}/100</strong>
+              <strong>
+                Verify Score: {verifyReport.score}/100{verifyReport.grade ? ` · ${verifyReport.grade}` : ""}
+              </strong>
               <span className="nx-muted">
                 {verifyReport.errorCount} err · {verifyReport.warnCount} warn
+                {typeof verifyReport.securityScore === "number" ? ` · Sec ${verifyReport.securityScore}` : ""}
+                {typeof verifyReport.a11yScore === "number" ? ` · A11y ${verifyReport.a11yScore}` : ""}
+                {typeof verifyReport.seoScore === "number" ? ` · SEO ${verifyReport.seoScore}` : ""}
               </span>
             </div>
             <div className="nx-row-nowrap" style={{ gap: 6 }}>

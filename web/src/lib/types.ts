@@ -1,5 +1,6 @@
 export type NavSection =
   | "chat"
+  | "agent"
   | "discover"
   | "library"
   | "automate"
