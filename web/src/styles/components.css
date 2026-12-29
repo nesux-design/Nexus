@@ -5284,6 +5284,10 @@ html[data-theme="light"] .nx-term-console-col {
 .nx-logo-stack .nx-conn-logo {
   margin-left: -3px;
 }
+.nx-composer-tools {
+  flex-wrap: wrap;
+  min-width: 0;
+}
 
 @media (max-width: 520px) {
   .nx-hide-xs {

@@ -332,6 +332,7 @@ export function ChatView({
   const estSessionTokens = estimateContextTokens(messages);
   const [optsOpen, setOptsOpen] = useState(false);
   const [toolsPopUp, setToolsPopUp] = useState(true);
+  const [toolsPopMaxH, setToolsPopMaxH] = useState<number>(420);
   const [connectedApps, setConnectedApps] = useState<any[]>([]);
   const [selectedApp, setSelectedApp] = useState<{ id: string; name: string; mcpUrl?: string } | null>(null);
   const [selectedQuickTool, setSelectedQuickTool] = useState<QuickToolKind | null>(null);
@@ -1494,7 +1495,11 @@ export function ChatView({
       )}
 
       {optsOpen && (
-        <div className={`nx-tools-pop${toolsPopUp ? " pop-up" : " pop-down"}`} ref={toolsPopRef}>
+        <div
+          className={`nx-tools-pop${toolsPopUp ? " pop-up" : " pop-down"}`}
+          style={{ maxHeight: toolsPopMaxH }}
+          ref={toolsPopRef}
+        >
           <div className="nx-tools-sec-label">Tools &amp; Reasoning</div>
           <div className="nx-tools-list">
             {[
@@ -1837,10 +1842,13 @@ export function ChatView({
               title="Tools, skills, modes & connected apps"
               onClick={(e) => {
                 if (!optsOpen) {
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const spaceAbove = rect.top;
-                  const spaceBelow = window.innerHeight - rect.bottom;
-                  setToolsPopUp(spaceAbove >= 260 || spaceAbove >= spaceBelow);
+                  const anchor = (e.currentTarget.closest(".nx-composer") || e.currentTarget).getBoundingClientRect();
+                  const spaceAbove = Math.max(0, anchor.top - 20);
+                  const spaceBelow = Math.max(0, window.innerHeight - anchor.bottom - 20);
+                  const openUp = spaceAbove >= spaceBelow || spaceAbove >= 360;
+                  const avail = openUp ? spaceAbove : spaceBelow;
+                  setToolsPopUp(openUp);
+                  setToolsPopMaxH(Math.max(180, Math.min(460, Math.floor(avail - 12))));
                 }
                 setOptsOpen((o) => !o);
               }}

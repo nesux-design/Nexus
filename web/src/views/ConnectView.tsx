@@ -422,6 +422,16 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
   const startMcpOAuth = async (c: any) => {
     const id = c.id || c.name;
     const nm = cleanName(c);
+    if (c.configured === false || c.providerApprovedOnly) {
+      setSetupModal({
+        name: nm,
+        reason: c.providerApprovedOnly
+          ? `${nm} requires partner OAuth approval before one-click authorization can start.`
+          : `${nm} requires OAuth client credentials on the server before one-click authorization can start.`,
+        hint: `You can connect ${nm} right now via the Custom MCP tab using a Personal Access Token / Bearer token or self-hosted MCP endpoint.`
+      });
+      return;
+    }
     setBusyId(id);
     const d = await api({ action: "mcp_oauth_start", connector: id });
     setBusyId(null);
