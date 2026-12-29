@@ -176,7 +176,13 @@ import {
   setCustomMcpCredentials,
   disconnectMcpConnector,
   disconnectCustomMcp,
-  getMcpConnectorStatus
+  getMcpConnectorStatus,
+  listMcpResources,
+  readMcpResource,
+  listMcpPrompts,
+  getMcpPrompt,
+  getMcpServerHealth,
+  classifyMcpToolRisk
 } from "./mcp-client.js";
 import {
   handleBotSave,
@@ -8123,6 +8129,27 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
                 toolArgs = planned.arguments;
               }
             }
+            const toolRisk = typeof classifyMcpToolRisk === "function" ? classifyMcpToolRisk({ ...forcedMcp, name: targetTool }) : "write";
+            if (toolRisk === "destructive" && options.confirmMcp !== true && body.confirmMcp !== true) {
+              ultra.thinking("Confirmation required · " + cname + " · " + targetTool);
+              const confirmMsg = `**${cname}** tool \`${targetTool}\` is marked as **destructive** and can delete or permanently alter data. Confirm to run it.`;
+              ultra.chunk(confirmMsg);
+              if (userId !== "anonymous") await addMessage(env2, ip, userId, sessionId, message, confirmMsg, false);
+              ultra.done(confirmMsg, {
+                intent: "execute_mcp",
+                thinking_steps: [{ title: "Safety check", detail: `${cname}.${targetTool} is destructive`, status: "blocked" }],
+                mcp: {
+                  connector: forcedMcp.connector,
+                  connector_name: cname,
+                  tool: targetTool,
+                  arguments: toolArgs,
+                  risk: "destructive",
+                  confirmation_required: true
+                },
+                model: "mcp"
+              });
+              return;
+            }
             ultra.thinking("Running " + cname + " · " + targetTool);
             let mcpResult = { success: false, error: "call failed" };
             try {
@@ -11351,7 +11378,7 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       let remote = [];
       try { remote = await listMcpConnectors(env2, auth.userId); } catch (_) {}
       const catalog = typeof listMcpGatewayCatalog === "function" ? listMcpGatewayCatalog() : Object.values(MCP_GATEWAY_CONNECTORS || {});
-      return new Response(JSON.stringify({ success: true, connectors: remote && remote.length ? remote : catalog, catalog }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+      return new Response(JSON.stringify({ success: true, mcpProtocolVersion: "2026-07-28", connectors: remote && remote.length ? remote : catalog, catalog }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
     }
     case "mcp_oauth_start": {
       const connector = body.connector || body.app || body.provider;
@@ -11360,7 +11387,7 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
     }
     case "mcp_tools_list": {
       const connector = body.connector || body.app;
-      const res = await listMcpTools(env2, auth.userId, connector);
+      const res = await listMcpTools(env2, auth.userId, connector, { refresh: body.refresh === true, cursor: body.cursor || null });
       return new Response(JSON.stringify(res), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
     }
     case "mcp_tools_call": {
@@ -11420,6 +11447,41 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       const name = body.name || body.tool;
       const args = body.arguments || body.params || {};
       const res = await callCustomMcpTool(env2, auth.userId, id, name, args);
+      return new Response(JSON.stringify(res), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+    }
+    case "mcp_resources_list":
+    case "mcp_custom_resources_list": {
+      const isCustom = action === "mcp_custom_resources_list" || body.isCustom === true;
+      const target = body.connectorId || body.connector || body.id || body.app;
+      const res = await listMcpResources(env2, auth.userId, target, { isCustom, cursor: body.cursor || null });
+      return new Response(JSON.stringify(res), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" }, status: res && res.success === false && !res.oauth_required ? 400 : 200 });
+    }
+    case "mcp_resources_read":
+    case "mcp_custom_resources_read": {
+      const isCustom = action === "mcp_custom_resources_read" || body.isCustom === true;
+      const target = body.connectorId || body.connector || body.id || body.app;
+      const res = await readMcpResource(env2, auth.userId, target, body.uri, { isCustom });
+      return new Response(JSON.stringify(res), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" }, status: res && res.success === false && !res.oauth_required ? 400 : 200 });
+    }
+    case "mcp_prompts_list":
+    case "mcp_custom_prompts_list": {
+      const isCustom = action === "mcp_custom_prompts_list" || body.isCustom === true;
+      const target = body.connectorId || body.connector || body.id || body.app;
+      const res = await listMcpPrompts(env2, auth.userId, target, { isCustom, cursor: body.cursor || null });
+      return new Response(JSON.stringify(res), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" }, status: res && res.success === false && !res.oauth_required ? 400 : 200 });
+    }
+    case "mcp_prompts_get":
+    case "mcp_custom_prompts_get": {
+      const isCustom = action === "mcp_custom_prompts_get" || body.isCustom === true;
+      const target = body.connectorId || body.connector || body.id || body.app;
+      const res = await getMcpPrompt(env2, auth.userId, target, body.name || body.prompt, body.arguments || {}, { isCustom });
+      return new Response(JSON.stringify(res), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" }, status: res && res.success === false && !res.oauth_required ? 400 : 200 });
+    }
+    case "mcp_server_health":
+    case "mcp_custom_health": {
+      const isCustom = action === "mcp_custom_health" || body.isCustom === true;
+      const target = body.connectorId || body.connector || body.id || body.app;
+      const res = await getMcpServerHealth(env2, auth.userId, target, { isCustom });
       return new Response(JSON.stringify(res), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
     }
 case "integration_status": {
@@ -11663,6 +11725,16 @@ case "integration_status": {
           "mcp_custom_oauth_start",
           "mcp_custom_tools_list",
           "mcp_custom_tools_call",
+          "mcp_resources_list",
+          "mcp_resources_read",
+          "mcp_prompts_list",
+          "mcp_prompts_get",
+          "mcp_server_health",
+          "mcp_custom_resources_list",
+          "mcp_custom_resources_read",
+          "mcp_custom_prompts_list",
+          "mcp_custom_prompts_get",
+          "mcp_custom_health",
           "clarify",
           "flashcards",
           "quiz",
@@ -15124,7 +15196,7 @@ var worker_default = {
       return await handleClearSessionAction(env2, auth, params);
     }
     if (path === "/")
-      return new Response(JSON.stringify({ name: CONFIG.APP_NAME, version: "8.0", creator: CONFIG.CREATOR, year: CURRENT_YEAR, oneEndpoint: "/api", documentation: 'POST /api with { "action": "...", ...params }', availableActions: ["chat", "voice", "image_generate", "real_photo", "image_edit", "image_enhance", "shopping", "youtube", "code_help", "file_analysis", "qr_generate", "reminder", "canvas", "translate", "premium_status", "premium_request", "premium_verify", "premium_plans", "conversations_list", "conversations_save", "conversations_delete", "conversations_search", "message_edit", "regenerate_response", "message_feedback", "user_profile", "agents_list", "image_gallery", "health", "clear_session", "mcp_connectors", "mcp_oauth_start", "mcp_tools_list", "mcp_tools_call", "mcp_custom_list", "mcp_custom_add", "mcp_custom_delete", "mcp_custom_oauth_start", "mcp_custom_tools_list", "mcp_custom_tools_call", "integration_status", "integration_connect", "integration_disconnect", "execute_plugin"], premium: PREMIUM_TIERS_2026, upi: CONFIG.UPI_ID }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+      return new Response(JSON.stringify({ name: CONFIG.APP_NAME, version: "8.0", creator: CONFIG.CREATOR, year: CURRENT_YEAR, oneEndpoint: "/api", documentation: 'POST /api with { "action": "...", ...params }', availableActions: ["chat", "voice", "image_generate", "real_photo", "image_edit", "image_enhance", "shopping", "youtube", "code_help", "file_analysis", "qr_generate", "reminder", "canvas", "translate", "premium_status", "premium_request", "premium_verify", "premium_plans", "conversations_list", "conversations_save", "conversations_delete", "conversations_search", "message_edit", "regenerate_response", "message_feedback", "user_profile", "agents_list", "image_gallery", "health", "clear_session", "mcp_connectors", "mcp_oauth_start", "mcp_tools_list", "mcp_tools_call", "mcp_custom_list", "mcp_custom_add", "mcp_custom_delete", "mcp_custom_oauth_start", "mcp_custom_tools_list", "mcp_custom_tools_call", "mcp_resources_list", "mcp_resources_read", "mcp_prompts_list", "mcp_prompts_get", "mcp_server_health", "mcp_custom_resources_list", "mcp_custom_resources_read", "mcp_custom_prompts_list", "mcp_custom_prompts_get", "mcp_custom_health", "integration_status", "integration_connect", "integration_disconnect", "execute_plugin"], premium: PREMIUM_TIERS_2026, upi: CONFIG.UPI_ID }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
     return new Response(JSON.stringify({ error: "Not found", tip: "Use /api endpoint" }), { status: 404, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   },
   async scheduled(event: ScheduledEvent, env2: Env, ctx: ExecutionContext): Promise<void> {

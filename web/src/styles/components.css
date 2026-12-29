@@ -4935,4 +4935,261 @@ html[data-theme="light"] .nx-term-console-col {
   }
 }
 
+/* ═══════════════════════════════════════════════════════════════════════════
+ * S-Tier MCP 2026-07-28 Inspector, Skeletons, Risk Badges & Micro-Craft
+ * ═══════════════════════════════════════════════════════════════════════════ */
+.nx-proto-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 10.8px;
+  font-weight: 640;
+  font-family: var(--font-mono);
+  letter-spacing: 0.01em;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  white-space: nowrap;
+}
+
+.nx-skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--bg-elevated) 25%,
+    color-mix(in srgb, var(--bg-hover) 88%, var(--text-primary) 12%) 50%,
+    var(--bg-elevated) 75%
+  );
+  background-size: 200% 100%;
+  animation: nxShimmer 1.35s ease-in-out infinite;
+  border-radius: 8px;
+}
+
+.nx-skeleton-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 15px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+}
+
+.nx-mcp-inspector {
+  max-width: 720px;
+  width: min(720px, calc(100vw - 24px));
+  max-height: min(86vh, 760px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 18px;
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-pop);
+}
+
+.nx-mcp-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elevated);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.nx-mcp-tabs::-webkit-scrollbar { display: none; }
+
+.nx-mcp-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.6px;
+  font-weight: 560;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 140ms var(--ease), color 140ms var(--ease), border-color 140ms var(--ease);
+}
+.nx-mcp-tab:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.nx-mcp-tab.active {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
+}
+
+.nx-risk-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 620;
+  letter-spacing: 0.015em;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+.nx-risk-badge.read {
+  color: var(--ok);
+  background: var(--ok-soft);
+  border-color: color-mix(in srgb, var(--ok) 30%, transparent);
+}
+.nx-risk-badge.write {
+  color: var(--warn);
+  background: var(--warn-soft);
+  border-color: color-mix(in srgb, var(--warn) 32%, transparent);
+}
+.nx-risk-badge.destructive {
+  color: var(--err);
+  background: var(--err-soft);
+  border-color: color-mix(in srgb, var(--err) 35%, transparent);
+}
+
+.nx-tool-row.column {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+.nx-tool-row.open {
+  border-color: var(--accent-border);
+  background: color-mix(in srgb, var(--bg-surface) 94%, var(--accent-soft) 6%);
+}
+
+.nx-schema-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--bg-app);
+  animation: fadeInUp 160ms var(--ease-out) both;
+}
+.nx-schema-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.nx-schema-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.nx-schema-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 560;
+  color: var(--text-primary);
+}
+.nx-schema-type {
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--bg-elevated);
+}
+.nx-req-dot {
+  color: var(--err);
+  font-weight: 700;
+}
+.nx-schema-hint {
+  font-size: 11.4px;
+  color: var(--text-muted);
+  line-height: 1.38;
+}
+.nx-schema-json {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  resize: vertical;
+  min-height: 60px;
+}
+
+.nx-health-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.nx-health-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-app);
+  font-variant-numeric: tabular-nums;
+}
+
+.nx-mcp-confirm {
+  border-color: color-mix(in srgb, var(--err) 45%, var(--border));
+  background: color-mix(in srgb, var(--bg-surface) 93%, var(--err) 7%);
+}
+.nx-mcp-confirm.ok {
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
+  background: color-mix(in srgb, var(--bg-surface) 94%, var(--ok) 6%);
+}
+
+/* S-tier elevated card hover & crisp typography polish */
+.nx-app-card {
+  transition: transform 160ms var(--ease-out), border-color 160ms var(--ease), box-shadow 180ms var(--ease);
+}
+.nx-app-card:hover {
+  transform: translateY(-1px);
+  border-color: var(--border-strong);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+}
+.nx-app-card.connected:hover {
+  border-color: color-mix(in srgb, var(--ok) 52%, var(--border));
+}
+
+.nx-page-title {
+  letter-spacing: -0.025em;
+}
+.nx-btn {
+  transition: transform 120ms var(--ease-out), background 140ms var(--ease), border-color 140ms var(--ease), opacity 140ms var(--ease);
+}
+.nx-btn:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+/* Keep tables, pre blocks, and markdown crisp without horizontal page bleed */
+.nx-md table {
+  display: block;
+  overflow-x: auto;
+  max-width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.nx-pre {
+  font-variant-numeric: tabular-nums;
+  line-height: 1.48;
+  border: 1px solid var(--border-subtle);
+}
+
+@media (max-width: 680px) {
+  .nx-health-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .nx-mcp-inspector {
+    width: calc(100vw - 12px);
+    max-height: 92vh;
+    border-radius: 16px;
+  }
+  .nx-apps-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+
 

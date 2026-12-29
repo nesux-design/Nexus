@@ -145,6 +145,13 @@ export interface ChatMessage {
   mcpConnector?: string;
   mcpConnectorName?: string;
   mcpLastError?: string;
+  mcpConfirm?: {
+    connector: string;
+    connectorName?: string;
+    tool: string;
+    arguments?: Record<string, any>;
+    risk?: string;
+  };
   imageUrl?: string;
   imageMimeType?: string;
   imageProvider?: string;

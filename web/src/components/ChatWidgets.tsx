@@ -277,6 +277,74 @@ export function McpAuthCard({
   );
 }
 
+export function McpConfirmCard({
+  connector,
+  connectorName,
+  tool,
+  args,
+  onConfirm,
+  onCancel,
+}: {
+  connector: string;
+  connectorName?: string;
+  tool: string;
+  args?: Record<string, any>;
+  onConfirm: () => Promise<{ ok: boolean; output: string }>;
+  onCancel?: () => void;
+}) {
+  const [state, setState] = useState<"idle" | "running" | "done" | "error" | "cancelled">("idle");
+  const [output, setOutput] = useState("");
+  const label = connectorName || connector;
+  return (
+    <div className={`nx-auth-app-card nx-mcp-confirm${state === "done" ? " ok" : state === "error" ? " err" : ""}`}>
+      <div className="nx-auth-app-top">
+        <ConnectorLogo id={connector} name={label} size={38} />
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <div className="nx-row" style={{ gap: 6, flexWrap: "wrap" }}>
+            <span className="nx-auth-app-title">Confirm {label} action</span>
+            <span className="nx-risk-badge destructive">Destructive</span>
+          </div>
+          <div className="nx-auth-app-sub">
+            Tool <code>{tool}</code> may permanently modify or delete data. Review arguments before running.
+          </div>
+        </div>
+      </div>
+      {args && Object.keys(args).length > 0 && (
+        <pre className="nx-pre" style={{ maxHeight: 130 }}>{JSON.stringify(args, null, 2)}</pre>
+      )}
+      {state === "idle" && (
+        <div className="nx-row" style={{ gap: 8 }}>
+          <button
+            className="nx-btn sm danger"
+            onClick={async () => {
+              setState("running");
+              const res = await onConfirm();
+              setOutput(res.output);
+              setState(res.ok ? "done" : "error");
+            }}
+          >
+            Approve &amp; Run
+          </button>
+          <button
+            className="nx-btn sm"
+            onClick={() => {
+              setState("cancelled");
+              onCancel?.();
+            }}
+          >
+            Cancel
+          </button>
+        </div>
+      )}
+      {state === "running" && <div className="nx-muted" style={{ fontSize: 12 }}>Running {tool}…</div>}
+      {state === "cancelled" && <div className="nx-muted" style={{ fontSize: 12 }}>Action cancelled. Nothing was changed.</div>}
+      {(state === "done" || state === "error") && output && (
+        <pre className="nx-pre" style={{ maxHeight: 180 }}>{output}</pre>
+      )}
+    </div>
+  );
+}
+
 function sourceMeta(url?: string, title?: string): { host: string; letter: string } {
   let host = "";
   if (url) {

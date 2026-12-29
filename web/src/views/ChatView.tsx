@@ -23,7 +23,7 @@ import { Markdown } from "../components/Markdown";
 import { ConnectorLogo } from "../components/ConnectorLogo";
 import {
   ActionCardWidget, ClarifyWidget, CouncilGrid, DiffBlock,
-  FileDownloadCard, FlashcardsWidget, McpAuthCard, PremiumUpgradeCard, QuizWidget, RealPhotoGrid, SourcesStrip,
+  FileDownloadCard, FlashcardsWidget, McpAuthCard, McpConfirmCard, PremiumUpgradeCard, QuizWidget, RealPhotoGrid, SourcesStrip,
   TerminalApprovalCard, ThinkingTimeline
 } from "../components/ChatWidgets";
 
@@ -1074,6 +1074,13 @@ export function ChatView({
               mcpConnector: data?.mcp?.connector,
               mcpConnectorName: data?.mcp?.connector_name,
               mcpLastError: data?.mcp?.lastError?.message,
+              mcpConfirm: data?.mcp?.confirmation_required && data?.mcp?.connector && data?.mcp?.tool ? {
+                connector: data.mcp.connector,
+                connectorName: data.mcp.connector_name,
+                tool: data.mcp.tool,
+                arguments: data.mcp.arguments || {},
+                risk: data.mcp.risk || "destructive"
+              } : undefined,
               imageUrl: finalImg,
               imageMimeType: data?.mimeType,
               imageProvider: formatNexusModel(data?.provider),
@@ -2246,6 +2253,26 @@ export function ChatView({
                       if (!temporary) onChatSaved(deriveSmartTitle(m.userPrompt || "App Connection", m.content), conversationId, messages);
                     }}
                     onOpenConnect={onOpenConnect}
+                  />
+                )}
+
+                {m.mcpConfirm && (
+                  <McpConfirmCard
+                    connector={m.mcpConfirm.connector}
+                    connectorName={m.mcpConfirm.connectorName}
+                    tool={m.mcpConfirm.tool}
+                    args={m.mcpConfirm.arguments}
+                    onConfirm={async () => {
+                      const d = await api({
+                        action: "mcp_tools_call",
+                        connector: m.mcpConfirm!.connector,
+                        name: m.mcpConfirm!.tool,
+                        arguments: m.mcpConfirm!.arguments || {}
+                      });
+                      const text = d?.normalized?.text || d?.error || JSON.stringify(d?.data || d, null, 2);
+                      return { ok: d?.success !== false && !d?.isError, output: String(text).slice(0, 4000) };
+                    }}
+                    onCancel={() => toast("Cancelled destructive MCP action", "info")}
                   />
                 )}
 

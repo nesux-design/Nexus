@@ -61,7 +61,77 @@ function parseMcpBody(text, contentType = "", expectedId = null) {
   try { return JSON.parse(text); } catch { return { raw: text }; }
 }
 
-const MCP_PROTOCOL_VERSION = "2025-03-26";
+const MCP_PROTOCOL_VERSION = "2026-07-28";
+const MCP_LEGACY_PROTOCOL_VERSION = "2025-11-25";
+
+function safeHdrVal(v, maxLen = 256) {
+  return String(v ?? "").replace(/[\r\n\0\t]+/g, " ").replace(/[^\x20-\x7E]/g, "").trim().slice(0, maxLen);
+}
+
+export function buildMcpHeaders(method, params = null, protocolVersion = MCP_PROTOCOL_VERSION, sessionId = null) {
+  const h = { "MCP-Protocol-Version": safeHdrVal(protocolVersion || MCP_PROTOCOL_VERSION, 32) };
+  if (method) h["Mcp-Method"] = safeHdrVal(method, 128);
+  if (method === "tools/call" || method === "prompts/get") {
+    if (params?.name) h["Mcp-Name"] = safeHdrVal(params.name, 512);
+  } else if (method === "resources/read") {
+    if (params?.uri) h["Mcp-Name"] = safeHdrVal(params.uri, 512);
+  }
+  if (sessionId) h["Mcp-Session-Id"] = safeHdrVal(sessionId, 256);
+  return h;
+}
+
+function withMcpMeta(rpc, protocolVersion = MCP_PROTOCOL_VERSION) {
+  if (!rpc || typeof rpc !== "object") return rpc;
+  const params = rpc.params && typeof rpc.params === "object" && !Array.isArray(rpc.params) ? { ...rpc.params } : {};
+  const meta = params._meta && typeof params._meta === "object" ? params._meta : {};
+  params._meta = {
+    ...meta,
+    protocolVersion: meta.protocolVersion || protocolVersion,
+    clientInfo: meta.clientInfo || { name: "nexus-a1", version: "2.1.0" }
+  };
+  return { ...rpc, params };
+}
+
+const DESTRUCTIVE_TOOL_RE = /(?:^|[_.\-/:\s])(delete|remove|drop|destroy|purge|revoke|terminate|wipe|erase|reset|force_push|nuke|truncate|uninstall|cancel_subscription|refund)(?:$|[_.\-/:\s])/i;
+const WRITE_TOOL_RE = /(?:^|[_.\-/:\s])(create|update|edit|modify|write|put|patch|post|send|publish|deploy|merge|fork|close|reopen|assign|invite|share|upload|rename|move|set|add|append|execute|run|trigger|charge|transfer|approve|comment|reply)(?:$|[_.\-/:\s])/i;
+const READ_TOOL_RE = /(?:^|[_.\-/:\s])(list|get|fetch|read|search|find|query|lookup|describe|inspect|view|show|check|status|ping|whoami|me|info|count|export|preview|health|validate|diff|log|logs|history)(?:$|[_.\-/:\s])/i;
+
+export function classifyMcpToolRisk(tool) {
+  if (tool?.risk === "read" || tool?.risk === "write" || tool?.risk === "destructive") return tool.risk;
+  const ann = tool?.annotations && typeof tool.annotations === "object" ? tool.annotations : {};
+  if (ann.destructiveHint === true) return "destructive";
+  if (ann.readOnlyHint === true) return "read";
+  const name = String(tool?.name || "");
+  if (DESTRUCTIVE_TOOL_RE.test(name)) return "destructive";
+  if (READ_TOOL_RE.test(name) && !WRITE_TOOL_RE.test(name)) return "read";
+  return "write";
+}
+
+export function normalizeMcpResult(result) {
+  if (result == null) return { isError: false, text: "", images: [], resourceLinks: [], resources: [], structuredContent: null };
+  if (typeof result === "string") return { isError: false, text: result, images: [], resourceLinks: [], resources: [], structuredContent: null };
+  const isError = Boolean(result.isError);
+  const content = Array.isArray(result.content) ? result.content : [];
+  const textParts = [];
+  const images = [];
+  const resourceLinks = [];
+  const resources = [];
+  for (const b of content) {
+    if (!b || typeof b !== "object") continue;
+    if (b.type === "text" && typeof b.text === "string") textParts.push(b.text);
+    else if (b.type === "image") images.push({ mimeType: b.mimeType || "image/png", data: b.data || null, url: b.url || null });
+    else if (b.type === "resource_link" && b.uri) {
+      resourceLinks.push({ uri: b.uri, name: b.name || b.uri, description: b.description || "" });
+      textParts.push(`[${b.name || b.uri}](${b.uri})`);
+    } else if (b.type === "resource" && b.resource) {
+      resources.push(b.resource);
+      if (typeof b.resource.text === "string") textParts.push(b.resource.text);
+    }
+  }
+  const structuredContent = result.structuredContent ?? result.structured_content ?? null;
+  const text = textParts.join("\n\n").trim() || (structuredContent != null ? JSON.stringify(structuredContent, null, 2) : "");
+  return { isError, text, images, resourceLinks, resources, structuredContent };
+}
 
 function isOauthRequiredResponse(r) {
   const errStr = String(
@@ -75,9 +145,9 @@ function isOauthRequiredResponse(r) {
 }
 
 function needsMcpSessionHandshake(r) {
-  if (r?.status === 400 || r?.status === 404 || r?.status === 406) return true;
+  if (r?.status === 400 || r?.status === 404 || r?.status === 406 || r?.status === 415) return true;
   const errStr = String(r?.data?.error?.message || r?.data?.error || r?.error || r?.data?.raw || "");
-  return /not initialized|session|mcp-session-id|initialize/i.test(errStr);
+  return /not initialized|session|mcp-session-id|initialize|unsupported.*version/i.test(errStr);
 }
 
 function extractRpcError(data) {
@@ -95,31 +165,32 @@ function extractRpcError(data) {
 
 async function sendMcpRpc(env, userId, connector, rpc) {
   const path = "/mcp/" + String(connector || "").split("/").filter(Boolean).map(encodeURIComponent).join("/");
-  const baseHeaders = { "MCP-Protocol-Version": MCP_PROTOCOL_VERSION };
+  const modernRpc = withMcpMeta(rpc, MCP_PROTOCOL_VERSION);
+  const modernHeaders = buildMcpHeaders(modernRpc.method, modernRpc.params, MCP_PROTOCOL_VERSION);
   const first = await mcpGatewayFetch(env, userId, path, {
     method: "POST",
-    body: rpc,
-    headers: baseHeaders,
-    expectedId: rpc.id
+    body: modernRpc,
+    headers: modernHeaders,
+    expectedId: modernRpc.id
   });
   if ((first.ok && !first.data?.error) || isOauthRequiredResponse(first) || !needsMcpSessionHandshake(first)) {
     return first;
   }
 
-  // Streamable HTTP MCP handshake: initialize → notifications/initialized → retry RPC
+  // Legacy 2025-* Streamable HTTP handshake fallback: initialize → notifications/initialized → retry RPC
   const initId = crypto.randomUUID();
   const initRes = await mcpGatewayFetch(env, userId, path, {
     method: "POST",
-    headers: baseHeaders,
+    headers: buildMcpHeaders("initialize", null, MCP_LEGACY_PROTOCOL_VERSION),
     expectedId: initId,
     body: {
       jsonrpc: "2.0",
       id: initId,
       method: "initialize",
       params: {
-        protocolVersion: MCP_PROTOCOL_VERSION,
+        protocolVersion: MCP_LEGACY_PROTOCOL_VERSION,
         capabilities: {},
-        clientInfo: { name: "nexus-a1", version: "2.0.0" }
+        clientInfo: { name: "nexus-a1", version: "2.1.0" }
       }
     }
   });
@@ -127,20 +198,16 @@ async function sendMcpRpc(env, userId, connector, rpc) {
     return first;
   }
   const sessionId = initRes.headers?.["mcp-session-id"] || null;
-  const sessionHeaders = {
-    "MCP-Protocol-Version": initRes.data?.result?.protocolVersion || MCP_PROTOCOL_VERSION
-  };
-  if (sessionId) sessionHeaders["mcp-session-id"] = sessionId;
-
+  const negotiatedVersion = initRes.data?.result?.protocolVersion || MCP_LEGACY_PROTOCOL_VERSION;
   await mcpGatewayFetch(env, userId, path, {
     method: "POST",
-    headers: sessionHeaders,
+    headers: buildMcpHeaders("notifications/initialized", null, negotiatedVersion, sessionId),
     body: { jsonrpc: "2.0", method: "notifications/initialized" }
   }).catch(() => null);
 
   return await mcpGatewayFetch(env, userId, path, {
     method: "POST",
-    headers: sessionHeaders,
+    headers: buildMcpHeaders(rpc.method, rpc.params, negotiatedVersion, sessionId),
     body: rpc,
     expectedId: rpc.id
   });
@@ -221,20 +288,29 @@ export async function listMcpConnectors(env, userId) {
   }
 }
 
-export async function listMcpTools(env, userId, connector) {
-  const rpc = {
-    jsonrpc: "2.0",
-    id: crypto.randomUUID(),
-    method: "tools/list",
-    params: {}
-  };
-  const r = await sendMcpRpc(env, userId, connector, rpc);
+function gatewayPath(connector, op) {
+  const raw = String(connector || "").replace(/^\/+/, "");
+  if (raw.startsWith("custom/")) {
+    const id = raw.slice(7);
+    return `/gateway/custom/${encodeURIComponent(id)}/${op}`;
+  }
+  return `/gateway/${encodeURIComponent(raw)}/${op}`;
+}
+
+export async function listMcpTools(env, userId, connector, opts = {}) {
+  const gw = await mcpGatewayFetch(env, userId, gatewayPath(connector, "tools"), {
+    method: "POST",
+    body: { ...(opts.refresh ? { refresh: true } : {}), ...(opts.cursor ? { cursor: opts.cursor } : {}) }
+  });
+  // Fallback to direct /mcp/:connector if gateway route is unavailable on an older deployment
+  const r = gw.status === 404 && !gw.data?.error
+    ? await sendMcpRpc(env, userId, connector, { jsonrpc: "2.0", id: crypto.randomUUID(), method: "tools/list", params: {} })
+    : gw;
   const rpcError = extractRpcError(r.data);
   if (!r.ok || rpcError) {
     const oauthNeeded = isOauthRequiredResponse(r);
-    // PHASE_B_DAY45 - list path also surfaces authorize_url when provider needs consent
     let authorize_url = null;
-    if (oauthNeeded) {
+    if (oauthNeeded && !String(connector || "").startsWith("custom/")) {
       try {
         const start = await getMcpOAuthStart(env, userId, connector);
         if (start && start.success && start.authorize_url) authorize_url = start.authorize_url;
@@ -250,28 +326,41 @@ export async function listMcpTools(env, userId, connector) {
       tools: []
     };
   }
-  const tools =
-    r.data?.result?.tools ||
+  const rawTools =
     r.data?.tools ||
+    r.data?.result?.tools ||
     (Array.isArray(r.data?.result) ? r.data.result : []) ||
     [];
-  return { success: true, tools: Array.isArray(tools) ? tools : [], data: r.data };
+  const tools = (Array.isArray(rawTools) ? rawTools : []).map((t) => ({
+    ...t,
+    risk: t?.risk || classifyMcpToolRisk(t)
+  }));
+  return {
+    success: true,
+    tools,
+    protocolVersion: r.data?.protocolVersion || r.headers?.["mcp-protocol-version"] || MCP_PROTOCOL_VERSION,
+    transport: r.data?.transport || "stateless-2026",
+    latencyMs: r.data?.latencyMs ?? null,
+    cacheStatus: r.headers?.["x-mcp-cache"] || null,
+    data: r.data
+  };
 }
 
 export async function callMcpTool(env, userId, connector, name, args = {}) {
-  // PHASE_B_DAY45 - on oauth_required, embed authorize_url here (single source for stream + non-stream)
-  const rpc = {
-    jsonrpc: "2.0",
-    id: crypto.randomUUID(),
-    method: "tools/call",
-    params: { name, arguments: args && typeof args === "object" ? args : {} }
-  };
-  const r = await sendMcpRpc(env, userId, connector, rpc);
+  const safeArgs = args && typeof args === "object" ? args : {};
+  const t0 = Date.now();
+  const gw = await mcpGatewayFetch(env, userId, gatewayPath(connector, "call"), {
+    method: "POST",
+    body: { id: crypto.randomUUID(), name, arguments: safeArgs }
+  });
+  const r = gw.status === 404 && !gw.data?.error
+    ? await sendMcpRpc(env, userId, connector, { jsonrpc: "2.0", id: crypto.randomUUID(), method: "tools/call", params: { name, arguments: safeArgs } })
+    : gw;
   const rpcError = extractRpcError(r.data);
   if (!r.ok || rpcError) {
     const oauthNeeded = isOauthRequiredResponse(r);
     let authorize_url = null;
-    if (oauthNeeded) {
+    if (oauthNeeded && !String(connector || "").startsWith("custom/")) {
       try {
         const start = await getMcpOAuthStart(env, userId, connector);
         if (start && start.success && start.authorize_url) authorize_url = start.authorize_url;
@@ -284,10 +373,86 @@ export async function callMcpTool(env, userId, connector, name, args = {}) {
       oauth_required: oauthNeeded,
       authorize_url,
       wwwAuthenticate: r.wwwAuthenticate,
+      latencyMs: r.data?.latencyMs ?? (Date.now() - t0),
       data: r.data
     };
   }
-  return { success: true, data: r.data?.result || r.data, raw: r.data };
+  const rawResult = r.data?.result || r.data;
+  const normalized = r.data?.normalized || normalizeMcpResult(rawResult);
+  return {
+    success: true,
+    data: rawResult,
+    normalized,
+    isError: Boolean(r.data?.isError || normalized?.isError),
+    protocolVersion: r.data?.protocolVersion || r.headers?.["mcp-protocol-version"] || MCP_PROTOCOL_VERSION,
+    transport: r.data?.transport || "stateless-2026",
+    latencyMs: r.data?.latencyMs ?? (Date.now() - t0),
+    raw: r.data
+  };
+}
+
+export async function listMcpResources(env, userId, connector, { isCustom = false, cursor = null } = {}) {
+  const target = isCustom && !String(connector).startsWith("custom/") ? `custom/${connector}` : connector;
+  const r = await mcpGatewayFetch(env, userId, gatewayPath(target, "resources"), {
+    method: "POST",
+    body: cursor ? { cursor } : {}
+  });
+  if (!r.ok || r.data?.error) {
+    return { success: false, status: r.status, error: extractRpcError(r.data) || r.error || "resources/list failed", oauth_required: isOauthRequiredResponse(r), resources: [] };
+  }
+  const resources = r.data?.resources || r.data?.result?.resources || [];
+  return { success: true, resources: Array.isArray(resources) ? resources : [], protocolVersion: r.data?.protocolVersion || MCP_PROTOCOL_VERSION, latencyMs: r.data?.latencyMs ?? null };
+}
+
+export async function readMcpResource(env, userId, connector, uri, { isCustom = false } = {}) {
+  if (!uri) return { success: false, error: "uri required" };
+  const target = isCustom && !String(connector).startsWith("custom/") ? `custom/${connector}` : connector;
+  const r = await mcpGatewayFetch(env, userId, gatewayPath(target, "resources/read"), {
+    method: "POST",
+    body: { uri: String(uri) }
+  });
+  if (!r.ok || r.data?.error) {
+    return { success: false, status: r.status, error: extractRpcError(r.data) || r.error || "resources/read failed", oauth_required: isOauthRequiredResponse(r) };
+  }
+  return { success: true, contents: r.data?.result?.contents || r.data?.contents || [], latencyMs: r.data?.latencyMs ?? null, data: r.data };
+}
+
+export async function listMcpPrompts(env, userId, connector, { isCustom = false, cursor = null } = {}) {
+  const target = isCustom && !String(connector).startsWith("custom/") ? `custom/${connector}` : connector;
+  const r = await mcpGatewayFetch(env, userId, gatewayPath(target, "prompts"), {
+    method: "POST",
+    body: cursor ? { cursor } : {}
+  });
+  if (!r.ok || r.data?.error) {
+    return { success: false, status: r.status, error: extractRpcError(r.data) || r.error || "prompts/list failed", oauth_required: isOauthRequiredResponse(r), prompts: [] };
+  }
+  const prompts = r.data?.prompts || r.data?.result?.prompts || [];
+  return { success: true, prompts: Array.isArray(prompts) ? prompts : [], protocolVersion: r.data?.protocolVersion || MCP_PROTOCOL_VERSION, latencyMs: r.data?.latencyMs ?? null };
+}
+
+export async function getMcpPrompt(env, userId, connector, name, args = {}, { isCustom = false } = {}) {
+  if (!name) return { success: false, error: "name required" };
+  const target = isCustom && !String(connector).startsWith("custom/") ? `custom/${connector}` : connector;
+  const r = await mcpGatewayFetch(env, userId, gatewayPath(target, "prompts/get"), {
+    method: "POST",
+    body: { name: String(name), arguments: args && typeof args === "object" ? args : {} }
+  });
+  if (!r.ok || r.data?.error) {
+    return { success: false, status: r.status, error: extractRpcError(r.data) || r.error || "prompts/get failed", oauth_required: isOauthRequiredResponse(r) };
+  }
+  return { success: true, description: r.data?.result?.description || "", messages: r.data?.result?.messages || [], latencyMs: r.data?.latencyMs ?? null, data: r.data };
+}
+
+export async function getMcpServerHealth(env, userId, connector, { isCustom = false } = {}) {
+  const target = isCustom && !String(connector).startsWith("custom/") ? `custom/${connector}` : connector;
+  const r = await mcpGatewayFetch(env, userId, gatewayPath(target, "health"), {
+    method: "POST",
+    body: {}
+  });
+  if (!r.ok && !r.data) {
+    return { success: false, healthy: false, status: r.status, error: r.error || "health check failed" };
+  }
+  return { success: true, ...(r.data || {}) };
 }
 
 function shortHash(input) {
@@ -415,7 +580,10 @@ export function buildMcpThinkingSteps({ message, connector, tool, result }) {
 }
 
 export function buildMcpAnswerPrompt(userMessage, connector, tool, data) {
-  const payload = typeof data === "string" ? data : JSON.stringify(data, null, 2);
+  const norm = data?.normalized || (data?.content ? normalizeMcpResult(data) : null);
+  const payload = norm?.text
+    ? (norm.structuredContent != null ? `${norm.text}\n\nStructured:\n${JSON.stringify(norm.structuredContent, null, 2)}` : norm.text)
+    : (typeof data === "string" ? data : JSON.stringify(data, null, 2));
   return `You are NEXUS, answering from a live remote MCP server (${connector}.${tool}).
 
 User asked: "${userMessage}"

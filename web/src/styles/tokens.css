@@ -308,19 +308,24 @@ body {
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: var(--chat-font-size);
-  line-height: 1.55;
+  line-height: 1.56;
+  letter-spacing: -0.006em;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
   overflow: hidden;
-  transition: background 200ms var(--ease-out), color 200ms var(--ease-out);
+  transition: background 220ms var(--ease-out), color 220ms var(--ease-out);
 }
 
 a {
   color: var(--accent);
   text-decoration: none;
+  transition: color 140ms var(--ease);
 }
 a:hover {
   text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 button,
@@ -332,12 +337,23 @@ select {
   color: inherit;
 }
 
+:is(button, a, input, textarea, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 * {
   scrollbar-width: thin;
-  scrollbar-color: var(--border-strong) transparent;
+  scrollbar-color: color-mix(in srgb, var(--border-strong) 80%, transparent) transparent;
 }
 ::-webkit-scrollbar { width: 6px; height: 6px; }
-::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 99px; }
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--border-strong) 78%, transparent);
+  border-radius: 99px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
 ::-webkit-scrollbar-track { background: transparent; }
 
 @keyframes fadeInUp {
