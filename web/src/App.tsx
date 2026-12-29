@@ -742,7 +742,7 @@ export function App() {
           <div className="nx-topbar-right">
             {!authUser && authChecked && (
               <button className="nx-chip" onClick={() => setShowAuthModal(true)} title="Sign in to sync your workspace">
-                <ShieldCheck size={12} /> Sign in
+                <ShieldCheck size={12} /> <span className="nx-hide-xs">Sign in</span>
               </button>
             )}
             {section === "chat" && messages.length > 0 && (
@@ -756,7 +756,7 @@ export function App() {
                 onClick={() => setTemporary((t) => !t)}
                 title="Temporary chat (skips history & memory)"
               >
-                <EyeOff size={12} /> {temporary ? "Temp ON" : "Temp"}
+                <EyeOff size={12} /> <span className="nx-hide-xs">{temporary ? "Temp ON" : "Temp"}</span>
               </button>
             )}
             <button
@@ -764,7 +764,7 @@ export function App() {
               onClick={() => setWorkspaceOpen((v) => !v)}
               title="Toggle /workspace File Explorer (⌘⇧F)"
             >
-              <FolderOpen size={12} /> Files
+              <FolderOpen size={12} /> <span className="nx-hide-xs">Files</span>
             </button>
             <button className="nx-icon-btn" title="Command Palette (⌘K)" onClick={() => setPaletteOpen(true)}>
               <Search size={15} />

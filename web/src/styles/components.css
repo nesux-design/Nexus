@@ -2639,10 +2639,17 @@ html[data-surface="glass"] .nx-settings-rail {
   flex-direction: column;
   gap: 8px;
 }
-.nx-hero .nx-tools-pop {
+.nx-tools-pop.pop-up,
+.nx-hero .nx-tools-pop.pop-up {
+  top: auto;
+  bottom: calc(100% + 8px);
+  max-height: min(56vh, 460px);
+}
+.nx-tools-pop.pop-down,
+.nx-hero .nx-tools-pop.pop-down {
   bottom: auto;
   top: calc(100% + 8px);
-  max-height: min(46vh, 360px);
+  max-height: min(50vh, 400px);
 }
 .nx-subtabs {
   scrollbar-width: none;
@@ -4813,7 +4820,7 @@ html[data-theme="light"] .nx-term-console-col {
 /* ── NEXUS Agent Studio (Workspace Rail + Live Tool Loop) ────────────────── */
 .nx-agent-shell {
   display: grid;
-  grid-template-columns: 270px minmax(0, 1fr);
+  grid-template-columns: 308px minmax(0, 1fr);
   gap: 14px;
   align-items: start;
 }
@@ -5256,3 +5263,74 @@ html[data-theme="light"] .nx-term-console-col {
     font-size: 12px;
   }
 }
+
+/* ── QA Finishing Pass: Focus Ring, Selected Placeholder, Mobile 390px ───── */
+.nx-composer textarea:focus,
+.nx-composer textarea:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}
+.nx-composer.has-selection {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+}
+.nx-composer.has-selection textarea::placeholder {
+  color: color-mix(in srgb, var(--text-primary) 68%, transparent);
+  font-weight: 450;
+}
+.nx-composer:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 62%, var(--border-strong));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent), 0 8px 28px rgba(0, 0, 0, 0.24);
+}
+.nx-logo-stack .nx-conn-logo {
+  margin-left: -3px;
+}
+
+@media (max-width: 520px) {
+  .nx-hide-xs {
+    display: none !important;
+  }
+  .nx-topbar {
+    padding: 0 10px;
+    gap: 6px;
+  }
+  .nx-topbar-left {
+    min-width: 0;
+    gap: 6px;
+    flex: 1;
+  }
+  .nx-topbar-right {
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .nx-view-title {
+    font-size: 14px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .nx-topbar-right .nx-chip {
+    padding: 5px 8px;
+    min-width: 30px;
+    justify-content: center;
+  }
+  .nx-composer-bar {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .nx-composer-tools {
+    flex-wrap: wrap;
+    gap: 5px;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .nx-wf-pills {
+    display: inline-flex;
+    flex-wrap: nowrap;
+    max-width: 100%;
+  }
+  .nx-wf-pill {
+    padding: 4px 8px;
+    font-size: 11.2px;
+  }
+}
+

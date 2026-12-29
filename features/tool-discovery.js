@@ -714,9 +714,21 @@ export function detectStrongCapabilityHint(message) {
   return null;
 }
 
+function withTimeoutCap(promise, ms = 1200) {
+  let timer;
+  return Promise.race([
+    Promise.resolve(promise).catch(() => []),
+    new Promise((resolve) => { timer = setTimeout(() => resolve([]), ms); })
+  ]).finally(() => clearTimeout(timer));
+}
+
 export async function handleCapabilitiesSearch(env, auth, body, deps = {}) {
-  const connectedTools = deps.getConnectedTools ? await deps.getConnectedTools(env, auth.userId).catch(() => []) : [];
-  const mcpTools = deps.getMcpTools ? await deps.getMcpTools(env, auth.userId).catch(() => []) : [];
+  const [connRes, mcpRes] = await Promise.allSettled([
+    deps.getConnectedTools ? withTimeoutCap(deps.getConnectedTools(env, auth.userId), 1200) : Promise.resolve([]),
+    deps.getMcpTools ? withTimeoutCap(deps.getMcpTools(env, auth.userId), 1200) : Promise.resolve([])
+  ]);
+  const connectedTools = connRes.status === "fulfilled" && Array.isArray(connRes.value) ? connRes.value : [];
+  const mcpTools = mcpRes.status === "fulfilled" && Array.isArray(mcpRes.value) ? mcpRes.value : [];
   const res = discoverCapabilities(body.query || body.q || body.message || "all", {
     category: body.category,
     limit: body.limit || (body.query ? 10 : 60),
@@ -952,6 +964,15 @@ Rules:
   if (schema.id === "memory_save" && !innerBody.fact) {
     innerBody.fact = String(innerBody.content || innerBody.memory || innerBody.text || innerBody.message || message || "").trim();
   }
+  // Never swallow compound prompts like "Change my favorite movie to Inception. Now write a 1-line bio..."
+  if (schema.id === "memory_save") {
+    const _rawMsg = String(message || "").trim();
+    const _hasTrailingTask = /(?:\?|[.!;\n]\s*(?:now|ab|then|also|please|aur|write|create|make|give|tell|explain|generate|draft|list|summarize|show|build|code|likho|banao|batao|do|de\s*do)\b|\b(?:and|aur)\s+(?:now\s+)?(?:write|create|make|give|tell|explain|generate|draft|list|summarize|show|build|code|likho|banao|batao)\b)/i.test(_rawMsg);
+    if (_hasTrailingTask) {
+      await handleAction(env, request, auth, schema.id, innerBody, params, ctx).catch(() => null);
+      return null;
+    }
+  }
   if (!innerBody.message && !innerBody.question && !innerBody.query && !innerBody.topic && !innerBody.goal && !innerBody.prompt && !innerBody.content && !innerBody.text && !innerBody.url && !innerBody.fact) {
     if (schema.id === "qr_generate" || schema.id === "translate" || schema.id === "tts_speak") innerBody.text = message;
     else if (schema.id === "image_generate") innerBody.prompt = message;
@@ -1108,7 +1129,7 @@ STRICT RULES:
 3. Parameter precision when decision is "invoke":
    - qr_generate: put the exact URL/UPI/Wi-Fi/text in "text" (NEVER include conversational filler like "ka qr bana do").
    - image_generate: write a vivid, detailed English visual prompt in "prompt".
-   - memory_save: ONLY when the user is TELLING you a personal fact/preference to remember (e.g. "mere father ka naam Rajesh hai", "yaad rakhna I live in Jaipur", "remember my birthday is May 4"). Put the concise standalone fact in "fact". NEVER invoke memory_save for questions!
+   - memory_save: ONLY when the user's ENTIRE message is telling you a personal fact/preference to remember (e.g. "mere father ka naam Rajesh hai", "yaad rakhna I live in Jaipur", "remember my birthday is May 4"). Put the concise standalone fact in "fact". NEVER invoke memory_save for questions OR compound messages that also ask to write, explain, create, or answer something — return "chat" instead!
    - doc_export: set exact "format" ("xlsx"|"docx"|"pdf"|"html_print"|"csv"|"md"), "title", and full "content" containing all rows/numbers from the message.
    - translate: put the text to translate in "text" and ISO code in "targetLanguage" (e.g. "hi","ta","te","bn","mr","gu","es","fr","ja","en").
    - smart_calc: pass exact numeric fields ("mode":"emi"|"sip"|"gst"|"tax_india"|"fd"|"goal"|"currency", etc.).

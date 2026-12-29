@@ -10503,7 +10503,44 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
     case "web_search": {
       const q = String(body?.query || body?.message || body?.q || "").trim();
       if (!q) return apiError("QUERY_REQUIRED", "query is required", 400);
-      return await handleDeeperSearchAction(env2, auth, { ...(body || {}), query: q, quick: true });
+      if (body?.deep === true) {
+        return await handleDeeperSearchAction(env2, auth, { ...(body || {}), query: q });
+      }
+      const startedWs = Date.now();
+      const hit = await Promise.race([
+        performWebSearch(q, { searchMode: "fusion" }),
+        new Promise((_, rej) => setTimeout(() => rej(new Error("web_search_timeout")), 9500))
+      ]).catch(() => null);
+      const srcs = Array.isArray(hit?.sources) ? hit.sources.slice(0, 12) : [];
+      const engines = [...new Set(srcs.map((s) => s?.engine).filter(Boolean))];
+      const searchSource = String(hit?.source || engines.join(" + ") || "Web Search");
+      let answer = "";
+      if (hit?.content && body?.rawOnly !== true) {
+        const curDateWs = getCurrentDate();
+        const sysWs = getMasterPrompt() + "\n\nAnswer concisely using ONLY verified facts from the search context. Separate inline citations like [1][2]. Today: " + curDateWs.full;
+        const numberedWs = srcs.map((s, i) => "[" + (i + 1) + "] " + (s.title || s.url) + " — " + s.url + (s.snippet ? "\n    " + String(s.snippet).slice(0, 240) : "")).join("\n");
+        const usrWs = "**Query:** " + q + "\n\n**Verified Web Context:**\n" + String(hit.content).slice(0, 9500) + "\n\n**Numbered Sources:**\n" + numberedWs;
+        const synthWs = await quantumAIOrchestrator(sysWs + "\n\n" + usrWs, [{ role: "system", content: sysWs }, { role: "user", content: usrWs }], { webSearch: false, priority: "speed", taskType: "general", env2 }).catch(() => null);
+        answer = String(synthWs?.response || "").replace(/\u3010[^\u3011]*\u3011/g, "").trim();
+      }
+      if (!answer && srcs.length) {
+        answer = srcs.slice(0, 5).map((s, i) => `${i + 1}. **${s.title || s.url}** — ${String(s.snippet || "").slice(0, 180)} [${i + 1}]`).join("\n");
+      }
+      return jsonResponse({
+        success: true,
+        action: "web_search",
+        query: q,
+        response: answer,
+        answer,
+        searchPerformed: srcs.length > 0,
+        searchSource,
+        source: searchSource,
+        engines,
+        sources: srcs,
+        latencyMs: Date.now() - startedWs,
+        model: isVerifiedAdminAuth(auth) ? "auto" : "NEXUS",
+        schemaVersion: 2
+      });
     }
     case "deep_research": {
       // PHASE26_PEAK_BATCH — force deep research mode + accept message/query/topic
@@ -10751,6 +10788,9 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       }
       if (configuredKeys.SERPER_API_KEY) {
         diagTasks.push(runLiveProbe("serper", webSearchSerperApi, { numResults: 3, region: "in", timeoutMs: 6000 }).then((r) => { liveEngineChecks.serper = r; }));
+      }
+      if (configuredKeys.EXA_API_KEY) {
+        diagTasks.push(runLiveProbe("exa", webSearchExaApi, { numResults: 3, timeoutMs: 6500 }).then((r) => { liveEngineChecks.exa = r; }));
       }
       if (configuredKeys.JINA_API_KEY) {
         diagTasks.push(runLiveProbe("jina", webSearchJinaApi, { numResults: 3, timeoutMs: 6500 }).then((r) => { liveEngineChecks.jina = r; }));
@@ -13860,15 +13900,11 @@ __name22(handleConversationsSearchAction, "handleConversationsSearchAction");
 function contextFromConversationMessages(messages, maxTurns) {
   const turns = (messages || []).slice(-((maxTurns || 10) * 2));
   let ctx = "";
-  for (let i = 0; i < turns.length - 1; i += 2) {
-    const u = turns[i];
-    const a = turns[i + 1];
-    if (u?.role === "user") {
-      ctx += "**User:** " + (u.content || "").substring(0, 500) + "\n\n";
-      if (a?.role === "assistant") {
-        ctx += "**Assistant:** " + (a.content || "").substring(0, 500) + "\n\n";
-      }
-    }
+  for (const msg of turns) {
+    if (!msg) continue;
+    const roleLabel = msg.role === "user" ? "User" : msg.role === "assistant" ? "Assistant" : null;
+    if (!roleLabel) continue;
+    ctx += `**${roleLabel}:** ` + String(msg.content || "").substring(0, 600) + "\n\n";
   }
   return ctx;
 }
@@ -16880,7 +16916,7 @@ async function handleDeeperSearchAction(env2, auth, body) {
     const key = url || String((s && s.title) || "");
     if (!key || seenUrls.has(key)) return;
     seenUrls.add(key);
-    sources.push({ title: String((s && s.title) || url || "Source"), url, snippet: stripHtmlTagsLite((s && (s.snippet || s.content || s.text || s.description)) || "").slice(0, 500), platform: (s && s.platform) || "Web" });
+    sources.push({ title: String((s && s.title) || url || "Source"), url, snippet: stripHtmlTagsLite((s && (s.snippet || s.content || s.text || s.description)) || "").slice(0, 500), platform: (s && s.platform) || "Web", ...(s?.engine ? { engine: s.engine } : {}) });
   };
 
   const _dsCls = classifySearchQuery(query);
@@ -16940,8 +16976,15 @@ async function handleDeeperSearchAction(env2, auth, body) {
   const sys = getMasterPrompt() + "\n\nYou are running DeeperSearch (iterative multi-round research).\nRequired GFM format:\n1. 3-sentence Executive Summary.\n2. `## Key Findings` (bullets + clean table with ONLY verified entries from the scratchpad — NEVER invent missing rows or blend older editions; separate inline citations like `[1][2]`, never grouped `[1, 2]`).\n" + (_dsCls.isSchoolTextbook ? "" : "3. `## Community Sentiment & Discourse` (summarize what developers/users say, or note if limited).\n") + "4. `## Gaps & Caveats`.\nNever invent numbers or URLs. Today: " + getCurrentDate().full;
   const usr = "**Query:** " + query + "\n\n**Scratchpad:**\n" + scratchpad.slice(0, 15500) + "\n\n**Numbered Sources:**\n" + numbered;
   const synth = await quantumAIOrchestrator(sys + "\n\n" + usr, [{ role: "system", content: sys }, { role: "user", content: usr }], { webSearch: false, priority: "quality", taskType: "general", env2 });
-  const report = String((synth && synth.response) || "").replace(/\u3010[^\u3011]*\u3011/g, "").trim();
-  const citations = verifyClaimsAgainstSources(report, sources.slice(0, 14));
+  let report = String((synth && synth.response) || "").replace(/\u3010[^\u3011]*\u3011/g, "").trim();
+  const topSources = sources.slice(0, 14);
+  if (report.length < 140 && topSources.length) {
+    const bulletDigest = topSources.slice(0, 6).map((s, i) => `- **${s.title}** [${i + 1}]: ${String(s.snippet || "").slice(0, 190)}`).join("\n");
+    report = (report ? report + "\n\n" : "") + "## Key Verified Findings\n\n" + bulletDigest;
+  }
+  const activeEngines = [...new Set(topSources.map((x) => x.engine).filter(Boolean))];
+  const searchSourceLabel = activeEngines.length ? activeEngines.join(" + ") : (topSources.length ? "Web Fusion" : "Web Search");
+  const citations = verifyClaimsAgainstSources(report, topSources);
   const platforms = [...new Set(socialItems.map((x) => x.platform))];
   return jsonResponse({
     success: true,
@@ -16949,12 +16992,16 @@ async function handleDeeperSearchAction(env2, auth, body) {
     query,
     response: report,
     report,
+    searchPerformed: topSources.length > 0,
+    searchSource: searchSourceLabel,
+    source: searchSourceLabel,
+    engines: activeEngines,
     researchTrace: { rounds: 2, gapQueries, webHits, socialHits: socialItems.length, latencyMs: Date.now() - started },
     sentiment: { platforms, discussions: socialItems.slice(0, 6) },
-    sources: sources.slice(0, 14),
+    sources: topSources,
     citations,
-    presentation: buildPresentationHint(report, sources.slice(0, 14), null, []),
-    model: (synth && synth.model) || "auto",
+    presentation: buildPresentationHint(report, topSources, null, []),
+    model: isVerifiedAdminAuth(auth) ? ((synth && synth.model) || "auto") : "NEXUS",
     schemaVersion: 2
   });
 }

@@ -6,6 +6,7 @@ import {
 import { api, downloadTextFile } from "../lib/api";
 import type { ToastFn } from "../lib/types";
 import { Markdown } from "../components/Markdown";
+import { AgentIcon } from "../components/AgentIcon";
 
 interface SpecialistAgent {
   id: string;
@@ -430,7 +431,10 @@ export function AutomateView({
                   {agents.map((ag) => (
                     <div className="nx-item-card" key={ag.id}>
                       <div className="nx-row" style={{ justifyContent: "space-between" }}>
-                        <strong>{ag.icon || "🤖"} {ag.name}</strong>
+                        <div className="nx-row-nowrap" style={{ gap: 9, alignItems: "center", minWidth: 0 }}>
+                          <AgentIcon id={ag.id} size={14} />
+                          <strong>{ag.name}</strong>
+                        </div>
                         <div className="nx-row" style={{ gap: 4 }}>
                           <span className="nx-badge">{ag.id}</span>
                           {onRunInChat && (

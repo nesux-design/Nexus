@@ -330,6 +330,8 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
 
   // Custom MCP edit-credentials modal
   const [credEdit, setCredEdit] = useState<{ id: string; name: string } | null>(null);
+  // Friendly OAuth setup guidance modal (replaces raw oauth_start_failed toasts)
+  const [setupModal, setSetupModal] = useState<{ name: string; reason: string; hint?: string } | null>(null);
   const [credType, setCredType] = useState<"bearer" | "api_key" | "header">("bearer");
   const [credHeader, setCredHeader] = useState("X-API-Key");
   const [credVal, setCredVal] = useState("");
@@ -385,32 +387,58 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
 
   const loadCustoms = async () => {
     setCustomLoading(true);
-    const d = await api({ action: "mcp_custom_list" });
-    setCustomLoading(false);
-    if (d && d.success === false) {
-      toast(d.error || "Failed to load custom MCPs", "err");
-      return;
+    try {
+      const d = await api({ action: "mcp_custom_list" });
+      if (d && d.success === false) {
+        toast(d.error || "Failed to load custom MCPs", "err");
+        return;
+      }
+      setCustoms(d?.servers || d?.connectors || d?.items || []);
+    } catch {
+      setCustoms([]);
+    } finally {
+      setCustomLoading(false);
     }
-    setCustoms(d.servers || d.connectors || d.items || []);
   };
 
   useEffect(() => {
     void loadMcp();
     void loadCustoms();
+    void loadPlugins();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshSignal]);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (toolsModal) setToolsModal(null);
+      else if (credEdit) setCredEdit(null);
+      else if (setupModal) setSetupModal(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [toolsModal, credEdit, setupModal]);
+
   const startMcpOAuth = async (c: any) => {
     const id = c.id || c.name;
+    const nm = cleanName(c);
     setBusyId(id);
     const d = await api({ action: "mcp_oauth_start", connector: id });
     setBusyId(null);
     const url = d.authorize_url || d.url || d.location;
     if (url) {
-      toast(`Redirecting to ${cleanName(c)}…`, "ok");
+      toast(`Redirecting to ${nm}…`, "ok");
       window.location.href = url;
     } else {
-      toast(d.error || d.message || `OAuth unavailable for ${cleanName(c)}`, "err");
+      const rawErr = String(d?.error || d?.code || d?.message || "").trim();
+      const friendly = /oauth_start_failed|not_configured|client_id|unregistered|partner/i.test(rawErr)
+        ? `${nm} requires OAuth app registration or partner approval before one-click authorization can start.`
+        : (rawErr || `One-click OAuth is not available for ${nm} yet.`);
+      setSetupModal({
+        name: nm,
+        reason: friendly,
+        hint: `You can connect ${nm} right now via the Custom MCP tab using a Personal Access Token / Bearer token or self-hosted MCP endpoint.`
+      });
     }
   };
 
@@ -595,11 +623,13 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
     const remoteOrReal = mcpList.filter((c) => !c.usePlugin);
     const pluginOnly = mcpList.filter((c) => c.usePlugin);
     const conn = remoteOrReal.filter((c) => c.connected);
+    const showActiveSection = category === "all" && !q && conn.length > 0;
     const filtered = remoteOrReal
       .filter((c) => {
         if (category === "connected") return Boolean(c.connected);
         if (category === "featured") return Boolean(c.featured);
         if (category !== "all") return c.category === category;
+        if (showActiveSection && c.connected) return false;
         return true;
       })
       .filter((c) => !q || `${c.id} ${cleanName(c)} ${c.description || ""} ${c.category || ""}`.toLowerCase().includes(q))
@@ -651,7 +681,7 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
             Custom MCP ({customs.length})
           </button>
           <button className={`nx-subtab${tab === "plugins" ? " active" : ""}`} onClick={() => { setTab("plugins"); void loadPlugins(); }}>
-            OAuth Plugins{(plugins.length || pluginOnlyCount) ? ` (${plugins.length || pluginOnlyCount})` : ""}
+            OAuth Plugins{plugins.length ? ` (${plugins.length})` : ""}
           </button>
           <button className={`nx-subtab${tab === "telegram" ? " active" : ""}`} onClick={() => setTab("telegram")}>
             Telegram Bot
@@ -869,11 +899,11 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
               <div className="nx-row" style={{ gap: 8, flexWrap: "wrap" }}>
                 <select
                   className="nx-input"
-                  style={{ minWidth: 200, maxWidth: 260 }}
+                  style={{ minWidth: 245, maxWidth: 320 }}
                   value={cAuthType}
                   onChange={(e) => setCAuthType(e.target.value as any)}
                 >
-                  <option value="auto">Auto-detect OAuth (CIMD / DCR)</option>
+                  <option value="auto">Auto-detect OAuth (CIMD/DCR)</option>
                   <option value="none">No Auth (Public MCP)</option>
                   <option value="bearer">Bearer Token</option>
                   <option value="api_key">API Key (Header)</option>
@@ -1155,8 +1185,19 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                                 )}
                               </div>
                               {t.description && (
-                                <div className="nx-muted" style={{ fontSize: 12.1, marginTop: 4, lineHeight: 1.45 }}>
-                                  {String(t.description).slice(0, 220)}
+                                <div
+                                  className="nx-muted"
+                                  style={{
+                                    fontSize: 12.1,
+                                    marginTop: 4,
+                                    lineHeight: 1.45,
+                                    display: "-webkit-box",
+                                    WebkitLineClamp: isOpen ? "unset" : 3,
+                                    WebkitBoxOrient: "vertical",
+                                    overflow: "hidden"
+                                  }}
+                                >
+                                  {String(t.description)}
                                 </div>
                               )}
                             </div>
@@ -1379,6 +1420,31 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
               <div className="nx-row" style={{ justifyContent: "flex-end", gap: 8 }}>
                 <button className="nx-btn sm" onClick={() => setCredEdit(null)}>Cancel</button>
                 <button className="nx-btn sm primary" onClick={() => void saveCredEdit()}>Save Credentials</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Friendly OAuth Setup Guidance Modal */}
+      {setupModal && (
+        <div className="nx-modal-bg" onClick={() => setSetupModal(null)}>
+          <div className="nx-modal" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()} role="dialog" aria-label={`Setup ${setupModal.name}`}>
+            <div className="nx-row-nowrap" style={{ justifyContent: "space-between", padding: "14px 16px", borderBottom: "1px solid var(--border)" }}>
+              <strong>Connect {setupModal.name}</strong>
+              <button className="nx-icon-btn" onClick={() => setSetupModal(null)}><X size={16} /></button>
+            </div>
+            <div className="nx-col" style={{ padding: 16, gap: 12 }}>
+              <div style={{ fontSize: 13.5, lineHeight: 1.5 }}>{setupModal.reason}</div>
+              {setupModal.hint && (
+                <div className="nx-muted" style={{ fontSize: 12.5, lineHeight: 1.5, background: "var(--bg-elev)", border: "1px solid var(--border)", borderRadius: 10, padding: "10px 12px" }}>
+                  {setupModal.hint}
+                </div>
+              )}
+              <div className="nx-row" style={{ justifyContent: "flex-end", gap: 8 }}>
+                <button className="nx-btn sm" onClick={() => setSetupModal(null)}>Close</button>
+                <button className="nx-btn sm primary" onClick={() => { setSetupModal(null); setTab("custom"); }}>
+                  Open Custom MCP
+                </button>
               </div>
             </div>
           </div>

@@ -3,6 +3,7 @@ import { BellRing, Compass, ExternalLink, MapPin, Play, Plus, RefreshCw, Sparkle
 import { api } from "../lib/api";
 import type { ActionCardData, ToastFn } from "../lib/types";
 import { ActionCardWidget } from "../components/ChatWidgets";
+import { AgentIcon } from "../components/AgentIcon";
 import { Markdown } from "../components/Markdown";
 
 export function DiscoverView({
@@ -133,7 +134,7 @@ export function DiscoverView({
                 ))}
               </div>
               <div className="nx-row">
-                <input className="nx-input" style={{ flex: 2, minWidth: 200 }} placeholder="e.g. speciality cafe, wireless earbuds, Jaipur" value={cardQ} onChange={(e) => setCardQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void runCard()} />
+                <input className="nx-input" style={{ flex: 2, minWidth: 200 }} placeholder="e.g. specialty cafe, wireless earbuds, Jaipur" value={cardQ} onChange={(e) => setCardQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void runCard()} />
                 <input className="nx-input" style={{ flex: 1, minWidth: 130 }} placeholder="City" value={cardLoc} onChange={(e) => setCardLoc(e.target.value)} />
                 {cardType === "shopping" && (
                   <input className="nx-input" style={{ width: 120 }} placeholder="Budget ₹" value={cardBudget} onChange={(e) => setCardBudget(e.target.value)} />
@@ -150,7 +151,10 @@ export function DiscoverView({
                 <div className="nx-grid-3">
                   {agents.map((ag) => (
                     <div className="nx-item-card" key={ag.id}>
-                      <strong>{ag.icon || "🤖"} {ag.name}</strong>
+                      <div className="nx-row-nowrap" style={{ gap: 9, alignItems: "center" }}>
+                        <AgentIcon id={ag.id} size={14} />
+                        <strong>{ag.name}</strong>
+                      </div>
                       <div className="nx-muted" style={{ fontSize: 12 }}>{ag.blurb || "Built-in specialist agent"}</div>
                       <button
                         className="nx-chip active"
@@ -249,7 +253,7 @@ export function DiscoverView({
                         <button className="nx-icon-btn" title="Delete" onClick={() => api({ action: "briefing_delete", id: b.id }).then(() => { toast("Deleted", "ok"); void loadBriefings(); })}><Trash2 size={14} /></button>
                       </div>
                     </div>
-                    <div className="nx-muted">{b.frequency || "daily"} · {b.prompt}</div>
+                    <div className="nx-muted">{[b.frequency || "daily", b.prompt].filter(Boolean).join(" · ")}</div>
                   </div>
                 ))}
                 {!briefings.length && <div className="nx-empty">No scheduled briefings yet.</div>}

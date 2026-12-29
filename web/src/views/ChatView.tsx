@@ -126,7 +126,7 @@ const SUGGESTIONS = [
     label: "Deep research",
     desc: "Live web synthesis with inline citations & sources",
     prompt: "Summarize the latest breakthroughs in open-weight AI models in 2026 with a comparison table",
-    mode: "research" as ChatMode
+    mode: "deep_research" as ChatMode
   },
   {
     kind: "sheet",
@@ -287,6 +287,31 @@ const MODE_LABELS: Record<ChatMode, string> = {
   terminal: "Terminal"
 };
 
+const MODE_ICONS: Record<ChatMode, typeof Sparkles> = {
+  chat: Sparkles,
+  big_brain: Brain,
+  deeper_search: Search,
+  deep_research: Globe,
+  council: Scale,
+  terminal: TerminalSquare
+};
+
+const MODE_PLACEHOLDERS: Record<ChatMode, string> = {
+  chat: "Ask anything…",
+  big_brain: "Ask a hard question for Draft → Critique → Refine reasoning…",
+  deeper_search: "Search live web + developer forums (HN, Reddit, news)…",
+  deep_research: "Enter a topic for a multi-source cited research report…",
+  council: "Pose a decision or debate for the 4-Agent Specialist Council…",
+  terminal: "Describe a shell, Python 3.12, plot, or code task to run…"
+};
+
+type QuickToolKind = "image" | "qr" | "cards";
+const QUICK_TOOL_META: Record<QuickToolKind, { label: string; placeholder: string; prefix: string; Icon: typeof ImageIcon }> = {
+  image: { label: "Image", placeholder: "Describe the image, style, lighting & scene to generate…", prefix: "/image ", Icon: ImageIcon },
+  qr: { label: "QR Code", placeholder: "Paste a URL, UPI link, Wi-Fi string, or text for your QR code…", prefix: "Create a QR code for ", Icon: QrCode },
+  cards: { label: "Flashcards", placeholder: "Enter a topic or chapter to generate interactive flashcards…", prefix: "Create flashcards for ", Icon: BookOpen }
+};
+
 export function ChatView({
   messages, setMessages, sessionId, conversationId, setConversationId,
   temporary, setTemporary, projectId, onClearProject, onSendToStudio,
@@ -306,7 +331,10 @@ export function ChatView({
   const orchestratorUnlocked = isAdminTier || Boolean(quota?.entitlements?.orchestrator);
   const estSessionTokens = estimateContextTokens(messages);
   const [optsOpen, setOptsOpen] = useState(false);
+  const [toolsPopUp, setToolsPopUp] = useState(true);
   const [connectedApps, setConnectedApps] = useState<any[]>([]);
+  const [selectedApp, setSelectedApp] = useState<{ id: string; name: string; mcpUrl?: string } | null>(null);
+  const [selectedQuickTool, setSelectedQuickTool] = useState<QuickToolKind | null>(null);
   const [savedSkills, setSavedSkills] = useState<Array<{ id: string; name: string; description?: string; slashCommand?: string }>>([]);
   const [activeSkillId, setActiveSkillId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -712,6 +740,10 @@ export function ChatView({
       text = "[REFACTOR MODE — Simplify structure, reduce nesting, improve naming and modularity while strictly preserving behavior.]\n\n" + text.replace(/^\/refactor\s+/i, "");
     } else if (/^\/diff\s+/i.test(text)) {
       text = "[DIFF MODE — Output a clean unified git diff (```diff) with minimal surgical changes and a short summary.]\n\n" + text.replace(/^\/diff\s+/i, "");
+    } else if (!rawText && selectedQuickTool && !text.startsWith("/")) {
+      text = QUICK_TOOL_META[selectedQuickTool].prefix + text;
+    } else if (!rawText && selectedApp && !text.startsWith("/")) {
+      text = `Use ${selectedApp.name}: ` + text;
     } else if (!rawText && agentWorkflow !== "ask" && !text.startsWith("/")) {
       text = WORKFLOW_PREFIXES[agentWorkflow] + text;
     }
@@ -733,6 +765,8 @@ export function ChatView({
     if (!rawText) {
       setInput("");
       setAttachment(null);
+      setSelectedQuickTool(null);
+      setSelectedApp(null);
       if (editingMsgId) setEditingMsgId(null);
     }
     setOptsOpen(false);
@@ -1460,7 +1494,7 @@ export function ChatView({
       )}
 
       {optsOpen && (
-        <div className="nx-tools-pop" ref={toolsPopRef}>
+        <div className={`nx-tools-pop${toolsPopUp ? " pop-up" : " pop-down"}`} ref={toolsPopRef}>
           <div className="nx-tools-sec-label">Tools &amp; Reasoning</div>
           <div className="nx-tools-list">
             {[
@@ -1474,7 +1508,7 @@ export function ChatView({
               <button
                 key={id}
                 className={`nx-tools-item${mode === id ? " active" : ""}`}
-                onClick={() => { setMode(id); setOptsOpen(false); }}
+                onClick={() => { setMode(id); setOptsOpen(false); taRef.current?.focus(); }}
               >
                 <span className="nx-tools-item-icon"><Icon size={14} /></span>
                 <div style={{ minWidth: 0, flex: 1 }}>
@@ -1489,13 +1523,22 @@ export function ChatView({
           <div className="nx-tools-divider" />
           <div className="nx-tools-sec-label">Quick Create</div>
           <div className="nx-row" style={{ gap: 6, padding: "0 4px" }}>
-            <button className="nx-chip" onClick={() => { setOptsOpen(false); setInput("/image "); taRef.current?.focus(); }}>
+            <button
+              className={`nx-chip${selectedQuickTool === "image" ? " active" : ""}`}
+              onClick={() => { setSelectedQuickTool((cur) => (cur === "image" ? null : "image")); setSelectedApp(null); setOptsOpen(false); taRef.current?.focus(); }}
+            >
               <ImageIcon size={12} /> Image
             </button>
-            <button className="nx-chip" onClick={() => { setOptsOpen(false); setInput("Create a QR code for "); taRef.current?.focus(); }}>
+            <button
+              className={`nx-chip${selectedQuickTool === "qr" ? " active" : ""}`}
+              onClick={() => { setSelectedQuickTool((cur) => (cur === "qr" ? null : "qr")); setSelectedApp(null); setOptsOpen(false); taRef.current?.focus(); }}
+            >
               <QrCode size={12} /> QR Code
             </button>
-            <button className="nx-chip" onClick={() => { setOptsOpen(false); setInput("Create flashcards for "); taRef.current?.focus(); }}>
+            <button
+              className={`nx-chip${selectedQuickTool === "cards" ? " active" : ""}`}
+              onClick={() => { setSelectedQuickTool((cur) => (cur === "cards" ? null : "cards")); setSelectedApp(null); setOptsOpen(false); taRef.current?.focus(); }}
+            >
               <BookOpen size={12} /> Cards
             </button>
             <button className={`nx-chip${rag ? " active" : ""}`} onClick={() => setRag((r) => !r)}>
@@ -1519,17 +1562,19 @@ export function ChatView({
             <div className="nx-row" style={{ gap: 6, padding: "0 4px", flexWrap: "wrap" }}>
               {connectedApps.slice(0, 6).map((c) => {
                 const nm = c.shortName || c.name || c.id;
+                const isSel = selectedApp?.id === c.id;
                 return (
                   <button
                     key={c.id}
-                    className="nx-chip"
+                    className={`nx-chip${isSel ? " active" : ""}`}
                     onClick={() => {
+                      setSelectedApp((cur) => (cur?.id === c.id ? null : { id: c.id, name: nm, mcpUrl: c.url || c.mcpUrl }));
+                      setSelectedQuickTool(null);
                       setOptsOpen(false);
-                      setInput(`Use ${nm}: `);
                       taRef.current?.focus();
                     }}
                   >
-                    <ConnectorLogo id={c.id} name={nm} mcpUrl={c.url || c.mcpUrl} size={16} />
+                    <ConnectorLogo id={c.id} name={nm} mcpUrl={c.url || c.mcpUrl} size={18} />
                     <span>{nm}</span>
                   </button>
                 );
@@ -1678,7 +1723,7 @@ export function ChatView({
         </div>
       )}
 
-      <div className="nx-composer">
+      <div className={`nx-composer${(mode !== "chat" || selectedQuickTool || selectedApp || activeSkillId || agentWorkflow !== "ask" || attachment || editingMsgId || temporary) ? " has-selection" : ""}`}>
         {editingMsgId && (
           <div className="nx-editing-banner" role="status">
             <span className="nx-row-nowrap" style={{ gap: 6, alignItems: "center" }}>
@@ -1724,13 +1769,29 @@ export function ChatView({
           rows={1}
           value={input}
           placeholder={
-            attachment?.kind === "image"
-              ? `Ask anything about ${attachment.name}…`
-              : attachment?.kind === "file"
-                ? `Ask a question about ${attachment.name}…`
-                : temporary
-                  ? "Incognito message (not saved to history or memory)…"
-                  : "Ask anything…"
+            editingMsgId
+              ? "Edit your message to replace this turn and re-generate…"
+              : attachment?.kind === "image"
+                ? `Ask anything about ${attachment.name}…`
+                : attachment?.kind === "file"
+                  ? `Ask a question or summarize ${attachment.name}…`
+                  : selectedApp
+                    ? `Ask ${selectedApp.name} to run an action or inspect live data…`
+                    : selectedQuickTool
+                      ? QUICK_TOOL_META[selectedQuickTool].placeholder
+                      : mode !== "chat"
+                        ? MODE_PLACEHOLDERS[mode]
+                        : activeSkillId
+                          ? `Ask with skill "${savedSkills.find((s) => s.id === activeSkillId)?.name || activeSkillId}" active…`
+                          : agentWorkflow === "plan"
+                            ? "Describe what to build — NEXUS will write a structured plan first…"
+                            : agentWorkflow === "agent"
+                              ? "Assign an autonomous engineering task to execute step-by-step…"
+                              : agentWorkflow === "review"
+                                ? "Paste code or diff for a multi-axis engineering review…"
+                                : temporary
+                                  ? "Incognito message (not saved to history or memory)…"
+                                  : "Ask anything…"
           }
           onChange={(e) => { setInput(e.target.value); setMenuIdx(0); }}
           onPaste={handlePaste}
@@ -1771,17 +1832,57 @@ export function ChatView({
             <button className="nx-plus-btn" title="Attach image or file" onClick={() => fileRef.current?.click()}>
               <Plus size={16} />
             </button>
-            <button className={`nx-tools-btn${optsOpen || style !== "normal" || effort !== "medium" || rag || activeSkillId ? " active" : ""}`} title="Tools, skills, modes & connected apps" onClick={() => setOptsOpen((o) => !o)}>
+            <button
+              className={`nx-tools-btn${optsOpen || style !== "normal" || effort !== "medium" || rag || activeSkillId || selectedApp || selectedQuickTool || mode !== "chat" ? " active" : ""}`}
+              title="Tools, skills, modes & connected apps"
+              onClick={(e) => {
+                if (!optsOpen) {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const spaceAbove = rect.top;
+                  const spaceBelow = window.innerHeight - rect.bottom;
+                  setToolsPopUp(spaceAbove >= 260 || spaceAbove >= spaceBelow);
+                }
+                setOptsOpen((o) => !o);
+              }}
+            >
               <SlidersHorizontal size={14} />
               <span>Tools</span>
               {connectedApps.length > 0 && (
                 <span className="nx-logo-stack" aria-label={`${connectedApps.length} connected apps`}>
                   {connectedApps.slice(0, 3).map((c) => (
-                    <ConnectorLogo key={c.id} id={c.id} name={c.shortName || c.name || c.id} mcpUrl={c.url || c.mcpUrl} size={15} />
+                    <ConnectorLogo key={c.id} id={c.id} name={c.shortName || c.name || c.id} mcpUrl={c.url || c.mcpUrl} size={18} />
                   ))}
                 </span>
               )}
             </button>
+            {selectedApp && (
+              <button
+                type="button"
+                className="nx-active-mode-pill"
+                title={`Clear ${selectedApp.name}`}
+                onClick={() => setSelectedApp(null)}
+              >
+                <ConnectorLogo id={selectedApp.id} name={selectedApp.name} mcpUrl={selectedApp.mcpUrl} size={15} />
+                <span>{selectedApp.name}</span>
+                <X size={11} />
+              </button>
+            )}
+            {selectedQuickTool && (() => {
+              const qt = QUICK_TOOL_META[selectedQuickTool];
+              const QIcon = qt.Icon;
+              return (
+                <button
+                  type="button"
+                  className="nx-active-mode-pill"
+                  title={`Clear ${qt.label}`}
+                  onClick={() => setSelectedQuickTool(null)}
+                >
+                  <QIcon size={12} />
+                  <span>{qt.label}</span>
+                  <X size={11} />
+                </button>
+              );
+            })()}
             {activeSkillId && (
               <button
                 type="button"
@@ -1789,17 +1890,21 @@ export function ChatView({
                 title="Remove active skill"
                 onClick={() => setActiveSkillId(null)}
               >
-                <Sparkles size={10} />
+                <Sparkles size={11} />
                 <span>{savedSkills.find((s) => s.id === activeSkillId)?.name || activeSkillId}</span>
                 <X size={11} />
               </button>
             )}
-            {mode !== "chat" && (
-              <button className="nx-active-mode-pill" title="Clear mode" onClick={() => setMode("chat")}>
-                <span>{MODE_LABELS[mode]}</span>
-                <X size={11} />
-              </button>
-            )}
+            {mode !== "chat" && (() => {
+              const MIcon = MODE_ICONS[mode] || Sparkles;
+              return (
+                <button className="nx-active-mode-pill" title="Clear mode" onClick={() => setMode("chat")}>
+                  <MIcon size={12} />
+                  <span>{MODE_LABELS[mode] || mode}</span>
+                  <X size={11} />
+                </button>
+              );
+            })()}
             <div className="nx-wf-pills" role="group" aria-label="Agent workflow mode">
               {(["ask", "plan", "agent", "review"] as AgentWorkflow[]).map((wf) => (
                 <button

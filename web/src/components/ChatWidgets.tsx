@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import {
   AlertTriangle, Brain, Check, ChevronDown, ChevronRight, Copy, CreditCard, Database, Download, ExternalLink, Globe,
   Image as ImageIcon, Loader2, Lock, MapPin, MessageSquare, Play, Plug, RotateCw,
-  Scale, ShieldAlert, ShieldCheck, Sparkles, TerminalSquare, Wrench, CheckCircle2, XCircle
+  Scale, ShieldAlert, ShieldCheck, Sparkles, Star, TerminalSquare, Wrench, CheckCircle2, XCircle
 } from "lucide-react";
 import { ConnectorLogo } from "./ConnectorLogo";
 import type {
@@ -474,8 +474,13 @@ export function ActionCardWidget({ card }: { card: ActionCardData }) {
         {card.items.slice(0, 6).map((it, i) => (
           <div className="nx-item-card" key={it.id || i}>
             <div style={{ fontWeight: 600, fontSize: 13.5 }}>{it.name}</div>
-            <div className="nx-muted">
-              {[it.category, it.price, it.rating ? `★ ${it.rating}` : "", it.foundOn].filter(Boolean).join(" · ")}
+            <div className="nx-muted nx-row" style={{ gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+              {[it.category, it.price, it.foundOn].filter(Boolean).join(" · ")}
+              {it.rating ? (
+                <span className="nx-row-nowrap" style={{ gap: 3, alignItems: "center", color: "var(--text-primary)", fontWeight: 550 }}>
+                  <Star size={11} fill="currentColor" strokeWidth={1.8} /> {it.rating}
+                </span>
+              ) : null}
             </div>
             {it.address && (
               <div className="nx-row-nowrap nx-muted" style={{ fontSize: 12, gap: 4, alignItems: "flex-start" }}>

@@ -746,7 +746,8 @@ export async function webSearchJinaApi(query, apiKey, opts = {}) {
       headers: {
         "Accept": "application/json",
         "Authorization": `Bearer ${key}`,
-        "X-Retain-Images": "none"
+        "X-Retain-Images": "none",
+        "X-Respond-With": "no-content"
       },
       signal: t.signal
     });
