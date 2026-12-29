@@ -111,12 +111,33 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
 
   const loadPlugins = async () => {
     const d = await api({ action: "integration_status" });
-    if (d && d.success === false && !d.integrations) {
+    if (d && d.success === false && !d.integrations && !d.availableApps) {
       toast(d.error || "Failed to load plugins", "err");
       return;
     }
-    const raw = d.integrations || d.providers || d.status || {};
-    setPlugins(Array.isArray(raw) ? raw : Object.entries(raw).map(([k, v]: any) => ({ id: k, ...(typeof v === "object" ? v : { connected: !!v }) })));
+    const connectedMap = new Map<string, any>();
+    const rawInt = d.integrations || d.providers || d.status || [];
+    if (Array.isArray(rawInt)) {
+      for (const item of rawInt) {
+        const key = String(item?.id || item?.app || item?.provider || "").trim();
+        if (key) connectedMap.set(key, { ...item, id: key, connected: item.connected !== false });
+      }
+    } else if (rawInt && typeof rawInt === "object") {
+      for (const [k, v] of Object.entries(rawInt)) {
+        connectedMap.set(k, { id: k, ...(typeof v === "object" && v ? v : { connected: !!v }) });
+      }
+    }
+    if (d.connected_apps && typeof d.connected_apps === "object") {
+      for (const [k, v] of Object.entries(d.connected_apps)) {
+        if (v) connectedMap.set(k, { id: k, ...(typeof v === "object" ? v : {}), connected: true });
+      }
+    }
+    const available: string[] = Array.isArray(d.availableApps) ? d.availableApps : [];
+    const allIds = [...new Set([...connectedMap.keys(), ...available])];
+    const merged = allIds
+      .map((id) => connectedMap.get(id) || { id, name: BUILTIN_SHORT[id] || id, connected: false })
+      .sort((a, b) => Number(Boolean(b.connected)) - Number(Boolean(a.connected)) || String(a.id).localeCompare(String(b.id)));
+    setPlugins(merged);
   };
 
   const loadCustoms = async () => {
@@ -297,7 +318,7 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
             Custom MCP ({customs.length})
           </button>
           <button className={`nx-subtab${tab === "plugins" ? " active" : ""}`} onClick={() => { setTab("plugins"); void loadPlugins(); }}>
-            OAuth Plugins{pluginOnlyCount ? ` (${pluginOnlyCount})` : ""}
+            OAuth Plugins{(plugins.length || pluginOnlyCount) ? ` (${plugins.length || pluginOnlyCount})` : ""}
           </button>
           <button className={`nx-subtab${tab === "telegram" ? " active" : ""}`} onClick={() => setTab("telegram")}>
             Telegram Bot

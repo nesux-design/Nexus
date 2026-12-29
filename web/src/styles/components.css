@@ -2182,11 +2182,9 @@ html[data-surface="glass"] .nx-settings-rail {
 }
 .nx-cat-rail {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
-  overflow-x: auto;
   padding-bottom: 2px;
-  scrollbar-width: none;
-  -webkit-overflow-scrolling: touch;
 }
 .nx-cat-rail::-webkit-scrollbar {
   display: none;
@@ -2628,8 +2626,8 @@ html[data-surface="glass"] .nx-settings-rail {
   position: absolute;
   bottom: calc(100% + 8px);
   left: 0;
-  width: min(390px, calc(100vw - 24px));
-  max-height: min(58vh, 440px);
+  width: min(440px, calc(100vw - 24px));
+  max-height: min(62vh, 460px);
   overflow-y: auto;
   z-index: 50;
   border-radius: 16px;
