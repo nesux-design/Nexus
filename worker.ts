@@ -14102,7 +14102,7 @@ async function handleAgentsListAction(env2, auth) {
       name: a.name || id,
       icon: a.icon || "🤖",
       creator: a.creator || "NEXUS Team",
-      blurb: String(a.prompt || "").substring(0, 120)
+      blurb: String(a.prompt || "").replace(/\s*No NEXUS intro\.?/gi, "").trim().substring(0, 120)
     };
   });
   return jsonResponse({

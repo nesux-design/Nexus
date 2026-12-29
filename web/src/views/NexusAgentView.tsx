@@ -680,7 +680,7 @@ export function NexusAgentView({
 
               <div className="nx-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
                 <span className="nx-muted" style={{ fontSize: 12 }}>
-                  Checks: OWASP XSS/secrets · Mixed Content · `target="_blank"` · A11y · SEO · Zero-eval JS syntax · Live `390px` iframe overflow &amp; console errors
+                  Checks: OWASP XSS/secrets · Mixed Content · <code>target=&quot;_blank&quot;</code> · A11y · SEO · Zero-eval JS syntax · Live <code>390px</code> iframe overflow &amp; console errors
                 </span>
                 <div className="nx-row" style={{ gap: 6 }}>
                   <button

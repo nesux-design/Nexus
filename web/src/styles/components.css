@@ -1809,9 +1809,8 @@
 
 .nx-scroll-pill {
   position: absolute;
-  left: 50%;
-  bottom: 124px;
-  transform: translateX(-50%);
+  right: 20px;
+  bottom: 128px;
   z-index: 25;
   display: inline-flex;
   align-items: center;
@@ -1830,7 +1829,7 @@
 }
 .nx-scroll-pill:hover {
   background: var(--bg-hover);
-  transform: translateX(-50%) translateY(-1px);
+  transform: translateY(-1px);
 }
 
 .nx-drop-overlay {
@@ -4655,7 +4654,8 @@ html[data-theme="light"] .nx-term-console-col {
 }
 .nx-chat-menu-pop {
   position: absolute;
-  top: calc(100% + 4px);
+  bottom: calc(100% + 4px);
+  top: auto;
   right: 4px;
   min-width: 168px;
   z-index: 80;
