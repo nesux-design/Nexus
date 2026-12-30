@@ -141,6 +141,24 @@ export function App() {
   const [selectMode, setSelectMode] = useState(false);
   const [selectedChatIds, setSelectedChatIds] = useState<string[]>([]);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [pendingInvite, setPendingInvite] = useState<any | null>(null);
+  const [joiningInvite, setJoiningInvite] = useState(false);
+
+  useEffect(() => {
+    try {
+      const qs = new URLSearchParams(window.location.search);
+      const token = (qs.get("invite") || "").trim();
+      if (!token) return;
+      void api({ action: "project_invite_preview", token }).then((d) => {
+        if (d) setPendingInvite({ ...d, token });
+        try {
+          qs.delete("invite");
+          const next = window.location.pathname + (qs.toString() ? `?${qs.toString()}` : "");
+          window.history.replaceState({}, "", next);
+        } catch {}
+      });
+    } catch {}
+  }, []);
   const [showAllChats, setShowAllChats] = useState(false);
   const chatHoldTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [toasts, setToasts] = useState<Array<{ id: string; msg: string; kind: "info" | "ok" | "err" }>>([]);
@@ -1129,6 +1147,68 @@ export function App() {
               >
                 Delete {selectedChatIds.length}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pendingInvite && (
+        <div className="nx-modal-bg" onClick={() => setPendingInvite(null)}>
+          <div className="nx-modal nx-grp-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Join group chat">
+            <div className="nx-tg-modal-head">
+              <div>
+                <strong style={{ fontSize: 15 }}>
+                  {pendingInvite.valid ? `Join “${pendingInvite.projectName}”` : "Invite Link Unavailable"}
+                </strong>
+                <div className="nx-muted" style={{ fontSize: 12 }}>
+                  Shared NEXUS group chat with memory
+                </div>
+              </div>
+              <button className="nx-icon-btn" onClick={() => setPendingInvite(null)} aria-label="Close"><X size={16} /></button>
+            </div>
+            <div className="nx-tg-modal-body">
+              {pendingInvite.valid ? (
+                <>
+                  {pendingInvite.description && (
+                    <p className="nx-tg-modal-lead">{pendingInvite.description}</p>
+                  )}
+                  <div className="nx-row" style={{ gap: 7, flexWrap: "wrap" }}>
+                    <span className="nx-badge ok">{pendingInvite.memberCount}/{pendingInvite.maxMembers} members</span>
+                    <span className="nx-badge">Role: {pendingInvite.role}</span>
+                    {typeof pendingInvite.usesLeft === "number" && (
+                      <span className="nx-badge">{pendingInvite.usesLeft} spots left</span>
+                    )}
+                  </div>
+                  <div className="nx-tg-modal-foot">
+                    <button className="nx-btn sm" onClick={() => setPendingInvite(null)}>Not now</button>
+                    <button
+                      className="nx-btn sm primary"
+                      disabled={joiningInvite}
+                      onClick={async () => {
+                        setJoiningInvite(true);
+                        const d = await api({ action: "project_invite_join", token: pendingInvite.token, code: pendingInvite.token });
+                        setJoiningInvite(false);
+                        if (d && d.success !== false) {
+                          setPendingInvite(null);
+                          toast(`Joined ${d.projectName || pendingInvite.projectName}!`, "ok");
+                          navigate("library");
+                        } else {
+                          toast(d?.error || "Could not join group", "err");
+                        }
+                      }}
+                    >
+                      {joiningInvite ? "Joining…" : "Join Group Chat"}
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p className="nx-tg-modal-lead">{pendingInvite.reason || "This invite link is expired or invalid."}</p>
+                  <div className="nx-tg-modal-foot">
+                    <button className="nx-btn sm primary" onClick={() => setPendingInvite(null)}>Close</button>
+                  </div>
+                </>
+              )}
             </div>
           </div>
         </div>

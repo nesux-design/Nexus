@@ -8,7 +8,7 @@ import {
 } from "lucide-react";
 import {
   api, copyText, downloadMediaUrl, downloadTextFile, extractArtifactFromCode, extractImageFromPayload,
-  fileToBase64, formatNexusModel, NexusApiError, streamChatSSE, uid
+  fileToBase64, formatBytes, formatNexusModel, NexusApiError, streamChatSSE, uid
 } from "../lib/api";
 import { type NexusPrefs, playCompletionChime, speakWithPrefs } from "../lib/prefs";
 import type {
@@ -22,7 +22,7 @@ import {
 import { Markdown } from "../components/Markdown";
 import { ConnectorLogo } from "../components/ConnectorLogo";
 import {
-  ActionCardWidget, ClarifyWidget, CouncilGrid, DiffBlock,
+  ActionCardWidget, ClarifyWidget, ConnectorVisualCard, CouncilGrid, DiffBlock,
   FileDownloadCard, FlashcardsWidget, McpAuthCard, McpConfirmCard, PremiumUpgradeCard, QuizWidget, RealPhotoGrid, SourcesStrip, TelegramActionCard,
   TerminalApprovalCard, ThinkingTimeline
 } from "../components/ChatWidgets";
@@ -347,6 +347,13 @@ export function ChatView({
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [holdMsg, setHoldMsg] = useState<ChatMessage | null>(null);
+  const [lightboxImg, setLightboxImg] = useState<{ src: string; name?: string } | null>(null);
+  useEffect(() => {
+    if (!lightboxImg) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setLightboxImg(null); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [lightboxImg]);
   const msgHoldTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [menuIdx, setMenuIdx] = useState(0);
   const [dragOver, setDragOver] = useState(false);
@@ -790,7 +797,9 @@ export function ChatView({
       content: text,
       createdAt: new Date().toISOString(),
       attachedImage: activeAttachment?.kind === "image" ? activeAttachment.dataUrl : undefined,
-      attachedFileName: activeAttachment?.kind === "file" ? activeAttachment.name : undefined
+      attachedFileName: activeAttachment?.kind === "file" ? activeAttachment.name : undefined,
+      attachedFileSize: activeAttachment?.size || undefined,
+      attachedMimeType: activeAttachment?.mime || undefined
     };
     const aiId = uid("a");
     const aiPlaceholder: ChatMessage = {
@@ -1159,6 +1168,7 @@ export function ChatView({
                 risk: data.mcp.risk || "destructive"
               } : undefined,
               telegramCard: data?.telegramCard || undefined,
+              connectorVisual: data?.connectorVisual || undefined,
               imageUrl: finalImg,
               imageMimeType: data?.mimeType,
               imageProvider: formatNexusModel(data?.provider),
@@ -2138,15 +2148,42 @@ export function ChatView({
                 onTouchEnd={cancelMsgHold}
                 onTouchMove={cancelMsgHold}
               >
-                <div className="nx-msg-user-bubble" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                  {m.attachedImage && (
-                    <img src={m.attachedImage} alt="Attached" style={{ maxWidth: 220, borderRadius: 10, border: "1px solid var(--border)" }} />
-                  )}
-                  {m.attachedFileName && (
-                    <span className="nx-badge" style={{ alignSelf: "flex-start" }}><FileText size={11} /> {m.attachedFileName}</span>
-                  )}
-                  <span>{m.content}</span>
-                </div>
+                {(m.attachedImage || m.attachedFileName) && (
+                  <div className="nx-user-media-tray">
+                    {m.attachedImage && (
+                      <button
+                        type="button"
+                        className="nx-user-photo-card"
+                        onClick={() => setLightboxImg({ src: m.attachedImage!, name: m.attachedFileName || "attached-photo.png" })}
+                        aria-label="Open attached image"
+                      >
+                        <img src={m.attachedImage} alt={m.attachedFileName || "Attached photo"} />
+                        <span className="nx-user-photo-overlay">
+                          <Eye size={13} /> View
+                        </span>
+                      </button>
+                    )}
+                    {m.attachedFileName && (() => {
+                      const ext = (m.attachedFileName.split(".").pop() || "FILE").toUpperCase().slice(0, 5);
+                      return (
+                        <div className="nx-user-file-card">
+                          <span className={`nx-file-badge ext-${ext.toLowerCase()}`}>{ext}</span>
+                          <div className="nx-user-file-meta">
+                            <div className="nx-user-file-name" title={m.attachedFileName}>{m.attachedFileName}</div>
+                            <div className="nx-user-file-sub">
+                              {[m.attachedFileSize ? formatBytes(m.attachedFileSize) : "", ext === "PDF" ? "PDF Document" : ext === "CSV" || ext === "XLSX" ? "Spreadsheet" : "Attached File"].filter(Boolean).join(" · ")}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
+                {m.content && (
+                  <div className="nx-msg-user-bubble">
+                    <span>{m.content}</span>
+                  </div>
+                )}
                 <div className="nx-msg-user-actions">
                   <button
                     className="nx-icon-btn"
@@ -2240,6 +2277,10 @@ export function ChatView({
                     forceOpenState={thinkToggle.open}
                     forceOpenEpoch={thinkToggle.epoch}
                   />
+                )}
+
+                {m.connectorVisual && (
+                  <ConnectorVisualCard visual={m.connectorVisual} />
                 )}
 
                 {m.variants && m.variants.length > 0 && (
@@ -2643,6 +2684,33 @@ export function ChatView({
             <button type="button" className="danger" onClick={() => { const id = holdMsg.id; setHoldMsg(null); deleteSingleMsg(id); }}>
               <Trash2 size={15} /> Delete message
             </button>
+          </div>
+        </div>
+      )}
+      {lightboxImg && (
+        <div
+          className="nx-modal-bg nx-lightbox-bg"
+          onClick={() => setLightboxImg(null)}
+          role="dialog"
+          aria-label="Image preview"
+        >
+          <div className="nx-lightbox-card" onClick={(e) => e.stopPropagation()}>
+            <div className="nx-lightbox-head">
+              <span className="nx-lightbox-title">{lightboxImg.name || "Photo preview"}</span>
+              <div className="nx-row-nowrap" style={{ gap: 6 }}>
+                <button
+                  type="button"
+                  className="nx-btn sm"
+                  onClick={() => void downloadMediaUrl(lightboxImg.src, lightboxImg.name || "nexus-photo.png")}
+                >
+                  <Download size={13} /> Save
+                </button>
+                <button type="button" className="nx-icon-btn" onClick={() => setLightboxImg(null)} aria-label="Close preview">
+                  <X size={16} />
+                </button>
+              </div>
+            </div>
+            <img src={lightboxImg.src} alt={lightboxImg.name || "Preview"} className="nx-lightbox-img" />
           </div>
         </div>
       )}

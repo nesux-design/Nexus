@@ -103,6 +103,37 @@ async function promotePersonalProjectIfOwned(env, projectId, userId) {
   return { exists: true, role: "owner", project: personal };
 }
 
+const APP_BASE_URL = "https://nexus-a1.apikeyakhilka.workers.dev/app";
+const DEFAULT_GROUP_SETTINGS = {
+  aiAutoReply: true,
+  memoryEnabled: true,
+  allowInviteEditors: true,
+  maxMembers: 25,
+  defaultStyle: "normal"
+};
+
+function makeInviteUrl(token) {
+  return `${APP_BASE_URL}?invite=${encodeURIComponent(token)}`;
+}
+
+async function getGroupSettings(env, projectId) {
+  try {
+    const saved = await env.KV.get(`proj_settings:${projectId}`, { type: "json" });
+    return { ...DEFAULT_GROUP_SETTINGS, ...(saved && typeof saved === "object" ? saved : {}) };
+  } catch {
+    return { ...DEFAULT_GROUP_SETTINGS };
+  }
+}
+
+async function getMemberCount(env, projectId, fallbackSp = null) {
+  if (await ensureCollabTables(env.DB)) {
+    const row = await env.DB.prepare("SELECT COUNT(*) AS cnt FROM nexus_project_members WHERE project_id = ?").bind(projectId).first().catch(() => null);
+    return Number(row?.cnt || 1);
+  }
+  const sp = fallbackSp || (await env.KV.get(`shared_proj:${projectId}`, { type: "json" }).catch(() => null));
+  return Array.isArray(sp?.members) ? sp.members.length : 1;
+}
+
 export async function handleProjectInviteCreate(env, auth, body) {
   if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
   const projectId = String(body.projectId || body.id || "").trim();
@@ -115,8 +146,10 @@ export async function handleProjectInviteCreate(env, auth, body) {
 
   const access = await promotePersonalProjectIfOwned(env, projectId, auth.userId);
   if (!access) return errRes("PROJECT_NOT_FOUND", "Project not found", 404);
-  if (!["owner", "editor"].includes(access.role)) {
-    return errRes("FORBIDDEN", "Only project owner or editor can create invites", 403);
+  const settings = await getGroupSettings(env, projectId);
+  const canInvite = access.role === "owner" || (access.role === "editor" && settings.allowInviteEditors !== false);
+  if (!canInvite) {
+    return errRes("FORBIDDEN", access.role === "editor" ? "Owner restricted invites to owners only" : "Only project owner or editor can create invites", 403);
   }
 
   const token = uid("inv");
@@ -127,16 +160,177 @@ export async function handleProjectInviteCreate(env, auth, body) {
   } else {
     await env.KV.put(`proj_invite:${token}`, JSON.stringify({ token, projectId, role, createdBy: auth.userId, maxUses, uses: 0, expiresAt, createdAt: now }), { expirationTtl: ttlHours * 3600 });
   }
+  await upsertIndex(env.KV, `proj_invites:${projectId}`, { token, role, maxUses, uses: 0, createdBy: auth.userId, expiresAt, createdAt: now }, "token", 30);
+  const inviteUrl = makeInviteUrl(token);
   return jsonRes({
     success: true, action: "project_invite_create", projectId,
-    invite: { token, role, maxUses, expiresAt: new Date(expiresAt).toISOString() },
+    invite: { token, inviteUrl, url: inviteUrl, role, maxUses, uses: 0, expiresAt: new Date(expiresAt).toISOString() },
     schemaVersion: 2
+  });
+}
+
+export async function handleProjectInviteList(env, auth, body) {
+  if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const projectId = String(body.projectId || body.id || "").trim();
+  const access = await promotePersonalProjectIfOwned(env, projectId, auth.userId);
+  if (!access || !access.role) return errRes("FORBIDDEN", "Not a member of this group", 403);
+  const nowMs = Date.now();
+  let rows = [];
+  if (await ensureCollabTables(env.DB)) {
+    const res = await env.DB.prepare(
+      "SELECT token, role, created_by, max_uses, uses, expires_at, created_at FROM nexus_project_invites WHERE project_id = ? ORDER BY created_at DESC LIMIT 30"
+    ).bind(projectId).all().catch(() => ({ results: [] }));
+    rows = (res?.results || []).map((r) => ({
+      token: r.token,
+      inviteUrl: makeInviteUrl(r.token),
+      role: r.role,
+      createdBy: r.created_by,
+      maxUses: Number(r.max_uses || 10),
+      uses: Number(r.uses || 0),
+      expiresAt: new Date(Number(r.expires_at)).toISOString(),
+      expired: Number(r.expires_at) < nowMs || Number(r.uses || 0) >= Number(r.max_uses || 10),
+      createdAt: r.created_at
+    }));
+  } else {
+    const raw = await readIndex(env.KV, `proj_invites:${projectId}`);
+    rows = raw.map((r) => ({
+      ...r,
+      inviteUrl: makeInviteUrl(r.token),
+      expiresAt: new Date(Number(r.expiresAt)).toISOString(),
+      expired: Number(r.expiresAt) < nowMs || Number(r.uses || 0) >= Number(r.maxUses || 10)
+    }));
+  }
+  return jsonRes({ success: true, action: "project_invite_list", projectId, invites: rows, activeCount: rows.filter((r) => !r.expired).length, schemaVersion: 2 });
+}
+
+export async function handleProjectInviteRevoke(env, auth, body) {
+  if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const projectId = String(body.projectId || "").trim();
+  const token = String(body.token || body.inviteToken || "").trim();
+  if (!projectId || !token) return errRes("PARAMS_REQUIRED", "projectId and token required", 400);
+  const access = await getSharedProjectAndRole(env, projectId, auth.userId);
+  if (!access || !["owner", "editor"].includes(access.role)) return errRes("FORBIDDEN", "Owner or editor required", 403);
+  if (await ensureCollabTables(env.DB)) {
+    await env.DB.prepare("DELETE FROM nexus_project_invites WHERE token = ? AND project_id = ?").bind(token, projectId).run();
+  }
+  await env.KV.delete(`proj_invite:${token}`).catch(() => {});
+  await removeFromIndex(env.KV, `proj_invites:${projectId}`, token, "token");
+  return jsonRes({ success: true, action: "project_invite_revoke", projectId, revoked: token, schemaVersion: 2 });
+}
+
+export async function handleProjectInvitePreview(env, _auth, body) {
+  const token = String(body.token || body.inviteToken || body.code || "").trim();
+  if (!token) return errRes("TOKEN_REQUIRED", "invite token is required", 400);
+  const nowMs = Date.now();
+  let inv = null;
+  let proj = null;
+  if (await ensureCollabTables(env.DB)) {
+    inv = await env.DB.prepare("SELECT * FROM nexus_project_invites WHERE token = ?").bind(token).first().catch(() => null);
+    if (!inv) return jsonRes({ success: true, valid: false, reason: "Invite link not found or revoked." });
+    proj = await env.DB.prepare("SELECT id, name, description FROM nexus_shared_projects WHERE id = ?").bind(inv.project_id).first().catch(() => null);
+    const expiresAt = Number(inv.expires_at);
+    const usesLeft = Math.max(0, Number(inv.max_uses || 10) - Number(inv.uses || 0));
+    const settings = await getGroupSettings(env, inv.project_id);
+    const memberCount = await getMemberCount(env, inv.project_id);
+    const valid = expiresAt >= nowMs && usesLeft > 0 && memberCount < settings.maxMembers;
+    return jsonRes({
+      success: true, action: "project_invite_preview", valid,
+      reason: valid ? null : (expiresAt < nowMs ? "Invite link expired." : (usesLeft <= 0 ? "Invite link usage limit reached." : "Group is full.")),
+      projectId: inv.project_id,
+      projectName: proj?.name || "Shared Group Chat",
+      description: proj?.description || "",
+      role: inv.role,
+      memberCount,
+      maxMembers: settings.maxMembers,
+      usesLeft,
+      expiresAt: new Date(expiresAt).toISOString(),
+      schemaVersion: 2
+    });
+  }
+  inv = await env.KV.get(`proj_invite:${token}`, { type: "json" }).catch(() => null);
+  if (!inv) return jsonRes({ success: true, valid: false, reason: "Invite link not found or revoked." });
+  const sp = await env.KV.get(`shared_proj:${inv.projectId}`, { type: "json" }).catch(() => null);
+  const settings = await getGroupSettings(env, inv.projectId);
+  const memberCount = Array.isArray(sp?.members) ? sp.members.length : 1;
+  const usesLeft = Math.max(0, Number(inv.maxUses || 10) - Number(inv.uses || 0));
+  const valid = Number(inv.expiresAt) >= nowMs && usesLeft > 0 && memberCount < settings.maxMembers;
+  return jsonRes({
+    success: true, action: "project_invite_preview", valid,
+    reason: valid ? null : (Number(inv.expiresAt) < nowMs ? "Invite link expired." : (usesLeft <= 0 ? "Invite link usage limit reached." : "Group is full.")),
+    projectId: inv.projectId,
+    projectName: sp?.name || "Shared Group Chat",
+    description: sp?.description || "",
+    role: inv.role,
+    memberCount,
+    maxMembers: settings.maxMembers,
+    usesLeft,
+    expiresAt: new Date(Number(inv.expiresAt)).toISOString(),
+    schemaVersion: 2
+  });
+}
+
+export async function handleProjectSettingsGet(env, auth, body) {
+  if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const projectId = String(body.projectId || body.id || "").trim();
+  const access = await promotePersonalProjectIfOwned(env, projectId, auth.userId);
+  if (!access || !access.role) return errRes("FORBIDDEN", "Not a member of this group", 403);
+  const settings = await getGroupSettings(env, projectId);
+  const memberCount = await getMemberCount(env, projectId, access.project);
+  return jsonRes({
+    success: true, action: "project_settings_get", projectId, role: access.role,
+    project: {
+      id: projectId,
+      name: access.project?.name || "Group Chat",
+      description: access.project?.description || "",
+      instructions: access.project?.instructions || "",
+      defaultStyle: access.project?.defaultStyle || settings.defaultStyle || "normal"
+    },
+    settings, memberCount, schemaVersion: 2
+  });
+}
+
+export async function handleProjectSettingsUpdate(env, auth, body) {
+  if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const projectId = String(body.projectId || body.id || "").trim();
+  if (!projectId) return errRes("PROJECT_ID_REQUIRED", "projectId is required", 400);
+  const access = await promotePersonalProjectIfOwned(env, projectId, auth.userId);
+  if (!access || !["owner", "editor"].includes(access.role)) return errRes("FORBIDDEN", "Only owner or editor can update group settings", 403);
+  const prev = await getGroupSettings(env, projectId);
+  const isOwner = access.role === "owner";
+  const nextStyle = ["normal", "concise", "explanatory", "formal", "developer", "study"].includes(String(body.defaultStyle || prev.defaultStyle))
+    ? String(body.defaultStyle || prev.defaultStyle)
+    : "normal";
+  const nextSettings = {
+    aiAutoReply: body.aiAutoReply !== undefined ? Boolean(body.aiAutoReply) : prev.aiAutoReply,
+    memoryEnabled: body.memoryEnabled !== undefined ? Boolean(body.memoryEnabled) : prev.memoryEnabled,
+    allowInviteEditors: isOwner && body.allowInviteEditors !== undefined ? Boolean(body.allowInviteEditors) : prev.allowInviteEditors,
+    maxMembers: isOwner && body.maxMembers !== undefined ? Math.min(Math.max(Number(body.maxMembers) || 25, 2), 100) : prev.maxMembers,
+    defaultStyle: nextStyle
+  };
+  await env.KV.put(`proj_settings:${projectId}`, JSON.stringify(nextSettings));
+
+  const nextName = body.name !== undefined ? sanitizeText(body.name, 80) : (access.project?.name || "Group Chat");
+  const nextDesc = body.description !== undefined ? sanitizeText(body.description, 320) : (access.project?.description || "");
+  const nextInstr = body.instructions !== undefined ? sanitizeText(body.instructions, 2000) : (access.project?.instructions || "");
+  const now = nowIso();
+  if (await ensureCollabTables(env.DB)) {
+    await env.DB.prepare(
+      "UPDATE nexus_shared_projects SET name = ?, description = ?, instructions = ?, default_style = ?, updated_at = ? WHERE id = ?"
+    ).bind(nextName, nextDesc, nextInstr, nextStyle, now, projectId).run().catch(() => {});
+  } else if (access.project) {
+    const sp = { ...access.project, name: nextName, description: nextDesc, instructions: nextInstr, defaultStyle: nextStyle, updatedAt: now };
+    await env.KV.put(`shared_proj:${projectId}`, JSON.stringify(sp));
+  }
+  return jsonRes({
+    success: true, action: "project_settings_update", projectId,
+    project: { id: projectId, name: nextName, description: nextDesc, instructions: nextInstr, defaultStyle: nextStyle },
+    settings: nextSettings, schemaVersion: 2
   });
 }
 
 export async function handleProjectInviteJoin(env, auth, body) {
   if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
-  const token = String(body.token || body.inviteToken || "").trim();
+  const token = String(body.token || body.inviteToken || body.code || "").trim();
   if (!token) return errRes("TOKEN_REQUIRED", "invite token is required", 400);
   const now = nowIso();
   const nowMs = Date.now();
@@ -148,12 +342,18 @@ export async function handleProjectInviteJoin(env, auth, body) {
     if (!inv) return errRes("INVITE_NOT_FOUND", "Invalid invite token", 404);
     if (Number(inv.expires_at) < nowMs) return errRes("INVITE_EXPIRED", "Invite token expired", 410);
     if (Number(inv.uses) >= Number(inv.max_uses)) return errRes("INVITE_EXHAUSTED", "Invite usage limit reached", 410);
-    await env.DB.prepare("INSERT OR REPLACE INTO nexus_project_members (project_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)").bind(inv.project_id, auth.userId, inv.role, now).run();
-    await env.DB.prepare("UPDATE nexus_project_invites SET uses = uses + 1 WHERE token = ?").bind(token).run();
+    const settings = await getGroupSettings(env, inv.project_id);
+    const existingMem = await env.DB.prepare("SELECT role FROM nexus_project_members WHERE project_id = ? AND user_id = ?").bind(inv.project_id, auth.userId).first().catch(() => null);
+    if (!existingMem) {
+      const cnt = await getMemberCount(env, inv.project_id);
+      if (cnt >= settings.maxMembers) return errRes("GROUP_FULL", `This group reached its max capacity (${settings.maxMembers} members)`, 409);
+      await env.DB.prepare("INSERT OR REPLACE INTO nexus_project_members (project_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)").bind(inv.project_id, auth.userId, inv.role, now).run();
+      await env.DB.prepare("UPDATE nexus_project_invites SET uses = uses + 1 WHERE token = ?").bind(token).run();
+    }
     const pr = await env.DB.prepare("SELECT name FROM nexus_shared_projects WHERE id = ?").bind(inv.project_id).first().catch(() => null);
     projName = pr?.name || inv.project_id;
-    await upsertIndex(env.KV, `shared_projects:user:${auth.userId}`, { id: inv.project_id, name: projName, role: inv.role, updatedAt: now }, "id", 50);
-    return jsonRes({ success: true, action: "project_invite_join", projectId: inv.project_id, projectName: projName, role: inv.role, schemaVersion: 2 });
+    await upsertIndex(env.KV, `shared_projects:user:${auth.userId}`, { id: inv.project_id, name: projName, role: existingMem?.role || inv.role, updatedAt: now }, "id", 50);
+    return jsonRes({ success: true, action: "project_invite_join", projectId: inv.project_id, projectName: projName, role: existingMem?.role || inv.role, alreadyMember: Boolean(existingMem), schemaVersion: 2 });
   }
 
   inv = await env.KV.get(`proj_invite:${token}`, { type: "json" }).catch(() => null);
@@ -162,26 +362,49 @@ export async function handleProjectInviteJoin(env, auth, body) {
   if (Number(inv.uses) >= Number(inv.maxUses)) return errRes("INVITE_EXHAUSTED", "Invite usage limit reached", 410);
   const sp = await env.KV.get(`shared_proj:${inv.projectId}`, { type: "json" }).catch(() => null);
   if (!sp) return errRes("PROJECT_NOT_FOUND", "Shared project no longer exists", 404);
-  sp.members = [...(sp.members || []).filter((m) => m.userId !== auth.userId), { userId: auth.userId, role: inv.role, joinedAt: now }];
-  inv.uses = Number(inv.uses || 0) + 1;
-  await env.KV.put(`shared_proj:${inv.projectId}`, JSON.stringify(sp));
-  await env.KV.put(`proj_invite:${token}`, JSON.stringify(inv));
-  await upsertIndex(env.KV, `shared_projects:user:${auth.userId}`, { id: inv.projectId, name: sp.name, role: inv.role, updatedAt: now }, "id", 50);
-  return jsonRes({ success: true, action: "project_invite_join", projectId: inv.projectId, projectName: sp.name, role: inv.role, schemaVersion: 2 });
+  const settings = await getGroupSettings(env, inv.projectId);
+  const already = (sp.members || []).find((m) => m.userId === auth.userId);
+  if (!already) {
+    if ((sp.members || []).length >= settings.maxMembers) return errRes("GROUP_FULL", `This group reached its max capacity (${settings.maxMembers} members)`, 409);
+    sp.members = [...(sp.members || []), { userId: auth.userId, role: inv.role, joinedAt: now }];
+    inv.uses = Number(inv.uses || 0) + 1;
+    await env.KV.put(`shared_proj:${inv.projectId}`, JSON.stringify(sp));
+    await env.KV.put(`proj_invite:${token}`, JSON.stringify(inv));
+  }
+  await upsertIndex(env.KV, `shared_projects:user:${auth.userId}`, { id: inv.projectId, name: sp.name, role: already?.role || inv.role, updatedAt: now }, "id", 50);
+  return jsonRes({ success: true, action: "project_invite_join", projectId: inv.projectId, projectName: sp.name, role: already?.role || inv.role, alreadyMember: Boolean(already), schemaVersion: 2 });
 }
 
 export async function handleProjectSharedList(env, auth) {
   if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
   if (await ensureCollabTables(env.DB)) {
     const res = await env.DB.prepare(
-      `SELECT p.id, p.name, p.description, p.owner_id, m.role, p.updated_at
+      `SELECT p.id, p.name, p.description, p.instructions, p.default_style, p.owner_id, m.role, p.updated_at,
+              (SELECT COUNT(*) FROM nexus_project_members pm WHERE pm.project_id = p.id) AS member_count,
+              (SELECT COUNT(*) FROM nexus_group_threads gt WHERE gt.project_id = p.id) AS thread_count
        FROM nexus_project_members m JOIN nexus_shared_projects p ON p.id = m.project_id
        WHERE m.user_id = ? ORDER BY p.updated_at DESC LIMIT 50`
     ).bind(auth.userId).all().catch(() => ({ results: [] }));
-    const projects = (res?.results || []).map((r) => ({ id: r.id, name: r.name, description: r.description, ownerId: r.owner_id, role: r.role, updatedAt: r.updated_at }));
+    const projects = [];
+    for (const r of (res?.results || [])) {
+      const settings = await getGroupSettings(env, r.id);
+      projects.push({
+        id: r.id, name: r.name, description: r.description || "", instructions: r.instructions || "",
+        defaultStyle: r.default_style || settings.defaultStyle || "normal",
+        ownerId: r.owner_id, role: r.role, updatedAt: r.updated_at,
+        memberCount: Number(r.member_count || 1), threadCount: Number(r.thread_count || 0),
+        settings
+      });
+    }
     return jsonRes({ success: true, action: "project_shared_list", projects, total: projects.length, schemaVersion: 2 });
   }
-  const projects = await readIndex(env.KV, `shared_projects:user:${auth.userId}`);
+  const raw = await readIndex(env.KV, `shared_projects:user:${auth.userId}`);
+  const projects = [];
+  for (const p of raw) {
+    const settings = await getGroupSettings(env, p.id);
+    const memberCount = await getMemberCount(env, p.id);
+    projects.push({ ...p, memberCount, settings });
+  }
   return jsonRes({ success: true, action: "project_shared_list", projects, total: projects.length, schemaVersion: 2 });
 }
 
@@ -303,11 +526,16 @@ export async function handleGroupThreadSend(env, auth, body, deps) {
   }
 
   let aiMsg = null;
-  if (body.invokeAi !== false) {
+  const settings = await getGroupSettings(env, projectId);
+  const mentionsAi = /@nexus\b/i.test(content);
+  const shouldInvokeAi = body.invokeAi === true || (body.invokeAi !== false && (settings.aiAutoReply !== false || mentionsAi));
+  if (shouldInvokeAi) {
     const proj = access.project;
     const docsText = (proj?.docs || []).slice(-6).map((d) => `### ${d.title}\n${String(d.content || "").slice(0, 1200)}`).join("\n\n");
-    const transcript = history.map((m) => `${m.role === "assistant" ? "NEXUS" : m.sender_name}: ${String(m.content || "").slice(0, 600)}`).join("\n");
-    const prompt = `You are collaborating inside a shared project group chat: "${proj?.name || projectId}".\n${proj?.instructions ? `Project instructions:\n${proj.instructions}\n` : ""}${docsText ? `\nProject docs:\n${docsText}\n` : ""}\nConversation (multi-user — keep track of who said what):\n${transcript}\n\nRespond helpfully to the latest message by ${senderName}.`;
+    const memHist = settings.memoryEnabled === false ? history.slice(-1) : history;
+    const transcript = memHist.map((m) => `${m.role === "assistant" ? "NEXUS" : m.sender_name}: ${String(m.content || "").slice(0, 600)}`).join("\n");
+    const styleNote = settings.defaultStyle && settings.defaultStyle !== "normal" ? `Preferred style: ${settings.defaultStyle}.` : "";
+    const prompt = `You are collaborating inside a shared project group chat: "${proj?.name || projectId}".\n${styleNote}\n${proj?.instructions ? `Project instructions:\n${proj.instructions}\n` : ""}${docsText ? `\nProject docs:\n${docsText}\n` : ""}\nConversation (multi-user — keep track of who said what):\n${transcript}\n\nRespond helpfully to the latest message by ${senderName}.`;
     const aiOut = await deps.runLLM(prompt, [{ role: "user", content: prompt }], { webSearch: false, priority: "quality" });
     const aiText = String(aiOut?.response || "");
     const aiNow = nowIso();
@@ -320,7 +548,7 @@ export async function handleGroupThreadSend(env, auth, body, deps) {
       await env.KV.put(`grp_msgs:${threadId}`, JSON.stringify([...prev2, aiMsg].slice(-80)));
     }
   }
-  return jsonRes({ success: true, action: "group_thread_send", userMessage: userMsg, assistantMessage: aiMsg, response: aiMsg?.content || "", schemaVersion: 2 });
+  return jsonRes({ success: true, action: "group_thread_send", userMessage: userMsg, assistantMessage: aiMsg, aiTriggered: Boolean(aiMsg), response: aiMsg?.content || "", schemaVersion: 2 });
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  BookOpen, Brain, Database, FolderKanban, History, LayoutGrid,
-  MessageSquare, Plus, RefreshCw, Share2, Sparkles, Table2, Trash2, Upload
+  BookOpen, Brain, Check, Copy, Database, FolderKanban, History, LayoutGrid,
+  Link2, MessageSquare, Plus, RefreshCw, Send, Settings, Share2, Sparkles,
+  Table2, Trash2, Upload, UserMinus, Users, X
 } from "lucide-react";
-import { api } from "../lib/api";
+import { api, copyText } from "../lib/api";
 import type { ArtifactPayload, ToastFn } from "../lib/types";
 import { Markdown } from "../components/Markdown";
 
@@ -16,11 +17,37 @@ interface Props {
 export function LibraryView({ onOpenArtifact, onUseProject, toast }: Props) {
   const [tab, setTab] = useState<"projects" | "wikis" | "rag" | "apps" | "memory">("projects");
 
-  // Projects
+  // Projects & Group Chats
   const [projects, setProjects] = useState<any[]>([]);
   const [projName, setProjName] = useState("");
   const [projDesc, setProjDesc] = useState("");
   const [inviteCode, setInviteCode] = useState("");
+
+  // Invite URL Modal
+  const [inviteProj, setInviteProj] = useState<any | null>(null);
+  const [invRole, setInvRole] = useState<"editor" | "viewer">("editor");
+  const [invMaxUses, setInvMaxUses] = useState(10);
+  const [invTtlHours, setInvTtlHours] = useState(72);
+  const [invList, setInvList] = useState<any[]>([]);
+  const [invBusy, setInvBusy] = useState(false);
+  const [lastInviteUrl, setLastInviteUrl] = useState("");
+  const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
+
+  // Group Studio Modal (Members / Group Chat / Settings)
+  const [groupProj, setGroupProj] = useState<any | null>(null);
+  const [groupTab, setGroupTab] = useState<"chat" | "members" | "settings">("chat");
+  const [members, setMembers] = useState<any[]>([]);
+  const [threads, setThreads] = useState<any[]>([]);
+  const [activeThread, setActiveThread] = useState<any | null>(null);
+  const [newThreadTitle, setNewThreadTitle] = useState("");
+  const [groupMsgs, setGroupMsgs] = useState<any[]>([]);
+  const [groupDraft, setGroupDraft] = useState("");
+  const [groupBusy, setGroupBusy] = useState(false);
+  const [grpSettings, setGrpSettings] = useState<any>({
+    name: "", description: "", instructions: "", defaultStyle: "normal",
+    aiAutoReply: true, memoryEnabled: true, allowInviteEditors: true, maxMembers: 25
+  });
+  const [grpRole, setGrpRole] = useState<string>("owner");
 
   // Wikis
   const [wikis, setWikis] = useState<any[]>([]);
@@ -50,10 +77,161 @@ export function LibraryView({ onOpenArtifact, onUseProject, toast }: Props) {
   const [memExport, setMemExport] = useState("");
 
   const loadProjects = async () => {
-    const d = await api({ action: "project_list" });
-    if (d?.success === false) toast(d.error || "Failed to load projects", "err");
-    setProjects(d.projects || d.items || []);
+    const [ownRes, sharedRes] = await Promise.all([
+      api({ action: "project_list" }),
+      api({ action: "project_shared_list" }).catch(() => ({ projects: [] }))
+    ]);
+    if (ownRes?.success === false) toast(ownRes.error || "Failed to load projects", "err");
+    const map = new Map<string, any>();
+    for (const p of (ownRes?.projects || ownRes?.items || [])) {
+      if (p?.id) map.set(p.id, { ...p, role: p.role || "owner", memberCount: p.memberCount || 1 });
+    }
+    for (const p of (sharedRes?.projects || [])) {
+      if (!p?.id) continue;
+      const prev = map.get(p.id) || {};
+      map.set(p.id, {
+        ...prev,
+        ...p,
+        memberCount: Number(p.memberCount || prev.memberCount || 1),
+        threadCount: Number(p.threadCount || 0)
+      });
+    }
+    setProjects([...map.values()]);
   };
+
+  const openInviteModal = async (p: any) => {
+    setInviteProj(p);
+    setLastInviteUrl("");
+    setInvList([]);
+    const d = await api({ action: "project_invite_list", projectId: p.id });
+    if (d && d.success !== false) setInvList(Array.isArray(d.invites) ? d.invites : []);
+  };
+
+  const createInviteLink = async () => {
+    if (!inviteProj || invBusy) return;
+    setInvBusy(true);
+    const d = await api({
+      action: "project_invite_create",
+      projectId: inviteProj.id,
+      role: invRole,
+      maxUses: invMaxUses,
+      ttlHours: invTtlHours
+    });
+    setInvBusy(false);
+    if (d && d.success !== false && d.invite?.token) {
+      const url = d.invite.inviteUrl || d.invite.url || `${window.location.origin}/app?invite=${encodeURIComponent(d.invite.token)}`;
+      setLastInviteUrl(url);
+      toast("Invite URL ready — copy & share with friends!", "ok");
+      const listRes = await api({ action: "project_invite_list", projectId: inviteProj.id });
+      if (listRes && listRes.success !== false) setInvList(Array.isArray(listRes.invites) ? listRes.invites : []);
+    } else {
+      toast(d?.error || "Could not create invite link", "err");
+    }
+  };
+
+  const revokeInvite = async (token: string) => {
+    if (!inviteProj) return;
+    const d = await api({ action: "project_invite_revoke", projectId: inviteProj.id, token });
+    if (d && d.success !== false) {
+      setInvList((prev) => prev.filter((x) => x.token !== token));
+      if (lastInviteUrl.includes(token)) setLastInviteUrl("");
+      toast("Invite link revoked", "info");
+    } else {
+      toast(d?.error || "Revoke failed", "err");
+    }
+  };
+
+  const copyShareUrl = async (url: string, label = "Invite URL copied") => {
+    await copyText(url);
+    setCopiedUrl(url);
+    toast(label, "ok");
+    setTimeout(() => setCopiedUrl(null), 1600);
+  };
+
+  const openGroupStudio = async (p: any, initialTab: "chat" | "members" | "settings" = "chat") => {
+    setGroupProj(p);
+    setGroupTab(initialTab);
+    setGroupMsgs([]);
+    setActiveThread(null);
+    const [setRes, memRes, thrRes] = await Promise.all([
+      api({ action: "project_settings_get", projectId: p.id }),
+      api({ action: "project_members_list", projectId: p.id }),
+      api({ action: "group_thread_list", projectId: p.id })
+    ]);
+    if (setRes && setRes.success !== false) {
+      setGrpRole(setRes.role || p.role || "owner");
+      setGrpSettings({
+        name: setRes.project?.name || p.name || "",
+        description: setRes.project?.description || p.description || "",
+        instructions: setRes.project?.instructions || p.instructions || "",
+        defaultStyle: setRes.settings?.defaultStyle || setRes.project?.defaultStyle || "normal",
+        aiAutoReply: setRes.settings?.aiAutoReply !== false,
+        memoryEnabled: setRes.settings?.memoryEnabled !== false,
+        allowInviteEditors: setRes.settings?.allowInviteEditors !== false,
+        maxMembers: Number(setRes.settings?.maxMembers || 25)
+      });
+    }
+    if (memRes && memRes.success !== false) setMembers(Array.isArray(memRes.members) ? memRes.members : []);
+    const tList = Array.isArray(thrRes?.threads) ? thrRes.threads : [];
+    setThreads(tList);
+    if (tList[0]) {
+      setActiveThread(tList[0]);
+      const mRes = await api({ action: "group_thread_messages", projectId: p.id, threadId: tList[0].id });
+      setGroupMsgs(Array.isArray(mRes?.messages) ? mRes.messages : []);
+    }
+  };
+
+  const createGroupThread = async () => {
+    if (!groupProj || !newThreadTitle.trim()) return;
+    const d = await api({ action: "group_thread_create", projectId: groupProj.id, title: newThreadTitle.trim() });
+    if (d && d.success !== false && d.thread) {
+      setNewThreadTitle("");
+      setThreads((prev) => [d.thread, ...prev]);
+      setActiveThread(d.thread);
+      setGroupMsgs([]);
+      toast("Group thread created", "ok");
+    } else {
+      toast(d?.error || "Could not create thread", "err");
+    }
+  };
+
+  const selectGroupThread = async (thr: any) => {
+    if (!groupProj) return;
+    setActiveThread(thr);
+    const mRes = await api({ action: "group_thread_messages", projectId: groupProj.id, threadId: thr.id });
+    setGroupMsgs(Array.isArray(mRes?.messages) ? mRes.messages : []);
+  };
+
+  const sendGroupMsg = async () => {
+    if (!groupProj || !activeThread || !groupDraft.trim() || groupBusy) return;
+    setGroupBusy(true);
+    const text = groupDraft.trim();
+    setGroupDraft("");
+    const d = await api({ action: "group_thread_send", projectId: groupProj.id, threadId: activeThread.id, message: text });
+    setGroupBusy(false);
+    if (d && d.success !== false) {
+      setGroupMsgs((prev) => [
+        ...prev,
+        ...(d.userMessage ? [d.userMessage] : []),
+        ...(d.assistantMessage ? [d.assistantMessage] : [])
+      ]);
+    } else {
+      setGroupDraft(text);
+      toast(d?.error || "Send failed", "err");
+    }
+  };
+
+  const saveGroupSettings = async () => {
+    if (!groupProj) return;
+    const d = await api({ action: "project_settings_update", projectId: groupProj.id, ...grpSettings });
+    if (d && d.success !== false) {
+      toast("Group settings saved", "ok");
+      void loadProjects();
+    } else {
+      toast(d?.error || "Save failed", "err");
+    }
+  };
+
   const loadWikis = async () => {
     const d = await api({ action: "wiki_list" });
     if (d?.success === false) toast(d.error || "Failed to load wikis", "err");
@@ -86,12 +264,12 @@ export function LibraryView({ onOpenArtifact, onUseProject, toast }: Props) {
         <div className="nx-page-header">
           <div>
             <h1 className="nx-page-title">Library</h1>
-            <p className="nx-page-desc">Projects &amp; collaboration, Living Wikis, table-aware RAG docs, live stateful apps, and memory control.</p>
+            <p className="nx-page-desc">Shared Group Chats with invite links, Living Wikis, table-aware RAG docs, live stateful apps, and memory control.</p>
           </div>
         </div>
 
         <div className="nx-subtabs">
-          <button className={`nx-subtab${tab === "projects" ? " active" : ""}`} onClick={() => { setTab("projects"); void loadProjects(); }}>Projects</button>
+          <button className={`nx-subtab${tab === "projects" ? " active" : ""}`} onClick={() => { setTab("projects"); void loadProjects(); }}>Projects &amp; Groups</button>
           <button className={`nx-subtab${tab === "wikis" ? " active" : ""}`} onClick={() => { setTab("wikis"); void loadWikis(); }}>Living Wikis</button>
           <button className={`nx-subtab${tab === "rag" ? " active" : ""}`} onClick={() => { setTab("rag"); void loadRag(); }}>RAG Docs</button>
           <button className={`nx-subtab${tab === "apps" ? " active" : ""}`} onClick={() => { setTab("apps"); void loadApps(); }}>Live Apps &amp; Studio</button>
@@ -101,48 +279,401 @@ export function LibraryView({ onOpenArtifact, onUseProject, toast }: Props) {
         {tab === "projects" && (
           <div className="nx-grid-2">
             <div className="nx-panel">
-              <h3><FolderKanban size={15} color="var(--accent)" /> Create Project</h3>
-              <input className="nx-input" placeholder="Project name" value={projName} onChange={(e) => setProjName(e.target.value)} />
-              <textarea className="nx-textarea" placeholder="System instructions / goals" value={projDesc} onChange={(e) => setProjDesc(e.target.value)} />
+              <h3><FolderKanban size={15} color="var(--accent)" /> Create Project / Group Chat</h3>
+              <input className="nx-input" placeholder="Group or project name" value={projName} onChange={(e) => setProjName(e.target.value)} />
+              <textarea className="nx-textarea" placeholder="Shared AI instructions / goals" value={projDesc} onChange={(e) => setProjDesc(e.target.value)} />
               <button className="nx-btn primary" onClick={async () => {
                 if (!projName.trim()) return toast("Name required", "err");
                 const d = await api({ action: "project_create", name: projName.trim(), instructions: projDesc.trim() });
-                if (d.success !== false) { setProjName(""); setProjDesc(""); toast("Project created", "ok"); void loadProjects(); }
+                if (d.success !== false) { setProjName(""); setProjDesc(""); toast("Group workspace created", "ok"); void loadProjects(); }
                 else toast(d.error || "Failed", "err");
               }}><Plus size={14} /> Create</button>
-              <div className="nx-row" style={{ marginTop: 8 }}>
-                <input className="nx-input" style={{ flex: 1 }} placeholder="Join invite code…" value={inviteCode} onChange={(e) => setInviteCode(e.target.value)} />
+              <div className="nx-row" style={{ marginTop: 8, gap: 8 }}>
+                <input
+                  className="nx-input"
+                  style={{ flex: 1 }}
+                  placeholder="Paste invite URL or code…"
+                  value={inviteCode}
+                  onChange={(e) => setInviteCode(e.target.value)}
+                />
                 <button className="nx-btn sm" onClick={async () => {
-                  const d = await api({ action: "project_invite_join", token: inviteCode.trim(), code: inviteCode.trim() });
-                  toast(d.success !== false ? "Joined project!" : d.error || "Join failed", d.success !== false ? "ok" : "err");
-                  void loadProjects();
+                  const raw = inviteCode.trim();
+                  const tokenMatch = raw.match(/[?&]invite=([^&#]+)/);
+                  const token = tokenMatch ? decodeURIComponent(tokenMatch[1]) : raw;
+                  const d = await api({ action: "project_invite_join", token, code: token });
+                  if (d.success !== false) {
+                    setInviteCode("");
+                    toast(`Joined ${d.projectName || "group chat"}!`, "ok");
+                    void loadProjects();
+                  } else {
+                    toast(d.error || "Join failed", "err");
+                  }
                 }}>Join</button>
               </div>
             </div>
             <div className="nx-panel">
               <div className="nx-row" style={{ justifyContent: "space-between" }}>
-                <h3>Your Projects ({projects.length})</h3>
+                <h3>Your Groups &amp; Projects ({projects.length})</h3>
                 <button className="nx-btn sm" onClick={() => void loadProjects()}><RefreshCw size={13} /> Refresh</button>
               </div>
               {projects.map((p) => (
-                <div className="nx-item-card" key={p.id}>
-                  <div className="nx-row" style={{ justifyContent: "space-between" }}>
-                    <strong>{p.name}</strong>
-                    <div className="nx-row" style={{ gap: 4 }}>
-                      {onUseProject && (
-                        <button className="nx-chip" onClick={() => onUseProject(p.id, p.name)}><MessageSquare size={11} /> Use in Chat</button>
-                      )}
-                      <button className="nx-icon-btn" title="Create invite" onClick={async () => {
-                        const d = await api({ action: "project_invite_create", projectId: p.id });
-                        toast(d.invite?.token || d.invite?.code ? `Invite: ${d.invite?.token || d.invite?.code}` : d.error || "Created", d.success !== false ? "ok" : "err");
-                      }}><Share2 size={14} /></button>
-                      <button className="nx-icon-btn" title="Delete" onClick={() => api({ action: "project_delete", projectId: p.id }).then(() => void loadProjects())}><Trash2 size={14} /></button>
+                <div className="nx-item-card nx-grp-card" key={p.id}>
+                  <div className="nx-row" style={{ justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div className="nx-row" style={{ gap: 6, flexWrap: "wrap" }}>
+                        <strong>{p.name}</strong>
+                        <span className="nx-badge ok"><Users size={10.5} /> {p.memberCount || 1}{p.settings?.maxMembers ? `/${p.settings.maxMembers}` : ""}</span>
+                        {p.role && <span className="nx-badge">{p.role}</span>}
+                      </div>
+                      <div className="nx-muted" style={{ fontSize: 12, marginTop: 3 }}>
+                        {p.instructions || p.description || "Shared memory & multi-user group chat"}
+                      </div>
                     </div>
                   </div>
-                  <div className="nx-muted">{p.instructions || p.description || "Shared workspace"}</div>
+                  <div className="nx-row" style={{ gap: 6, flexWrap: "wrap", marginTop: 8 }}>
+                    <button className="nx-btn sm primary" onClick={() => void openGroupStudio(p, "chat")}>
+                      <MessageSquare size={12} /> Group Chat
+                    </button>
+                    <button className="nx-btn sm" onClick={() => void openInviteModal(p)}>
+                      <Link2 size={12} /> Invite Link
+                    </button>
+                    <button className="nx-btn sm" onClick={() => void openGroupStudio(p, "members")}>
+                      <Users size={12} /> Members
+                    </button>
+                    <button className="nx-btn sm" onClick={() => void openGroupStudio(p, "settings")}>
+                      <Settings size={12} /> Settings
+                    </button>
+                    {onUseProject && (
+                      <button className="nx-chip" onClick={() => onUseProject(p.id, p.name)}>Use in Chat</button>
+                    )}
+                    {p.role === "owner" && (
+                      <button className="nx-icon-btn" title="Delete" onClick={() => api({ action: "project_delete", projectId: p.id }).then(() => void loadProjects())}><Trash2 size={14} /></button>
+                    )}
+                  </div>
                 </div>
               ))}
-              {!projects.length && <div className="nx-empty">Create your first project workspace to share system instructions across chats.</div>}
+              {!projects.length && <div className="nx-empty">Create your first shared group workspace to invite friends via link with shared AI memory.</div>}
+            </div>
+          </div>
+        )}
+
+        {/* Invite Link Modal */}
+        {inviteProj && (
+          <div className="nx-modal-bg" onClick={() => setInviteProj(null)}>
+            <div className="nx-modal nx-grp-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Invite friends">
+              <div className="nx-tg-modal-head">
+                <div className="nx-row-nowrap" style={{ gap: 10 }}>
+                  <div className="nx-tg-logo-ring sm"><Link2 size={17} color="var(--accent)" /></div>
+                  <div>
+                    <strong style={{ fontSize: 15 }}>Invite Friends — {inviteProj.name}</strong>
+                    <div className="nx-muted" style={{ fontSize: 12 }}>Generate a shareable group chat link</div>
+                  </div>
+                </div>
+                <button className="nx-icon-btn" onClick={() => setInviteProj(null)}><X size={16} /></button>
+              </div>
+              <div className="nx-tg-modal-body">
+                <div className="nx-grp-inv-controls">
+                  <label className="nx-col" style={{ gap: 4, flex: 1 }}>
+                    <span className="nx-muted" style={{ fontSize: 11.5 }}>Role</span>
+                    <select className="nx-select" value={invRole} onChange={(e) => setInvRole(e.target.value as "editor" | "viewer")}>
+                      <option value="editor">Editor (can chat)</option>
+                      <option value="viewer">Viewer (read-only)</option>
+                    </select>
+                  </label>
+                  <label className="nx-col" style={{ gap: 4, flex: 1 }}>
+                    <span className="nx-muted" style={{ fontSize: 11.5 }}>Max uses</span>
+                    <select className="nx-select" value={invMaxUses} onChange={(e) => setInvMaxUses(Number(e.target.value))}>
+                      {[1, 5, 10, 25, 100].map((n) => <option key={n} value={n}>{n} {n === 1 ? "friend" : "friends"}</option>)}
+                    </select>
+                  </label>
+                  <label className="nx-col" style={{ gap: 4, flex: 1 }}>
+                    <span className="nx-muted" style={{ fontSize: 11.5 }}>Expires in</span>
+                    <select className="nx-select" value={invTtlHours} onChange={(e) => setInvTtlHours(Number(e.target.value))}>
+                      <option value={24}>24 hours</option>
+                      <option value={72}>3 days</option>
+                      <option value={168}>7 days</option>
+                      <option value={720}>30 days</option>
+                    </select>
+                  </label>
+                </div>
+
+                <button className="nx-btn primary" disabled={invBusy} onClick={() => void createInviteLink()}>
+                  <Plus size={14} /> {invBusy ? "Generating…" : "Generate Invite URL"}
+                </button>
+
+                {lastInviteUrl && (
+                  <div className="nx-grp-url-box">
+                    <div className="nx-grp-url-text">{lastInviteUrl}</div>
+                    <div className="nx-row" style={{ gap: 6, flexWrap: "wrap" }}>
+                      <button className="nx-btn sm primary" onClick={() => void copyShareUrl(lastInviteUrl)}>
+                        {copiedUrl === lastInviteUrl ? <><Check size={12} /> Copied</> : <><Copy size={12} /> Copy URL</>}
+                      </button>
+                      {typeof navigator !== "undefined" && "share" in navigator && (
+                        <button
+                          className="nx-btn sm"
+                          onClick={() => void navigator.share({ title: `Join ${inviteProj.name} on NEXUS`, text: `Join my NEXUS group chat "${inviteProj.name}"`, url: lastInviteUrl }).catch(() => {})}
+                        >
+                          <Share2 size={12} /> Share
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {invList.length > 0 && (
+                  <div className="nx-col" style={{ gap: 7 }}>
+                    <div className="nx-tg-section-label">Active Invite Links ({invList.filter((x) => !x.expired).length})</div>
+                    <div className="nx-col" style={{ gap: 6, maxHeight: 190, overflowY: "auto" }}>
+                      {invList.map((inv) => (
+                        <div key={inv.token} className={`nx-grp-inv-row${inv.expired ? " expired" : ""}`}>
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div className="nx-row" style={{ gap: 6 }}>
+                              <code style={{ fontSize: 11.2 }}>{inv.token.slice(0, 14)}…</code>
+                              <span className="nx-badge">{inv.role}</span>
+                              <span className={`nx-badge${inv.expired ? " err" : " ok"}`}>{inv.uses}/{inv.maxUses} used</span>
+                            </div>
+                            <div className="nx-muted" style={{ fontSize: 11 }}>
+                              {inv.expired ? "Expired / full" : `Expires ${new Date(inv.expiresAt).toLocaleDateString()}`}
+                            </div>
+                          </div>
+                          <div className="nx-row-nowrap" style={{ gap: 4 }}>
+                            {!inv.expired && (
+                              <button className="nx-icon-btn" title="Copy URL" onClick={() => void copyShareUrl(inv.inviteUrl)}>
+                                <Copy size={13} />
+                              </button>
+                            )}
+                            <button className="nx-icon-btn" title="Revoke" onClick={() => void revokeInvite(inv.token)}>
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Group Chat Studio Modal (Chat / Members / Settings) */}
+        {groupProj && (
+          <div className="nx-modal-bg" onClick={() => setGroupProj(null)}>
+            <div className="nx-modal nx-grp-studio" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={groupProj.name}>
+              <div className="nx-tg-modal-head">
+                <div className="nx-row-nowrap" style={{ gap: 10 }}>
+                  <div className="nx-tg-logo-ring sm"><Users size={17} color="var(--accent)" /></div>
+                  <div>
+                    <div className="nx-row" style={{ gap: 7 }}>
+                      <strong style={{ fontSize: 15 }}>{grpSettings.name || groupProj.name}</strong>
+                      <span className="nx-badge ok">{members.length || 1}/{grpSettings.maxMembers || 25} users</span>
+                    </div>
+                    <div className="nx-muted" style={{ fontSize: 11.8 }}>
+                      {grpSettings.aiAutoReply ? "AI auto-replies to every turn" : "AI replies when @nexus is mentioned"}
+                    </div>
+                  </div>
+                </div>
+                <div className="nx-row-nowrap" style={{ gap: 6 }}>
+                  <button className="nx-btn sm" onClick={() => void openInviteModal(groupProj)}><Link2 size={12} /> Invite</button>
+                  <button className="nx-icon-btn" onClick={() => setGroupProj(null)}><X size={16} /></button>
+                </div>
+              </div>
+
+              <div className="nx-subtabs" style={{ padding: "0 16px" }}>
+                <button className={`nx-subtab${groupTab === "chat" ? " active" : ""}`} onClick={() => setGroupTab("chat")}>Group Chat ({threads.length})</button>
+                <button className={`nx-subtab${groupTab === "members" ? " active" : ""}`} onClick={() => setGroupTab("members")}>Members ({members.length || 1})</button>
+                <button className={`nx-subtab${groupTab === "settings" ? " active" : ""}`} onClick={() => setGroupTab("settings")}>Settings</button>
+              </div>
+
+              <div className="nx-grp-studio-body">
+                {groupTab === "chat" && (
+                  <div className="nx-col" style={{ gap: 10, height: "100%" }}>
+                    <div className="nx-row" style={{ gap: 6, flexWrap: "wrap" }}>
+                      {threads.map((t) => (
+                        <button key={t.id} className={`nx-chip${activeThread?.id === t.id ? " active" : ""}`} onClick={() => void selectGroupThread(t)}>
+                          {t.title}
+                        </button>
+                      ))}
+                      <input
+                        className="nx-input"
+                        style={{ maxWidth: 170, height: 32, fontSize: 12 }}
+                        placeholder="New thread title…"
+                        value={newThreadTitle}
+                        onChange={(e) => setNewThreadTitle(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === "Enter") void createGroupThread(); }}
+                      />
+                      <button className="nx-btn sm" onClick={() => void createGroupThread()}><Plus size={12} /> Thread</button>
+                    </div>
+
+                    {activeThread ? (
+                      <>
+                        <div className="nx-grp-msgs">
+                          {groupMsgs.length === 0 && <div className="nx-muted" style={{ fontSize: 12.5, padding: 12 }}>Start chatting with your friends and NEXUS inside “{activeThread.title}”.</div>}
+                          {groupMsgs.map((m: any) => {
+                            const isAi = m.role === "assistant";
+                            return (
+                              <div key={m.id} className={`nx-grp-msg${isAi ? " ai" : ""}`}>
+                                <div className="nx-grp-msg-head">
+                                  <strong>{isAi ? "NEXUS" : (m.sender_name || m.senderName || m.user_id || "Member")}</strong>
+                                  <span>{m.created_at || m.createdAt ? new Date(m.created_at || m.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""}</span>
+                                </div>
+                                <div className="nx-grp-msg-body">
+                                  {isAi ? <Markdown text={m.content} toast={toast} /> : m.content}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                        <div className="nx-row-nowrap" style={{ gap: 8 }}>
+                          <button type="button" className="nx-chip" onClick={() => setGroupDraft((d) => `${d ? d + " " : ""}@nexus `)}>@nexus</button>
+                          <input
+                            className="nx-input"
+                            style={{ flex: 1, height: 38 }}
+                            placeholder={grpSettings.aiAutoReply ? "Message group & NEXUS…" : "Message group (mention @nexus for AI)…"}
+                            value={groupDraft}
+                            onChange={(e) => setGroupDraft(e.target.value)}
+                            onKeyDown={(e) => { if (e.key === "Enter") void sendGroupMsg(); }}
+                          />
+                          <button className="nx-btn sm primary" disabled={groupBusy || !groupDraft.trim()} onClick={() => void sendGroupMsg()}>
+                            <Send size={13} /> {groupBusy ? "…" : "Send"}
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="nx-empty">Create your first group thread above to start chatting together!</div>
+                    )}
+                  </div>
+                )}
+
+                {groupTab === "members" && (
+                  <div className="nx-col" style={{ gap: 9 }}>
+                    {members.map((mem: any) => {
+                      const mid = mem.user_id || mem.userId;
+                      const mRole = mem.role || "editor";
+                      return (
+                        <div key={mid} className="nx-grp-mem-row">
+                          <div className="nx-tg-avatar sm">{String(mid || "U").slice(0, 1).toUpperCase()}</div>
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontWeight: 600, fontSize: 13, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{mid}</div>
+                            <div className="nx-muted" style={{ fontSize: 11.2 }}>
+                              {mem.joined_at || mem.joinedAt ? `Joined ${new Date(mem.joined_at || mem.joinedAt).toLocaleDateString()}` : "Active member"}
+                            </div>
+                          </div>
+                          {grpRole === "owner" && mRole !== "owner" ? (
+                            <div className="nx-row-nowrap" style={{ gap: 6 }}>
+                              <select
+                                className="nx-select"
+                                style={{ height: 30, fontSize: 11.5 }}
+                                value={mRole}
+                                onChange={async (e) => {
+                                  const nextRole = e.target.value;
+                                  const d = await api({ action: "project_member_role", projectId: groupProj.id, memberUserId: mid, role: nextRole });
+                                  if (d?.success !== false) {
+                                    setMembers((prev) => prev.map((x) => ((x.user_id || x.userId) === mid ? { ...x, role: nextRole } : x)));
+                                    toast(`Updated role to ${nextRole}`, "ok");
+                                  }
+                                }}
+                              >
+                                <option value="editor">editor</option>
+                                <option value="viewer">viewer</option>
+                              </select>
+                              <button
+                                className="nx-icon-btn"
+                                title="Remove member"
+                                onClick={async () => {
+                                  const d = await api({ action: "project_member_remove", projectId: groupProj.id, memberUserId: mid });
+                                  if (d?.success !== false) {
+                                    setMembers((prev) => prev.filter((x) => (x.user_id || x.userId) !== mid));
+                                    toast("Member removed", "info");
+                                    void loadProjects();
+                                  }
+                                }}
+                              >
+                                <UserMinus size={14} />
+                              </button>
+                            </div>
+                          ) : (
+                            <span className={`nx-badge${mRole === "owner" ? " accent" : ""}`}>{mRole}</span>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {!members.length && <div className="nx-empty">Only you are in this group so far — click <strong>Invite</strong> to share a link!</div>}
+                  </div>
+                )}
+
+                {groupTab === "settings" && (
+                  <div className="nx-col" style={{ gap: 11 }}>
+                    <label className="nx-col" style={{ gap: 4 }}>
+                      <span className="nx-muted" style={{ fontSize: 12 }}>Group Name</span>
+                      <input className="nx-input" value={grpSettings.name} onChange={(e) => setGrpSettings((s: any) => ({ ...s, name: e.target.value }))} />
+                    </label>
+                    <label className="nx-col" style={{ gap: 4 }}>
+                      <span className="nx-muted" style={{ fontSize: 12 }}>Description</span>
+                      <input className="nx-input" value={grpSettings.description} onChange={(e) => setGrpSettings((s: any) => ({ ...s, description: e.target.value }))} />
+                    </label>
+                    <label className="nx-col" style={{ gap: 4 }}>
+                      <span className="nx-muted" style={{ fontSize: 12 }}>Shared AI Instructions</span>
+                      <textarea className="nx-textarea" rows={3} value={grpSettings.instructions} onChange={(e) => setGrpSettings((s: any) => ({ ...s, instructions: e.target.value }))} />
+                    </label>
+                    <div className="nx-grp-inv-controls">
+                      <label className="nx-col" style={{ gap: 4, flex: 1 }}>
+                        <span className="nx-muted" style={{ fontSize: 12 }}>Default AI Style</span>
+                        <select className="nx-select" value={grpSettings.defaultStyle} onChange={(e) => setGrpSettings((s: any) => ({ ...s, defaultStyle: e.target.value }))}>
+                          <option value="normal">Normal</option>
+                          <option value="concise">Concise</option>
+                          <option value="developer">Developer</option>
+                          <option value="study">Study</option>
+                          <option value="formal">Formal</option>
+                        </select>
+                      </label>
+                      <label className="nx-col" style={{ gap: 4, flex: 1 }}>
+                        <span className="nx-muted" style={{ fontSize: 12 }}>Max Members ({grpSettings.maxMembers})</span>
+                        <input
+                          type="number"
+                          className="nx-input"
+                          min={2}
+                          max={100}
+                          disabled={grpRole !== "owner"}
+                          value={grpSettings.maxMembers}
+                          onChange={(e) => setGrpSettings((s: any) => ({ ...s, maxMembers: Number(e.target.value) || 25 }))}
+                        />
+                      </label>
+                    </div>
+                    <div className="nx-tg-toggles">
+                      <button type="button" className="nx-tg-toggle-row" onClick={() => setGrpSettings((s: any) => ({ ...s, aiAutoReply: !s.aiAutoReply }))}>
+                        <div>
+                          <div className="nx-tg-toggle-title">AI Auto-Reply</div>
+                          <div className="nx-tg-toggle-desc">When off, NEXUS only replies when someone writes @nexus.</div>
+                        </div>
+                        <span className={`nx-tg-switch${grpSettings.aiAutoReply ? " on" : ""}`}><span /></span>
+                      </button>
+                      <button type="button" className="nx-tg-toggle-row" onClick={() => setGrpSettings((s: any) => ({ ...s, memoryEnabled: !s.memoryEnabled }))}>
+                        <div>
+                          <div className="nx-tg-toggle-title">Shared Group Memory</div>
+                          <div className="nx-tg-toggle-desc">Remember the multi-user conversation context across turns.</div>
+                        </div>
+                        <span className={`nx-tg-switch${grpSettings.memoryEnabled ? " on" : ""}`}><span /></span>
+                      </button>
+                      <button
+                        type="button"
+                        className="nx-tg-toggle-row"
+                        disabled={grpRole !== "owner"}
+                        onClick={() => setGrpSettings((s: any) => ({ ...s, allowInviteEditors: !s.allowInviteEditors }))}
+                      >
+                        <div>
+                          <div className="nx-tg-toggle-title">Allow Editors to Invite</div>
+                          <div className="nx-tg-toggle-desc">When off, only the group owner can create invite URLs.</div>
+                        </div>
+                        <span className={`nx-tg-switch${grpSettings.allowInviteEditors ? " on" : ""}`}><span /></span>
+                      </button>
+                    </div>
+                    <div className="nx-row" style={{ justifyContent: "flex-end" }}>
+                      <button className="nx-btn primary" onClick={() => void saveGroupSettings()}>Save Group Settings</button>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )}

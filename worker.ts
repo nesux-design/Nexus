@@ -228,6 +228,7 @@ import {
   fuzzyMatchTelegramContacts,
   parseTelegramChatIntent
 } from "./features/telegram-contacts.js";
+import { buildConnectorVisual } from "./features/connector-visuals.js";
 import {
   handleTerminalStatus,
   handleTerminalExec,
@@ -353,6 +354,11 @@ import {
 } from "./features/claude-agent-ops.js";
 import {
   handleProjectInviteCreate,
+  handleProjectInviteList,
+  handleProjectInviteRevoke,
+  handleProjectInvitePreview,
+  handleProjectSettingsGet,
+  handleProjectSettingsUpdate,
   handleProjectInviteJoin,
   handleProjectSharedList,
   handleProjectMembersList,
@@ -1446,7 +1452,8 @@ async function telegramBridgePost(env2, routePath, payload) {
     const response = await fetch(`${base}${routePath}`, {
       method: "POST",
       headers,
-      body: JSON.stringify(payload || {})
+      body: JSON.stringify(payload || {}),
+      signal: AbortSignal.timeout(28000)
     });
     const text = await response.text();
     let parsed = null;
@@ -1456,7 +1463,11 @@ async function telegramBridgePost(env2, routePath, payload) {
     }
     return { success: false, status: response.status, error: `Bridge HTTP ${response.status}` };
   } catch (error) {
-    return { success: false, error: error.message };
+    const msg = String(error?.message || error || "");
+    if (/abort|timeout/i.test(msg)) {
+      return { success: false, status: 504, error: "Telegram bridge is waking up (timeout). Please retry in a few seconds." };
+    }
+    return { success: false, error: msg || "Bridge network error" };
   }
 }
 async function telegramBridgeHealth(env2) {
@@ -1714,7 +1725,14 @@ async function handleSmartTelegramChat(env2, userId, message) {
   // Bridge v4 /api/telegram/find searches ALL saved GetContacts + 500 dialogs!
   // Fall back to it when local top-100 dialogs cache doesn't have the person.
   if (match.status === "not_found" && lookupQuery && !/^(me|self)$/i.test(lookupQuery)) {
-    const live = await telegramFindContact(sessionString, lookupQuery, env2, userId);
+    let live = await telegramFindContact(sessionString, lookupQuery, env2, userId);
+    const cleanedQ = lookupQuery.replace(/[^\p{L}\p{N}\s@._-]/gu, " ").replace(/\s+/g, " ").trim();
+    if ((!live || live.success === false || !Array.isArray(live.matches) || !live.matches.length) && cleanedQ && cleanedQ !== lookupQuery) {
+      live = await telegramFindContact(sessionString, cleanedQ, env2, userId);
+    }
+    if ((!live || live.success === false || !Array.isArray(live.matches) || !live.matches.length) && cleanedQ.includes(" ")) {
+      live = await telegramFindContact(sessionString, cleanedQ.split(" ")[0], env2, userId);
+    }
     if (live && live.success !== false && Array.isArray(live.matches) && live.matches.length) {
       const merged = mergeTelegramContacts(store.contacts, live.matches, "contacts+dialogs");
       await saveTelegramContactsStore(env2, userId, merged);
@@ -8685,10 +8703,21 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
             const streamMcpSources = (typeof extractMcpSourcesFromResult === "function")
               ? extractMcpSourcesFromResult(mcpResult, 8)
               : [];
+            let streamConnectorVisual = null;
+            try {
+              streamConnectorVisual = buildConnectorVisual({
+                connector: forcedMcp.connector,
+                connectorName: String(forcedMcp.connector_name || forcedMcp.connector || "").replace(/^custom\//i, ""),
+                tool: targetTool,
+                data: mcpResult?.data !== undefined ? mcpResult.data : mcpResult,
+                userMessage: message
+              });
+            } catch {}
             ultra.done(natural, {
               intent: "execute_mcp",
               thinking_steps: steps,
               mcp: { connector: forcedMcp.connector, tool: targetTool, result: mcpResult },
+              ...(streamConnectorVisual ? { connectorVisual: streamConnectorVisual } : {}),
               model: "mcp+llm",
               sources: streamMcpSources,
               presentation: buildPresentationHint(natural, streamMcpSources, null, [])
@@ -11971,6 +12000,16 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       return await handleLiveArtifactDelete(env2, auth, body);
     case "project_invite_create":
       return await handleProjectInviteCreate(env2, auth, body);
+    case "project_invite_list":
+      return await handleProjectInviteList(env2, auth, body);
+    case "project_invite_revoke":
+      return await handleProjectInviteRevoke(env2, auth, body);
+    case "project_invite_preview":
+      return await handleProjectInvitePreview(env2, auth, body);
+    case "project_settings_get":
+      return await handleProjectSettingsGet(env2, auth, body);
+    case "project_settings_update":
+      return await handleProjectSettingsUpdate(env2, auth, body);
     case "project_invite_join":
       return await handleProjectInviteJoin(env2, auth, body);
     case "project_shared_list":
@@ -13107,7 +13146,11 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     await addMessage(env2, ip, auth.userId, sessionId, message, natural, false);
     const _snap = await getUsageSnapshot2026(env2, auth.userId);
     const mcpSources = (typeof extractMcpSourcesFromResult === "function") ? extractMcpSourcesFromResult({ data: combinedData }, 8) : [];
-    return new Response(JSON.stringify({ response: natural, thinking_steps: steps, intent: "execute_mcp", mcp: { connector, tool: toolName, result: mcpResult, steps: mcpTrace.length }, model: "mcp+llm", presentation: buildPresentationHint(natural, mcpSources, null, []), sources: mcpSources, relatedQuestions: [], searchPerformed: false, latency: Date.now() - startTime, streamingAvailable: true, conversationId: typeof conversationId !== "undefined" ? conversationId : null, ...buildSchemaV2Meta(auth, _snap.usage) }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+    let connectorVisual = null;
+    try {
+      connectorVisual = buildConnectorVisual({ connector, connectorName: String(connector || "").replace(/^custom\//i, ""), tool: toolName, data: combinedData, userMessage: message });
+    } catch {}
+    return new Response(JSON.stringify({ response: natural, thinking_steps: steps, intent: "execute_mcp", mcp: { connector, tool: toolName, result: mcpResult, steps: mcpTrace.length }, ...(connectorVisual ? { connectorVisual } : {}), model: "mcp+llm", presentation: buildPresentationHint(natural, mcpSources, null, []), sources: mcpSources, relatedQuestions: [], searchPerformed: false, latency: Date.now() - startTime, streamingAvailable: true, conversationId: typeof conversationId !== "undefined" ? conversationId : null, ...buildSchemaV2Meta(auth, _snap.usage) }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   }
   const chatIsDiscovery = (thinking.action === "general_chat" || thinking.action === "web_search") && isCapabilityDiscoveryQuestion(message);
   let _chatUnifiedDecision = null;

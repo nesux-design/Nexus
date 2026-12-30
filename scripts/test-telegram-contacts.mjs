@@ -172,6 +172,26 @@ test("bridge v4 /find schema (chatId, name, phoneLast4, group/channel), Saved Me
   assert.equal(msgSearch.search, "wifi");
 });
 
+test("parseTelegramChatIntent handles emoji and Unicode contact names like 'Nihal😈😈 Jaiswal'", () => {
+  const readEmoji = parseTelegramChatIntent("Telegram pe Nihal😈😈 Jaiswal ke last messages dikhao");
+  assert.ok(readEmoji, "must parse emoji contact name for read_messages");
+  assert.equal(readEmoji.action, "read_messages");
+  assert.equal(readEmoji.recipientQuery, "Nihal😈😈 Jaiswal");
+  assert.equal(readEmoji.explicitTelegram, true);
+
+  const sendEmoji = parseTelegramChatIntent("Telegram pe Nihal😈😈 Jaiswal ko hi bol do");
+  assert.ok(sendEmoji, "must parse emoji contact name for send_message");
+  assert.equal(sendEmoji.action, "send_message");
+  assert.equal(sendEmoji.recipientQuery, "Nihal😈😈 Jaiswal");
+  assert.equal(sendEmoji.text, "hi");
+
+  const searchEmoji = parseTelegramChatIntent("Telegram pe Nihal😈😈 Jaiswal ke messages me link search karo");
+  assert.ok(searchEmoji, "must parse emoji contact name for in-chat search");
+  assert.equal(searchEmoji.action, "read_messages");
+  assert.equal(searchEmoji.recipientQuery, "Nihal😈😈 Jaiswal");
+  assert.equal(searchEmoji.search, "link");
+});
+
 test("telegram-contacts.js uses zero KV.list() and zero competitor brand names", () => {
   const src = fs.readFileSync(new URL("../features/telegram-contacts.js", import.meta.url), "utf8");
   const codeOnly = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");

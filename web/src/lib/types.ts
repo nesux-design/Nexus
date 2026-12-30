@@ -159,11 +159,14 @@ export interface ChatMessage {
     risk?: string;
   };
   telegramCard?: TelegramActionCardData;
+  connectorVisual?: ConnectorVisualData;
   imageUrl?: string;
   imageMimeType?: string;
   imageProvider?: string;
   attachedImage?: string;
   attachedFileName?: string;
+  attachedFileSize?: number;
+  attachedMimeType?: string;
   invokedTitle?: string;
   activeSkill?: { id: string; name: string };
   diff?: string;
@@ -189,6 +192,34 @@ export interface ChatMessage {
   terminalImages?: Array<{ name: string; dataUrl: string }>;
   terminalFiles?: Array<{ name: string; path: string; size: number; content?: string }>;
   photos?: RealPhotoItem[];
+}
+
+export interface ConnectorVisualSection {
+  id: string;
+  label: string;
+  kind: "pills" | "kv" | "binding";
+  items?: Array<{ label: string; state?: "on" | "off" | "info" }>;
+  rows?: Array<{ key: string; value: string; target?: string }>;
+}
+
+export interface ConnectorVisualEntity {
+  id: string;
+  title: string;
+  subtitle?: string;
+  url?: string | null;
+  metaDots?: Array<{ label: string; value: string; state?: "on" | "off" | "info" }>;
+  sections?: ConnectorVisualSection[];
+}
+
+export interface ConnectorVisualData {
+  connector: string;
+  connectorName: string;
+  tool?: string;
+  dashboardUrl?: string | null;
+  totalEntities?: number;
+  sharedSummary?: { count: number; label: string; items: string[] } | null;
+  cards: ConnectorVisualEntity[];
+  flowNodes?: Array<{ id: string; kind: "entry" | "primary" | "resource" | "service" | "shared"; title: string; subtitle?: string }>;
 }
 
 export interface TelegramCandidate {

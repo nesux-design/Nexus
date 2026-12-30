@@ -520,8 +520,8 @@ export function parseTelegramChatIntent(message, opts = {}) {
   // Search messages inside a friend's chat first (bridge v4 supports `search`)
   if (hasTgWord || telegramConnected) {
     const inChatSearch =
-      text.match(/(?:telegram|tg)?\s*(?:pe|par|me|mein)?\s*([a-zA-Z@][a-zA-Z0-9_.\s-]{1,28}?)\s+(?:ke|ka|ki)\s+(?:telegram\s+|tg\s+)?(?:messages?|msgs?|chat)\s+(?:me|mein)\s+["'“]?([^"'”]+?)["'”]?\s+(?:search|find|dhoondh\w*|dhund\w*)/i) ||
-      text.match(/\bsearch\s+["'“]?([^"'”]+?)["'”]?\s+in\s+(?:my\s+)?([a-zA-Z@][a-zA-Z0-9_.\s-]{1,28}?)(?:'s)?\s+(?:telegram|tg)\s+(?:chat|messages?)/i);
+      text.match(/(?:telegram|tg)?\s*(?:pe|par|me|mein)?\s*([^\n]+?)\s+(?:ke|ka|ki)\s+(?:telegram\s+|tg\s+)?(?:messages?|msgs?|chat)\s+(?:me|mein)\s+["'“]?([^"'”\n]+?)["'”]?\s+(?:search|find|dhoondh\w*|dhund\w*)/i) ||
+      text.match(/\bsearch\s+["'“]?([^"'”\n]+?)["'”]?\s+in\s+(?:my\s+)?([^\n]+?)(?:'s)?\s+(?:telegram|tg)\s+(?:chat|messages?)/i);
     if (inChatSearch) {
       const isQueryFirst = /^search\s+/i.test(text);
       const target = cleanRecipientCandidate(isQueryFirst ? inChatSearch[2] : inChatSearch[1]);
@@ -535,20 +535,20 @@ export function parseTelegramChatIntent(message, opts = {}) {
   // Find / search a friend on Telegram
   if (hasTgWord && !/\b(?:messages?|msgs?)\s+(?:me|mein)\b/i.test(lower)) {
     const findMatch =
-      text.match(/\b(?:find|search|dhoondh\w*|dhund\w*|who\s+is|check)\s+(?:my\s+friend\s+|mere\s+friend\s+|user\s+|contact\s+)?([a-zA-Z@][a-zA-Z0-9_.\s-]{1,35}?)\s+(?:on|in|pe|par)\s+(?:telegram|tg)\b/i) ||
-      text.match(/\b(?:telegram|tg)\s+(?:pe|par|me|mein)\s+([a-zA-Z@][a-zA-Z0-9_.\s-]{1,35}?)\s+(?:ko\s+)?(?:dhoondh\w*|dhund\w*|search|find|hai\s+kya|kaun\s+hai)\b/i);
+      text.match(/\b(?:find|search|dhoondh\w*|dhund\w*|who\s+is|check)\s+(?:my\s+friend\s+|mere\s+friend\s+|user\s+|contact\s+)?([^\n]{1,48}?)\s+(?:on|in|pe|par)\s+(?:telegram|tg)\b/i) ||
+      text.match(/\b(?:telegram|tg)\s+(?:pe|par|me|mein)\s+([^\n]{1,48}?)\s+(?:ko\s+)?(?:dhoondh\w*|dhund\w*|search|find|hai\s+kya|kaun\s+hai)\b/i);
     if (findMatch) {
       const target = cleanRecipientCandidate(findMatch[1]);
       if (target) return { action: "search_contacts", query: target };
     }
   }
 
-  // Read messages from a friend
+  // Read messages from a friend (Unicode/emoji-safe, e.g. "Nihal😈😈 Jaiswal")
   if (hasTgWord || telegramConnected) {
     const readPatterns = [
-      /(?:telegram|tg)\s+(?:pe|par|ke|ka|ki|me|mein)\s+([a-zA-Z@][a-zA-Z0-9_.\s-]{1,32}?)\s+(?:ke|ka|ki|se)\s+(?:last\s+|recent\s+|latest\s+|naye\s+|new\s+)?(?:messages?|msgs?|chats?)/i,
-      /\b([a-zA-Z@][a-zA-Z0-9_.\s-]{1,32}?)\s+(?:ke|ka|ki)\s+(?:last\s+|recent\s+|latest\s+)?(?:telegram|tg)\s+(?:messages?|msgs?|chats?)/i,
-      /(?:show|read|check|get|fetch|dikhao|batao)\s+(?:last\s+|recent\s+|latest\s+)?(?:telegram|tg\s+)?(?:messages?|msgs?|chat)\s+(?:from|with|of)\s+([a-zA-Z@][a-zA-Z0-9_.\s-]{1,32}?)(?:\s+(?:on|in)\s+(?:telegram|tg))?$/i
+      /(?:telegram|tg)\s+(?:pe|par|ke|ka|ki|me|mein)\s+([^\n]{1,56}?)\s+(?:ke|ka|ki|se)\s+(?:last\s+|recent\s+|latest\s+|naye\s+|new\s+)?(?:messages?|msgs?|chats?)/i,
+      /^([^\n]{1,56}?)\s+(?:ke|ka|ki)\s+(?:last\s+|recent\s+|latest\s+)?(?:telegram|tg)\s+(?:messages?|msgs?|chats?)/i,
+      /(?:show|read|check|get|fetch|dikhao|batao)\s+(?:last\s+|recent\s+|latest\s+)?(?:telegram|tg\s+)?(?:messages?|msgs?|chat)\s+(?:from|with|of)\s+([^\n]{1,56}?)(?:\s+(?:on|in)\s+(?:telegram|tg))?$/i
     ];
     for (const rx of readPatterns) {
       const m = text.match(rx);
@@ -561,19 +561,19 @@ export function parseTelegramChatIntent(message, opts = {}) {
     }
   }
 
-  // Send message (English + Hinglish patterns)
+  // Send message (English + Hinglish patterns, Unicode/emoji-safe)
   const sendPatterns = [
-    // "Telegram pe Anju ko hi bol do" / "tg pe Anuj ko message bhejo: kal milte hai"
-    /(?:telegram|tg)\s+(?:pe|par|me|mein)\s+(?:mere\s+friend\s+|my\s+friend\s+)?([a-zA-Z@][a-zA-Z0-9_.\s-]{1,32}?)\s+ko\s+(?:message|msg|text)?\s*(?:bhej(?:o|do|de|na)?|send\s+kar(?:o|do|de)?|bol(?:o|do|de)?|likh(?:o|do|de)?|kah(?:o|do|de)?)?\s*[:\-]?\s*(.+)$/i,
+    // "Telegram pe Anju ko hi bol do" / "tg pe Nihal😈😈 ko message bhejo: kal milte hai"
+    /(?:telegram|tg)\s+(?:pe|par|me|mein)\s+(?:mere\s+friend\s+|my\s+friend\s+)?([^\n]{1,56}?)\s+ko\s+(?:message|msg|text)?\s*(?:bhej(?:o|do|de|na)?|send\s+kar(?:o|do|de)?|bol(?:o|do|de)?|likh(?:o|do|de)?|kah(?:o|do|de)?)?\s*[:\-]?\s*(.+)$/i,
     // "Anju ko telegram pe hi bol do"
-    /^(?:mere\s+friend\s+|my\s+friend\s+)?([a-zA-Z@][a-zA-Z0-9_.\s-]{1,32}?)\s+ko\s+(?:telegram|tg)\s+(?:pe|par|me|mein)\s+(?:message|msg|text)?\s*[:\-]?\s*(.+)$/i,
+    /^(?:mere\s+friend\s+|my\s+friend\s+)?([^\n]{1,56}?)\s+ko\s+(?:telegram|tg)\s+(?:pe|par|me|mein)\s+(?:message|msg|text)?\s*[:\-]?\s*(.+)$/i,
     // "message Anju on telegram saying kal milte hai" / "send hi to Anuj on tg"
-    /\b(?:send|text|dm|msg|message)\s+(?:a\s+message\s+)?(.+?)\s+(?:to)\s+([a-zA-Z@][a-zA-Z0-9_.\s-]{1,32}?)\s+(?:on|via|in)\s+(?:telegram|tg)\b/i,
-    /\b(?:dm|text|msg|message|tell)\s+([a-zA-Z@][a-zA-Z0-9_.\s-]{1,32}?)\s+(?:on|via|in)\s+(?:telegram|tg)\s*(?:saying|that|:|-)?\s*(.+)$/i,
+    /\b(?:send|text|dm|msg|message)\s+(?:a\s+message\s+)?(.+?)\s+(?:to)\s+([^\n]{1,56}?)\s+(?:on|via|in)\s+(?:telegram|tg)\b/i,
+    /\b(?:dm|text|msg|message|tell)\s+([^\n]{1,56}?)\s+(?:on|via|in)\s+(?:telegram|tg)\s*(?:saying|that|:|-)?\s*(.+)$/i,
     // "Anju ko message bhejo: hello" (only when Telegram is connected — resolved strictly against synced friends)
     ...(telegramConnected ? [
-      /^(?:mere\s+friend\s+|my\s+friend\s+)?([a-zA-Z@][a-zA-Z0-9_.\s-]{1,28}?)\s+ko\s+(?:message|msg|text)\s+(?:bhej(?:o|do|de|na)?|send\s+kar(?:o|do|de)?)\s*[:\-]?\s*(.+)$/i,
-      /^(?:mere\s+friend\s+|my\s+friend\s+)?([a-zA-Z@][a-zA-Z0-9_.\s-]{1,28}?)\s+ko\s+["'“](.+?)["'”]\s*(?:bhej(?:o|do|de)?|bol(?:o|do|de)?|send\s+kar(?:o|do)?)?$/i
+      /^(?:mere\s+friend\s+|my\s+friend\s+)?([^\n]{1,48}?)\s+ko\s+(?:message|msg|text)\s+(?:bhej(?:o|do|de|na)?|send\s+kar(?:o|do|de)?)\s*[:\-]?\s*(.+)$/i,
+      /^(?:mere\s+friend\s+|my\s+friend\s+)?([^\n]{1,48}?)\s+ko\s+["'“](.+?)["'”]\s*(?:bhej(?:o|do|de)?|bol(?:o|do|de)?|send\s+kar(?:o|do)?)?$/i
     ] : [])
   ];
 
