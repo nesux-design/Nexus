@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   Activity, BookOpen, CheckCircle2, ChevronDown, ChevronUp, ExternalLink,
-  FileText, KeyRound, MessageSquare, Play, Plug, Plus, RefreshCw,
-  Search, ShieldAlert, Sparkles, Trash2, Unplug, Wrench, X, Zap
+  Eye, EyeOff, FileText, KeyRound, Lock, MessageSquare, Phone, Play, Plug, Plus,
+  RefreshCw, Search, ShieldAlert, ShieldCheck, Sparkles, Trash2, Unplug, User, Wrench, X, Zap
 } from "lucide-react";
 import { api } from "../lib/api";
 import type { ToastFn } from "../lib/types";
@@ -338,12 +338,25 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
 
   // Telegram
   const [tgOut, setTgOut] = useState("");
+  const [tgShowRaw, setTgShowRaw] = useState(false);
   const [tgHandle, setTgHandle] = useState("");
   const [tgQuiet, setTgQuiet] = useState(true);
+  const [tgVoice, setTgVoice] = useState(true);
+  const [tgFollowUps, setTgFollowUps] = useState(true);
+  const [tgBotMeta, setTgBotMeta] = useState<{ pendingFollowUps?: number; webhookSecretConfigured?: boolean; loaded?: boolean }>({});
   const [tgPhone, setTgPhone] = useState("");
   const [tgOtp, setTgOtp] = useState("");
+  const [tgPassword, setTgPassword] = useState("");
+  const [tgShowPass, setTgShowPass] = useState(false);
+  const [tgNeeds2FA, setTgNeeds2FA] = useState(false);
   const [tgOtpSent, setTgOtpSent] = useState(false);
+  const [tgShowRelink, setTgShowRelink] = useState(false);
   const [tgBusy, setTgBusy] = useState(false);
+  const [tgNotice, setTgNotice] = useState<{ kind: "ok" | "err" | "info"; text: string } | null>(null);
+  const [tgProfile, setTgProfile] = useState<{ name?: string; username?: string; phone?: string; id?: string | number } | null>(null);
+  const [tgDialogs, setTgDialogs] = useState<Array<{ id: string | number; title: string; type?: string; unreadCount?: number }>>([]);
+  const [tgUninstallOpen, setTgUninstallOpen] = useState(false);
+  const [tgUninstalling, setTgUninstalling] = useState(false);
 
   const loadMcp = async () => {
     setMcpLoading(true);
@@ -405,23 +418,167 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
     }
   };
 
+  const tgPlugin = useMemo(
+    () => plugins.find((p) => String(p?.id || "").toLowerCase() === "telegram") || null,
+    [plugins]
+  );
+  const tgConnected = Boolean(tgPlugin?.connected);
+
+  const loadTgBotStatus = async () => {
+    const d = await api({ action: "telegram_bot_status" });
+    if (!d || d.success === false) return;
+    const cfg = d.config || {};
+    if (cfg.botHandle) setTgHandle(String(cfg.botHandle));
+    if (typeof cfg.quietInGroups === "boolean") setTgQuiet(cfg.quietInGroups);
+    if (typeof cfg.voiceTranscription === "boolean") setTgVoice(cfg.voiceTranscription);
+    if (typeof cfg.enableFollowUps === "boolean") setTgFollowUps(cfg.enableFollowUps);
+    setTgBotMeta({
+      pendingFollowUps: Number(d.pendingFollowUps || 0),
+      webhookSecretConfigured: Boolean(d.webhookSecretConfigured),
+      loaded: true
+    });
+  };
+
+  const tgSendOtp = async () => {
+    const phone = tgPhone.trim();
+    if (!phone) return;
+    setTgBusy(true);
+    setTgNotice(null);
+    const d = await api({ action: "execute_plugin", app: "telegram", pluginAction: "init", params: { phone } });
+    setTgBusy(false);
+    setTgOut(JSON.stringify(d, null, 2));
+    if (d?.success !== false) {
+      setTgOtpSent(true);
+      setTgNotice({ kind: "ok", text: "Verification code sent — check your Telegram app messages." });
+      toast("OTP requested — check your Telegram app", "ok");
+    } else {
+      const msg = d?.error || "Could not send Telegram OTP (check bridge URL/secret).";
+      setTgNotice({ kind: "err", text: msg });
+      toast(msg, "err");
+    }
+  };
+
+  const tgVerifyOtp = async () => {
+    const phone = tgPhone.trim();
+    const otp = tgOtp.trim();
+    if (!phone || !otp) return;
+    setTgBusy(true);
+    setTgNotice(null);
+    const params: Record<string, string> = { phone, otp };
+    if (tgPassword.trim()) params.password = tgPassword.trim();
+    const d = await api({ action: "execute_plugin", app: "telegram", pluginAction: "verify", params });
+    setTgBusy(false);
+    setTgOut(JSON.stringify(d, null, 2));
+    if (d?.success !== false && d?.sessionString) {
+      setTgOtp("");
+      setTgPassword("");
+      setTgOtpSent(false);
+      setTgNeeds2FA(false);
+      setTgShowRelink(false);
+      setTgNotice({ kind: "ok", text: "Telegram account linked securely to your NEXUS vault." });
+      toast("Telegram account linked successfully", "ok");
+      void loadPlugins();
+      void loadMcp();
+    } else {
+      const errText = String(d?.error || "OTP verification failed");
+      if (/2fa|password|SESSION_PASSWORD_NEEDED/i.test(errText)) {
+        setTgNeeds2FA(true);
+        setTgNotice({ kind: "info", text: "Two-step verification enabled on this account — enter your Telegram 2FA password below and verify again." });
+      } else {
+        setTgNotice({ kind: "err", text: errText });
+      }
+      toast(errText, "err");
+    }
+  };
+
+  const tgCheckProfile = async () => {
+    setTgBusy(true);
+    setTgNotice(null);
+    const d = await api({ action: "execute_plugin", app: "telegram", pluginAction: "get_me", params: {} });
+    setTgBusy(false);
+    setTgOut(JSON.stringify(d, null, 2));
+    if (d?.success !== false) {
+      const me = d?.user || d?.me || d?.data || d;
+      const fullName = [me?.firstName || me?.first_name, me?.lastName || me?.last_name].filter(Boolean).join(" ") || me?.name || "";
+      setTgProfile({
+        name: fullName || "Telegram User",
+        username: me?.username ? `@${String(me.username).replace(/^@/, "")}` : undefined,
+        phone: me?.phone ? String(me.phone) : undefined,
+        id: me?.id
+      });
+      setTgNotice({ kind: "ok", text: "Live Telegram session verified." });
+    } else {
+      setTgNotice({ kind: "err", text: d?.error || "Could not verify Telegram profile." });
+      toast(d?.error || "Profile check failed", "err");
+    }
+  };
+
+  const tgLoadDialogs = async () => {
+    setTgBusy(true);
+    setTgNotice(null);
+    const d = await api({ action: "execute_plugin", app: "telegram", pluginAction: "get_chats", params: {} });
+    setTgBusy(false);
+    setTgOut(JSON.stringify(d, null, 2));
+    if (d?.success !== false) {
+      const raw = d?.dialogs || d?.chats || d?.items || d?.data || [];
+      const list = Array.isArray(raw) ? raw : [];
+      setTgDialogs(list.slice(0, 12).map((c: any, idx: number) => ({
+        id: c?.id ?? c?.chatId ?? idx,
+        title: String(c?.title || c?.name || c?.username || `Chat ${idx + 1}`),
+        type: c?.type || (c?.isGroup ? "group" : c?.isChannel ? "channel" : "chat"),
+        unreadCount: Number(c?.unreadCount || c?.unread || 0)
+      })));
+      setTgNotice({ kind: "ok", text: list.length ? `Loaded ${list.length} recent chats.` : "Session active — no recent chats returned." });
+    } else {
+      setTgNotice({ kind: "err", text: d?.error || "Could not load Telegram chats." });
+      toast(d?.error || "Failed to load chats", "err");
+    }
+  };
+
+  const tgDisconnect = async () => {
+    setTgUninstalling(true);
+    const d = await api({ action: "integration_disconnect", app: "telegram" });
+    setTgUninstalling(false);
+    setTgOut(JSON.stringify(d, null, 2));
+    if (d?.success !== false) {
+      setTgUninstallOpen(false);
+      setTgProfile(null);
+      setTgDialogs([]);
+      setTgOtp("");
+      setTgPassword("");
+      setTgOtpSent(false);
+      setTgNeeds2FA(false);
+      setTgShowRelink(false);
+      setTgNotice({ kind: "info", text: "Telegram disconnected and session removed from NEXUS." });
+      toast("Telegram uninstalled from NEXUS", "ok");
+      void loadPlugins();
+      void loadMcp();
+    } else {
+      const msg = d?.error || "Could not disconnect Telegram.";
+      setTgNotice({ kind: "err", text: msg });
+      toast(msg, "err");
+    }
+  };
+
   useEffect(() => {
     void loadMcp();
     void loadCustoms();
     void loadPlugins();
+    void loadTgBotStatus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshSignal]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (toolsModal) setToolsModal(null);
+      if (tgUninstallOpen && !tgUninstalling) setTgUninstallOpen(false);
+      else if (toolsModal) setToolsModal(null);
       else if (credEdit) setCredEdit(null);
       else if (setupModal) setSetupModal(null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [toolsModal, credEdit, setupModal]);
+  }, [toolsModal, credEdit, setupModal, tgUninstallOpen, tgUninstalling]);
 
   const startMcpOAuth = async (c: any) => {
     const id = c.id || c.name;
@@ -697,8 +854,8 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
           <button className={`nx-subtab${tab === "plugins" ? " active" : ""}`} onClick={() => { setTab("plugins"); void loadPlugins(); }}>
             OAuth Plugins{plugins.length ? ` (${plugins.length})` : ""}
           </button>
-          <button className={`nx-subtab${tab === "telegram" ? " active" : ""}`} onClick={() => setTab("telegram")}>
-            Telegram Bot
+          <button className={`nx-subtab${tab === "telegram" ? " active" : ""}`} onClick={() => { setTab("telegram"); void loadPlugins(); void loadTgBotStatus(); }}>
+            Telegram{tgConnected && <span className="nx-tg-tab-dot" aria-label="Connected" />}
           </button>
         </div>
 
@@ -836,8 +993,8 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                             Use Plugin Tab
                           </button>
                         ) : isBridge ? (
-                          <button className="nx-btn sm" onClick={() => setTab("telegram")}>
-                            Configure Bridge
+                          <button className={`nx-btn sm${tgConnected ? "" : " primary"}`} onClick={() => setTab("telegram")}>
+                            {tgConnected ? "Manage" : "Set up Telegram"}
                           </button>
                         ) : (
                           <>
@@ -1065,99 +1222,317 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
         )}
 
         {tab === "telegram" && (
-          <div className="nx-col" style={{ gap: 14 }}>
-            <div className="nx-panel">
-              <div className="nx-row-nowrap" style={{ gap: 10 }}>
-                <ConnectorLogo id="telegram" name="Telegram" size={38} />
-                <div>
-                  <h3 style={{ margin: 0 }}>Telegram Personal Login (Phone + OTP)</h3>
-                  <div className="nx-muted" style={{ fontSize: 12 }}>
-                    Telegram personal messages require your own phone number &amp; OTP verification — NEXUS never connects a personal account globally without your login.
+          <div className="nx-tg-shell">
+            {/* Hero Status Card */}
+            <div className={`nx-tg-hero${tgConnected ? " connected" : ""}`}>
+              <div className="nx-tg-hero-head">
+                <div className="nx-tg-hero-brand">
+                  <div className="nx-tg-logo-ring">
+                    <ConnectorLogo id="telegram" name="Telegram" size={40} />
+                  </div>
+                  <div style={{ minWidth: 0 }}>
+                    <div className="nx-tg-title-row">
+                      <h3>Telegram</h3>
+                      <span className={`nx-tg-status-pill${tgConnected ? " ok" : ""}`}>
+                        <span className="nx-tg-status-dot" />
+                        {tgConnected ? "Connected" : "Not linked"}
+                      </span>
+                    </div>
+                    <p className="nx-tg-subtitle">
+                      {tgConnected
+                        ? `Session active${tgPlugin?.connected_at ? ` · Linked ${new Date(Number(tgPlugin.connected_at) || tgPlugin.connected_at).toLocaleDateString()}` : ""}. Manage chats or disconnect anytime.`
+                        : "Link your personal Telegram with Phone + OTP to read chats and send messages right from NEXUS."}
+                    </p>
                   </div>
                 </div>
+                {tgConnected && (
+                  <div className="nx-tg-hero-actions">
+                    <button className="nx-btn sm" disabled={tgBusy} onClick={() => void tgCheckProfile()}>
+                      <User size={13} /> Profile
+                    </button>
+                    <button className="nx-btn sm" disabled={tgBusy} onClick={() => void tgLoadDialogs()}>
+                      <MessageSquare size={13} /> Chats
+                    </button>
+                    <button className="nx-btn sm danger" disabled={tgUninstalling} onClick={() => setTgUninstallOpen(true)}>
+                      <Unplug size={13} /> Uninstall
+                    </button>
+                  </div>
+                )}
               </div>
-              <div className="nx-row" style={{ flexWrap: "wrap", gap: 8 }}>
-                <input
-                  className="nx-input"
-                  style={{ flex: "1 1 200px" }}
-                  placeholder="Phone with country code (e.g. +919876543210)"
-                  value={tgPhone}
-                  onChange={(e) => setTgPhone(e.target.value)}
-                />
-                <button
-                  className="nx-btn sm primary"
-                  disabled={tgBusy || !tgPhone.trim()}
-                  onClick={async () => {
-                    setTgBusy(true);
-                    const d = await api({ action: "execute_plugin", app: "telegram", pluginAction: "init", params: { phone: tgPhone.trim() } });
-                    setTgBusy(false);
-                    setTgOut(JSON.stringify(d, null, 2));
-                    if (d?.success !== false) {
-                      setTgOtpSent(true);
-                      toast("OTP requested — check your Telegram app", "ok");
-                    } else {
-                      toast(d?.error || "Could not send Telegram OTP (check bridge URL/keys)", "err");
-                    }
-                  }}
-                >
-                  {tgBusy && !tgOtpSent ? "Sending…" : tgOtpSent ? "Resend OTP" : "Send OTP"}
-                </button>
-              </div>
-              {tgOtpSent && (
-                <div className="nx-row" style={{ flexWrap: "wrap", gap: 8 }}>
-                  <input
-                    className="nx-input"
-                    style={{ flex: "1 1 160px" }}
-                    placeholder="Enter Telegram OTP code"
-                    value={tgOtp}
-                    onChange={(e) => setTgOtp(e.target.value)}
-                  />
-                  <button
-                    className="nx-btn sm primary"
-                    disabled={tgBusy || !tgOtp.trim()}
-                    onClick={async () => {
-                      setTgBusy(true);
-                      const d = await api({ action: "execute_plugin", app: "telegram", pluginAction: "verify", params: { phone: tgPhone.trim(), otp: tgOtp.trim() } });
-                      setTgBusy(false);
-                      setTgOut(JSON.stringify(d, null, 2));
-                      if (d?.success !== false && d?.sessionString) {
-                        toast("Telegram account linked successfully", "ok");
-                        setTgOtp("");
-                        setTgOtpSent(false);
-                        void loadMcp();
-                      } else {
-                        toast(d?.error || "OTP verification failed", "err");
-                      }
-                    }}
-                  >
-                    Verify &amp; Link
+
+              {/* Inline feedback banner */}
+              {tgNotice && (
+                <div className={`nx-tg-notice ${tgNotice.kind}`} role="status">
+                  {tgNotice.kind === "ok" ? <CheckCircle2 size={15} /> : tgNotice.kind === "err" ? <ShieldAlert size={15} /> : <ShieldCheck size={15} />}
+                  <span>{tgNotice.text}</span>
+                  <button className="nx-tg-notice-x" onClick={() => setTgNotice(null)} aria-label="Dismiss notice">
+                    <X size={13} />
                   </button>
                 </div>
               )}
+
+              {/* Live Profile & Dialogs Preview */}
+              {tgConnected && (tgProfile || tgDialogs.length > 0) && (
+                <div className="nx-tg-preview">
+                  {tgProfile && (
+                    <div className="nx-tg-profile-card">
+                      <div className="nx-tg-avatar">{(tgProfile.name || "T").slice(0, 1).toUpperCase()}</div>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div className="nx-tg-profile-name">{tgProfile.name}</div>
+                        <div className="nx-tg-profile-meta">
+                          {[tgProfile.username, tgProfile.phone].filter(Boolean).join(" · ") || `ID ${tgProfile.id ?? "verified"}`}
+                        </div>
+                      </div>
+                      <span className="nx-badge ok">Verified</span>
+                    </div>
+                  )}
+                  {tgDialogs.length > 0 && (
+                    <div className="nx-tg-dialogs">
+                      <div className="nx-tg-section-label">Recent Chats ({tgDialogs.length})</div>
+                      <div className="nx-tg-dialog-grid">
+                        {tgDialogs.map((ch) => (
+                          <div key={String(ch.id)} className="nx-tg-dialog-item">
+                            <span className="nx-tg-dialog-title">{ch.title}</span>
+                            <span className="nx-tg-dialog-meta">
+                              {ch.unreadCount ? `${ch.unreadCount} unread` : (ch.type || "chat")}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Guided Install / Relink Flow */}
+              {(!tgConnected || tgShowRelink) && (
+                <div className="nx-tg-setup">
+                  <div className="nx-tg-steps" aria-label="Telegram setup steps">
+                    <div className={`nx-tg-step${!tgOtpSent ? " active" : " done"}`}>
+                      <span className="nx-tg-step-num">{tgOtpSent ? "✓" : "1"}</span>
+                      Phone number
+                    </div>
+                    <div className="nx-tg-step-line" />
+                    <div className={`nx-tg-step${tgOtpSent ? " active" : ""}`}>
+                      <span className="nx-tg-step-num">2</span>
+                      OTP {tgNeeds2FA ? "& 2FA" : "code"}
+                    </div>
+                    <div className="nx-tg-step-line" />
+                    <div className={`nx-tg-step${tgConnected && !tgShowRelink ? " done" : ""}`}>
+                      <span className="nx-tg-step-num">3</span>
+                      Linked
+                    </div>
+                  </div>
+
+                  {!tgOtpSent ? (
+                    <div className="nx-tg-form">
+                      <label className="nx-tg-label" htmlFor="nx-tg-phone">
+                        <Phone size={13} /> Phone number with country code
+                      </label>
+                      <div className="nx-tg-input-row">
+                        <input
+                          id="nx-tg-phone"
+                          className="nx-input nx-tg-input"
+                          type="tel"
+                          placeholder="+91 98765 43210"
+                          value={tgPhone}
+                          onChange={(e) => setTgPhone(e.target.value)}
+                          onKeyDown={(e) => { if (e.key === "Enter" && tgPhone.trim() && !tgBusy) void tgSendOtp(); }}
+                        />
+                        <button
+                          className="nx-btn primary nx-tg-cta"
+                          disabled={tgBusy || !tgPhone.trim()}
+                          onClick={() => void tgSendOtp()}
+                        >
+                          {tgBusy ? <><RefreshCw size={14} className="nx-spin" /> Sending…</> : "Send OTP"}
+                        </button>
+                      </div>
+                      <div className="nx-tg-hint">
+                        <ShieldCheck size={13} /> Your session is encrypted per user — never shared globally.
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="nx-tg-form">
+                      <div className="nx-tg-otp-meta">
+                        <span>Code sent to <strong>{tgPhone.trim()}</strong></span>
+                        <div className="nx-row-nowrap" style={{ gap: 8 }}>
+                          <button className="nx-tg-link-btn" disabled={tgBusy} onClick={() => { setTgOtpSent(false); setTgOtp(""); setTgPassword(""); setTgNeeds2FA(false); }}>
+                            Change number
+                          </button>
+                          <button className="nx-tg-link-btn" disabled={tgBusy} onClick={() => void tgSendOtp()}>
+                            Resend OTP
+                          </button>
+                        </div>
+                      </div>
+                      <div className="nx-tg-input-row">
+                        <input
+                          className="nx-input nx-tg-input"
+                          inputMode="numeric"
+                          placeholder="Enter 5-digit Telegram OTP"
+                          value={tgOtp}
+                          onChange={(e) => setTgOtp(e.target.value)}
+                          onKeyDown={(e) => { if (e.key === "Enter" && tgOtp.trim() && !tgBusy) void tgVerifyOtp(); }}
+                        />
+                        <button
+                          className="nx-btn primary nx-tg-cta"
+                          disabled={tgBusy || !tgOtp.trim()}
+                          onClick={() => void tgVerifyOtp()}
+                        >
+                          {tgBusy ? <><RefreshCw size={14} className="nx-spin" /> Verifying…</> : "Verify & Link"}
+                        </button>
+                      </div>
+                      <div className="nx-tg-2fa">
+                        <label className="nx-tg-label" htmlFor="nx-tg-2fa">
+                          <Lock size={12.5} /> Two-step verification password {tgNeeds2FA ? "(required)" : "(optional)"}
+                        </label>
+                        <div className="nx-tg-pass-wrap">
+                          <input
+                            id="nx-tg-2fa"
+                            className="nx-input nx-tg-input"
+                            type={tgShowPass ? "text" : "password"}
+                            placeholder={tgNeeds2FA ? "Enter your Telegram cloud password" : "Only if 2FA is enabled on your account"}
+                            value={tgPassword}
+                            onChange={(e) => setTgPassword(e.target.value)}
+                            onKeyDown={(e) => { if (e.key === "Enter" && tgOtp.trim() && !tgBusy) void tgVerifyOtp(); }}
+                          />
+                          <button type="button" className="nx-tg-pass-eye" onClick={() => setTgShowPass((s) => !s)} aria-label={tgShowPass ? "Hide password" : "Show password"}>
+                            {tgShowPass ? <EyeOff size={14} /> : <Eye size={14} />}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Re-link toggle when already connected */}
+              {tgConnected && (
+                <div className="nx-tg-foot-links">
+                  <button className="nx-tg-link-btn" onClick={() => setTgShowRelink((v) => !v)}>
+                    {tgShowRelink ? "Hide re-link form" : "Switch / Re-link another phone number"}
+                  </button>
+                  {tgOut && (
+                    <button className="nx-tg-link-btn" onClick={() => setTgShowRaw((v) => !v)}>
+                      {tgShowRaw ? <><ChevronUp size={13} /> Hide diagnostics</> : <><ChevronDown size={13} /> Raw diagnostics</>}
+                    </button>
+                  )}
+                </div>
+              )}
+              {!tgConnected && tgOut && (
+                <div className="nx-tg-foot-links">
+                  <span />
+                  <button className="nx-tg-link-btn" onClick={() => setTgShowRaw((v) => !v)}>
+                    {tgShowRaw ? <><ChevronUp size={13} /> Hide diagnostics</> : <><ChevronDown size={13} /> Raw diagnostics</>}
+                  </button>
+                </div>
+              )}
+              {tgShowRaw && tgOut && <pre className="nx-pre nx-tg-raw">{tgOut}</pre>}
             </div>
 
-            <div className="nx-panel">
-              <div className="nx-row-nowrap" style={{ gap: 10 }}>
-                <ConnectorLogo id="telegram" name="Telegram" size={32} />
-                <div>
-                  <h3 style={{ margin: 0, fontSize: 14.5 }}>Smart @Bot Bridge Config (Optional)</h3>
-                  <div className="nx-muted" style={{ fontSize: 12 }}>Configure your own Telegram bot handle for reminders &amp; group quiet mode.</div>
+            {/* Smart Bot Preferences Card */}
+            <div className="nx-tg-card">
+              <div className="nx-tg-card-head">
+                <div className="nx-row-nowrap" style={{ gap: 10 }}>
+                  <ConnectorLogo id="telegram" name="Telegram" size={30} />
+                  <div>
+                    <h4>@Bot Bridge Preferences</h4>
+                    <div className="nx-muted" style={{ fontSize: 12 }}>
+                      Control reminders, voice notes, and group behavior for your Telegram bot.
+                    </div>
+                  </div>
                 </div>
+                {tgBotMeta.loaded && (
+                  <div className="nx-tg-meta-chips">
+                    <span className={`nx-badge${tgBotMeta.webhookSecretConfigured ? " ok" : ""}`}>
+                      {tgBotMeta.webhookSecretConfigured ? "Secret Ready" : "Secret Missing"}
+                    </span>
+                    <span className="nx-badge">{tgBotMeta.pendingFollowUps || 0} Follow-ups</span>
+                  </div>
+                )}
               </div>
-              <div className="nx-row" style={{ flexWrap: "wrap", gap: 8 }}>
-                <input className="nx-input" style={{ flex: "1 1 200px" }} placeholder="Bot handle (e.g. nexus_ai_bot)" value={tgHandle} onChange={(e) => setTgHandle(e.target.value)} />
-                <button className={`nx-chip${tgQuiet ? " active" : ""}`} onClick={() => setTgQuiet((q) => !q)}>
-                  Quiet Group Mode {tgQuiet ? "ON" : "OFF"}
+
+              <div className="nx-tg-handle-row">
+                <div className="nx-tg-handle-input">
+                  <span>@</span>
+                  <input
+                    placeholder="nexus_ai_bot"
+                    value={tgHandle.replace(/^@/, "")}
+                    onChange={(e) => setTgHandle(e.target.value)}
+                  />
+                </div>
+                <button
+                  className="nx-btn sm primary"
+                  onClick={async () => {
+                    const d = await api({
+                      action: "telegram_bot_config",
+                      botHandle: tgHandle.trim().replace(/^@/, ""),
+                      quietInGroups: tgQuiet,
+                      voiceTranscription: tgVoice,
+                      enableFollowUps: tgFollowUps
+                    });
+                    setTgOut(JSON.stringify(d, null, 2));
+                    if (d?.success !== false) {
+                      toast("Telegram bot preferences saved", "ok");
+                      void loadTgBotStatus();
+                    } else {
+                      toast(d?.error || "Save failed", "err");
+                    }
+                  }}
+                >
+                  Save Settings
                 </button>
-                <button className="nx-btn primary sm" onClick={async () => {
-                  const d = await api({ action: "telegram_bot_config", botHandle: tgHandle.trim(), quietMode: tgQuiet });
-                  setTgOut(JSON.stringify(d, null, 2));
-                  toast(d?.success !== false ? "Telegram config saved" : d?.error || "Save failed", d?.success !== false ? "ok" : "err");
-                }}>Save Config</button>
-                <button className="nx-btn sm" onClick={() => api({ action: "telegram_bot_status" }).then((d) => setTgOut(JSON.stringify(d, null, 2)))}>Check Status</button>
+                <button
+                  className="nx-btn sm"
+                  onClick={async () => {
+                    await loadTgBotStatus();
+                    toast("Bot status refreshed", "ok");
+                  }}
+                >
+                  <RefreshCw size={12.5} /> Check
+                </button>
               </div>
-              {tgOut && <pre className="nx-pre">{tgOut}</pre>}
+
+              <div className="nx-tg-toggles">
+                <button type="button" className={`nx-tg-toggle-row${tgQuiet ? " on" : ""}`} onClick={() => setTgQuiet((q) => !q)}>
+                  <div>
+                    <div className="nx-tg-toggle-title">Quiet in groups</div>
+                    <div className="nx-tg-toggle-desc">Only respond in group chats when directly mentioned.</div>
+                  </div>
+                  <span className={`nx-tg-switch${tgQuiet ? " on" : ""}`} aria-hidden="true"><span /></span>
+                </button>
+                <button type="button" className={`nx-tg-toggle-row${tgVoice ? " on" : ""}`} onClick={() => setTgVoice((v) => !v)}>
+                  <div>
+                    <div className="nx-tg-toggle-title">Voice note transcription</div>
+                    <div className="nx-tg-toggle-desc">Automatically transcribe incoming Telegram voice messages.</div>
+                  </div>
+                  <span className={`nx-tg-switch${tgVoice ? " on" : ""}`} aria-hidden="true"><span /></span>
+                </button>
+                <button type="button" className={`nx-tg-toggle-row${tgFollowUps ? " on" : ""}`} onClick={() => setTgFollowUps((f) => !f)}>
+                  <div>
+                    <div className="nx-tg-toggle-title">Smart follow-ups</div>
+                    <div className="nx-tg-toggle-desc">Allow reminders and scheduled digests on Telegram.</div>
+                  </div>
+                  <span className={`nx-tg-switch${tgFollowUps ? " on" : ""}`} aria-hidden="true"><span /></span>
+                </button>
+              </div>
             </div>
+
+            {/* Dedicated Uninstall / Disconnect Zone (when connected) */}
+            {tgConnected && (
+              <div className="nx-tg-danger-card">
+                <div className="nx-tg-danger-copy">
+                  <div className="nx-tg-danger-title">
+                    <Unplug size={15} /> Uninstall Telegram from NEXUS
+                  </div>
+                  <div className="nx-muted" style={{ fontSize: 12.2, lineHeight: 1.45 }}>
+                    Removes your encrypted session from NEXUS immediately and stops all personal message actions. You can also revoke it anytime in Telegram → Settings → Devices.
+                  </div>
+                </div>
+                <button className="nx-btn sm danger" disabled={tgUninstalling} onClick={() => setTgUninstallOpen(true)}>
+                  <Trash2 size={13} /> Uninstall &amp; Disconnect
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -1547,6 +1922,54 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                 <button className="nx-btn sm" onClick={() => setSetupModal(null)}>Close</button>
                 <button className="nx-btn sm primary" onClick={() => { setSetupModal(null); setTab("custom"); }}>
                   Open Custom MCP
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Telegram Uninstall / Disconnect Confirmation Modal */}
+      {tgUninstallOpen && (
+        <div className="nx-modal-bg" onClick={() => { if (!tgUninstalling) setTgUninstallOpen(false); }}>
+          <div className="nx-modal nx-tg-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Uninstall Telegram">
+            <div className="nx-tg-modal-head">
+              <div className="nx-row-nowrap" style={{ gap: 11 }}>
+                <div className="nx-tg-logo-ring sm">
+                  <ConnectorLogo id="telegram" name="Telegram" size={30} />
+                </div>
+                <div>
+                  <strong style={{ fontSize: 15 }}>Uninstall Telegram?</strong>
+                  <div className="nx-muted" style={{ fontSize: 12 }}>Disconnect personal session from NEXUS</div>
+                </div>
+              </div>
+              <button className="nx-icon-btn" disabled={tgUninstalling} onClick={() => setTgUninstallOpen(false)} aria-label="Close">
+                <X size={16} />
+              </button>
+            </div>
+            <div className="nx-tg-modal-body">
+              <p className="nx-tg-modal-lead">
+                Disconnecting removes your linked Telegram account from your NEXUS vault immediately.
+              </p>
+              <ul className="nx-tg-modal-list">
+                <li>
+                  <Trash2 size={13.5} />
+                  <span>Deletes your encrypted Telegram session token from NEXUS.</span>
+                </li>
+                <li>
+                  <Unplug size={13.5} />
+                  <span>Stops chat reads, sends, and personal Telegram actions.</span>
+                </li>
+                <li>
+                  <ShieldCheck size={13.5} />
+                  <span>Tip: Also end the session under Telegram → <strong>Settings → Devices</strong> for full revocation.</span>
+                </li>
+              </ul>
+              <div className="nx-tg-modal-foot">
+                <button className="nx-btn sm" disabled={tgUninstalling} onClick={() => setTgUninstallOpen(false)}>
+                  Cancel
+                </button>
+                <button className="nx-btn sm danger solid" disabled={tgUninstalling} onClick={() => void tgDisconnect()}>
+                  {tgUninstalling ? <><RefreshCw size={13} className="nx-spin" /> Uninstalling…</> : <><Trash2 size={13} /> Disconnect Telegram</>}
                 </button>
               </div>
             </div>
