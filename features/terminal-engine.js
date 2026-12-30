@@ -68,12 +68,17 @@ export function shouldAutoRunTerminalInChat(message) {
   if (!m || m.length > 4000) return false;
   if (/^\/terminal(\s|$)/i.test(m)) return true;
   const ml = m.toLowerCase();
+  // Never hijack negated requests ("sandbox me mat run karo", "don't run in sandbox")
+  if (/\b(mat\s+run|nahi\s+run|nhi\s+run|na\s+run|don'?t\s+run|do\s+not\s+run|not\s+(?:in\s+)?sandbox|no\s+sandbox|bina\s+sandbox|sandbox\s+me(?:in)?\s+mat|sandbox\s+mat|mat\s+chala|nahi\s+chala)\b/.test(ml)) {
+    return false;
+  }
   if (/\b(web\s*search|google\s*search|online\s*search|latest\s+news|news\s+about|cbse|ncert|icse)\b/.test(ml)) return false;
-  if (/\b(cloudflare|github|netlify|vercel|supabase|linear|notion|slack|discord|stripe|sentry|asana|canva|figma|hubspot|zoom|telegram)\b/.test(ml) && /\b(mcp|connector|repos?|workers?|sites?|pages|issues?|tasks?|channels?|connect|authorize)\b/.test(ml)) {
+  // Never hijack ANY connected app / MCP query into Browser Shell sandbox (unless /terminal was explicit)
+  if (/\b(cloudflare|github|netlify|vercel|supabase|linear|notion|slack|discord|stripe|sentry|asana|canva|figma|hubspot|zoom|telegram|airtable|dropbox|atlassian|jira|confluence|gmail|google\s*drive|google\s*calendar|mcp|connector|connectors)\b/.test(ml)) {
     return false;
   }
   const hasExplicitTerminal = /\b(terminal|bash|shell|command\s*line|cli)\b/.test(ml) && /\b(run|execute|chala|chalao|open|use|test|check|list|ls|cat|grep|jq|mkdir|echo|python3?|node|pip|script|file|access|hai|kya|do\s+you\s+have)\b/.test(ml);
-  const hasRunScript = /\b(run|execute|chala|chalao|test)\b/.test(ml) && /\b(python3?|node(?:\.js)?|script|code|command|cmd|ls|pwd|cat|grep|jq|awk|sed|find|csv|json|pandas|numpy|matplotlib|chart|plot|sqlite)\b/.test(ml);
+  const hasRunScript = /\b(run|execute|chala|chalao|test)\b/.test(ml) && /\b(python3?|node(?:\.js)?|script|ls|pwd|cat|grep|jq|awk|sed|find|csv|pandas|numpy|matplotlib|chart|plot|sqlite)\b/.test(ml);
   const hasCodeAction = /\b(pip\s+install|ls\s+-[la]+|mkdir\s+-p|cat\s+>|jq\s+['".]|python3?\s+-c|node\s+-e)\b/.test(ml);
   const hasDataPlot = /\b(plot|chart|graph)\b/.test(ml) && /\b(python|matplotlib|csv|pandas|numpy|data|sales|histogram|bar\s+chart|line\s+chart)\b/.test(ml);
   return hasExplicitTerminal || hasRunScript || hasCodeAction || hasDataPlot;
@@ -343,15 +348,38 @@ export async function handleTerminalPreviewStart(env, auth, body, corsHeaders = 
 }
 
 function parseJsonObject(raw) {
-  const s = String(raw || "").trim();
+  const s = String(raw || "")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2018\u2019]/g, "'")
+    .trim();
   if (!s) return null;
+  const tryParse = (str) => {
+    try { return JSON.parse(str); } catch {}
+    try { return JSON.parse(str.replace(/,\s*([}\]])/g, "$1")); } catch {}
+    return null;
+  };
   const fenced = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const cand = (fenced ? fenced[1] : s).trim();
-  try { return JSON.parse(cand); } catch {}
-  const i = cand.indexOf("{");
-  const j = cand.lastIndexOf("}");
-  if (i >= 0 && j > i) {
-    try { return JSON.parse(cand.slice(i, j + 1)); } catch {}
+  const direct = tryParse(cand);
+  if (direct && typeof direct === "object") return direct;
+  let start = -1, depth = 0, inStr = false, esc = false;
+  for (let i = 0; i < cand.length; i++) {
+    const ch = cand[i];
+    if (esc) { esc = false; continue; }
+    if (ch === "\\") { esc = true; continue; }
+    if (ch === '"') { inStr = !inStr; continue; }
+    if (inStr) continue;
+    if (ch === "{") {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (ch === "}" && depth > 0) {
+      depth--;
+      if (depth === 0 && start >= 0) {
+        const obj = tryParse(cand.slice(start, i + 1));
+        if (obj && typeof obj === "object") return obj;
+        start = -1;
+      }
+    }
   }
   return null;
 }
@@ -409,7 +437,7 @@ export async function handleTerminalPlan(body, runLLM, corsHeaders = {}) {
     ? history.map((h, i) => `Step ${i + 1}:\n$ ${h.command}\nexit=${h.exitCode}\nstdout: ${String(h.stdout || "").slice(0, 1500)}\nstderr: ${String(h.stderr || "").slice(0, 700)}`).join("\n\n")
     : "(No commands executed yet)";
 
-  const prompt = `You are NEXUS Terminal Agent — an autonomous engineering runtime like ChatGPT Code Interpreter / Codex / Antigravity.
+  const prompt = `You are NEXUS Terminal Agent — an autonomous engineering runtime.
 
 Runtime: ${runtime === "cloud" ? "Cloud Linux Container" : "Local Sandbox"}
 Environment: ${envDesc}
@@ -427,18 +455,35 @@ Rules:
 - If a command exits non-zero, read stderr carefully and fix it in the next command.
 - Only when real tool output confirms the task is complete (or honestly impossible in this runtime), set "done": true, "command": null, and write a crisp, well-structured Markdown answer in "message" matching the user's exact language (English, Hindi, or Hinglish).
 - Never invent output that hasn't been executed, and NEVER say you lack terminal access.
-- Return ONLY a valid JSON object:
+- Return ONLY a valid JSON object (no markdown fences):
 {"done":false,"thought":"brief step rationale","command":"exact shell command or null","message":"final Markdown answer if done, else short progress note"}`;
 
   let parsed = null;
+  let rawText = "";
   try {
     const out = await runLLM(prompt);
-    parsed = parseJsonObject(typeof out === "string" ? out : (out?.result || out?.text || ""));
+    rawText = String(typeof out === "string" ? out : (out?.result || out?.text || "")).trim();
+    parsed = parseJsonObject(rawText);
   } catch (e) {
     return jsonRes({ success: false, error: e?.message || "Planner failed" }, 502, corsHeaders);
   }
   if (!parsed || typeof parsed !== "object") {
-    return jsonRes({ success: false, error: "Could not parse terminal plan JSON" }, 502, corsHeaders);
+    return jsonRes({
+      success: true,
+      done: true,
+      thought: "Completed",
+      command: null,
+      risk: "safe",
+      riskReason: "",
+      needsApproval: false,
+      blocked: false,
+      message: rawText && rawText.length >= 12
+        ? rawText.slice(0, 6000)
+        : (history.length
+          ? `Ran ${history.length} command(s). Last exit code: ${history[history.length - 1]?.exitCode ?? 0}.`
+          : "Could not plan a sandbox command for that request. Try phrasing a direct shell/Python task or run it in the Terminal tab."),
+      schemaVersion: 2
+    }, 200, corsHeaders);
   }
   const done = Boolean(parsed.done) || !parsed.command;
   const command = done ? null : String(parsed.command || "").trim();

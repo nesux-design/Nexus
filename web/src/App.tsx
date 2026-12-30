@@ -17,6 +17,7 @@ import { AuthScreen } from "./components/AuthScreen";
 import { ArtifactPane } from "./components/ArtifactPane";
 import { WorkspaceDrawer } from "./components/WorkspaceDrawer";
 import { CommandPalette } from "./components/CommandPalette";
+import { ConfirmDialog, type ConfirmState } from "./components/ConfirmDialog";
 import { ChatView } from "./views/ChatView";
 import { NexusAgentView } from "./views/NexusAgentView";
 import { DiscoverView } from "./views/DiscoverView";
@@ -162,6 +163,15 @@ export function App() {
   const [showAllChats, setShowAllChats] = useState(false);
   const chatHoldTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [toasts, setToasts] = useState<Array<{ id: string; msg: string; kind: "info" | "ok" | "err" }>>([]);
+  const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
+  useEffect(() => {
+    const onConfirm = (e: Event) => {
+      const detail = (e as CustomEvent<ConfirmState>).detail;
+      if (detail && typeof detail.onConfirm === "function") setConfirmState(detail);
+    };
+    window.addEventListener("nx-confirm", onConfirm);
+    return () => window.removeEventListener("nx-confirm", onConfirm);
+  }, []);
 
   const updatePrefs = useCallback((patch: Partial<NexusPrefs>) => {
     setPrefs((prev) => {
@@ -1216,6 +1226,7 @@ export function App() {
         </div>
       )}
 
+      <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
       <div className="nx-toast-stack" aria-live="polite">
         {toasts.map((t) => (
           <div key={t.id} className={`nx-toast${t.kind === "err" ? " err" : t.kind === "ok" ? " ok" : ""}`}>

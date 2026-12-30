@@ -229,6 +229,7 @@ import {
   parseTelegramChatIntent
 } from "./features/telegram-contacts.js";
 import { buildConnectorVisual } from "./features/connector-visuals.js";
+import { renderNexusCliScript, renderNexusInstallSh, renderNexusInstallPs1 } from "./features/nexus-cli.js";
 import {
   handleTerminalStatus,
   handleTerminalExec,
@@ -15781,8 +15782,38 @@ var worker_default = {
         }
       });
     }
+    if (path === "/cli/nexus.mjs" && request.method === "GET") {
+      return new Response(renderNexusCliScript(url.origin), {
+        headers: {
+          "Content-Type": "text/javascript; charset=utf-8",
+          "Content-Disposition": 'inline; filename="nexus.mjs"',
+          "Cache-Control": "public, max-age=300",
+          "X-Content-Type-Options": "nosniff"
+        }
+      });
+    }
+    if ((path === "/cli/install.sh" || path === "/cli") && request.method === "GET") {
+      return new Response(renderNexusInstallSh(url.origin), {
+        headers: {
+          "Content-Type": "text/x-shellscript; charset=utf-8",
+          "Content-Disposition": 'inline; filename="install.sh"',
+          "Cache-Control": "public, max-age=300",
+          "X-Content-Type-Options": "nosniff"
+        }
+      });
+    }
+    if (path === "/cli/install.ps1" && request.method === "GET") {
+      return new Response(renderNexusInstallPs1(url.origin), {
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Content-Disposition": 'inline; filename="install.ps1"',
+          "Cache-Control": "public, max-age=300",
+          "X-Content-Type-Options": "nosniff"
+        }
+      });
+    }
     if (path === "/favicon.ico" && request.method === "GET") {
-      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0c0c0e"/><path d="M9 23V9l14 14V9" fill="none" stroke="#d97757" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="bg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#1e2025"/><stop offset="100%" stop-color="#090a0c"/></linearGradient></defs><rect x="1" y="1" width="62" height="62" rx="16.5" fill="url(#bg)"/><g stroke="#111215" stroke-width="1.6" stroke-linejoin="round"><path d="M32 10.5L51 21.5L40.6 27.5L32 22.5L23.4 27.5L13 21.5Z" fill="#f5f7fa"/><path d="M13 21.5L23.4 27.5V36.4L32 41.3V53.5L13 42.5Z" fill="#9096a0"/><path d="M51 21.5L40.6 27.5V36.4L32 41.3V53.5L51 42.5Z" fill="#4b5059"/><path d="M23.4 27.5L32 22.5V31.5L23.4 36.4Z" fill="#333840"/><path d="M40.6 27.5L32 22.5V31.5L40.6 36.4Z" fill="#818791"/><path d="M32 31.5L40.6 36.4L32 41.3L23.4 36.4Z" fill="#eef1f6"/></g></svg>`;
       return new Response(svg, {
         headers: {
           "Content-Type": "image/svg+xml",

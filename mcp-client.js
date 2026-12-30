@@ -624,7 +624,7 @@ Formatting & quality rules:
 - Turn URLs into concise clickable Markdown links \`[Title](url)\`.
 - Preserve exact IDs, emails, timestamps, counts, and error details accurately. Never dump raw JSON.
 - CRITICAL: The user's account is ALREADY connected via OAuth MCP. NEVER ask the user for an API token, Bearer token, or \`{ACCOUNT_ID}\`, and NEVER output a generic \`fetch()\` / \`curl\` snippet with placeholders telling them to run it themselves.
-- If OAuth authorization is required or the tool returned an error, state clearly in 1–2 sentences what went wrong and the exact real next step (e.g., reconnect in **Connect** or retry with the missing resource name).`;
+- If OAuth authorization is required or the tool returned an error (such as a missing required ID like \`siteId\`, \`projectId\`, \`owner\`, \`repo\`, or \`zoneId\`), state clearly in 1–2 crisp sentences what is missing and offer to fetch the list right away (never dump generic dashboard setup steps unless the user explicitly asks).`;
 }
 
 export async function getMcpOAuthStart(env, userId, connectorId, returnTo = "https://nexus-a1.apikeyakhilka.workers.dev/app") {

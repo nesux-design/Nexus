@@ -4,6 +4,7 @@ import {
   ShieldAlert, Sparkles, Trash2, Users, Workflow, X
 } from "lucide-react";
 import { api, downloadTextFile } from "../lib/api";
+import { requestConfirm } from "../lib/confirm";
 import type { ToastFn } from "../lib/types";
 import { Markdown } from "../components/Markdown";
 import { AgentIcon } from "../components/AgentIcon";
@@ -234,7 +235,16 @@ export function AutomateView({
                         </button>
                       )}
                       <button className="nx-chip" onClick={() => api({ action: "bot_history", botId: b.id, id: b.id }).then((d) => setBOut("```json\n" + JSON.stringify(d.history || d.versions || d, null, 2) + "\n```"))}>History</button>
-                      <button className="nx-icon-btn" title="Delete bot" onClick={() => api({ action: "bot_delete", botId: b.id, id: b.id }).then(() => { toast("Deleted bot", "ok"); void loadBots(); })}><Trash2 size={14} /></button>
+                      <button className="nx-icon-btn" title="Delete bot" onClick={() => requestConfirm({
+                        title: "Delete bot?",
+                        description: `Delete bot "${b.name || b.id}" permanently?`,
+                        confirmLabel: "Delete Bot",
+                        onConfirm: async () => {
+                          await api({ action: "bot_delete", botId: b.id, id: b.id });
+                          toast("Deleted bot", "ok");
+                          void loadBots();
+                        }
+                      })}><Trash2 size={14} /></button>
                     </div>
                   </div>
                   <div className="nx-muted">{b.instructions}</div>
@@ -356,7 +366,16 @@ export function AutomateView({
                               toast("Skill exported", "ok");
                             } else toast(d?.error || "Export failed", "err");
                           }}><Download size={11} /> Export</button>
-                          <button className="nx-chip" onClick={() => api({ action: "skill_delete", id: s.id, skillId: s.id }).then(() => { toast("Deleted skill", "ok"); void loadSkills(); })}>Delete</button>
+                          <button className="nx-chip" onClick={() => requestConfirm({
+                            title: "Delete skill?",
+                            description: `Delete "${s.name || s.id}" permanently?`,
+                            confirmLabel: "Delete",
+                            onConfirm: async () => {
+                              await api({ action: "skill_delete", id: s.id, skillId: s.id });
+                              toast("Deleted skill", "ok");
+                              void loadSkills();
+                            }
+                          })}>Delete</button>
                         </div>
                       </div>
                       <div className="nx-muted">{s.description || ""}</div>
@@ -612,7 +631,16 @@ export function AutomateView({
                     <button className="nx-chip" onClick={() => api({ action: "dispatch_pause", id: j.id }).then(() => void loadDispatches())}><Pause size={11} /> Pause</button>
                     <button className="nx-chip" onClick={() => api({ action: "dispatch_resume", id: j.id }).then(() => void loadDispatches())}><Play size={11} /> Resume</button>
                     <button className="nx-chip" onClick={() => api({ action: "dispatch_cancel", id: j.id }).then(() => void loadDispatches())}>Cancel</button>
-                    <button className="nx-chip" onClick={() => api({ action: "dispatch_delete", id: j.id }).then(() => void loadDispatches())}>Delete</button>
+                    <button className="nx-chip" onClick={() => requestConfirm({
+                      title: "Delete scheduled dispatch?",
+                      description: `Delete "${j.title || j.id}" permanently?`,
+                      confirmLabel: "Delete",
+                      onConfirm: async () => {
+                        await api({ action: "dispatch_delete", id: j.id });
+                        toast("Dispatch deleted", "info");
+                        void loadDispatches();
+                      }
+                    })}>Delete</button>
                   </div>
                 </div>
               ))}
@@ -672,7 +700,16 @@ export function AutomateView({
                       >
                         Run
                       </button>
-                      <button className="nx-icon-btn" onClick={() => api({ action: "workflow_delete", id: w.id }).then(() => void loadApprovals())}><Trash2 size={13} /></button>
+                      <button className="nx-icon-btn" title="Delete workflow" onClick={() => requestConfirm({
+                        title: "Delete workflow?",
+                        description: `Delete workflow "${w.name || w.id}" permanently?`,
+                        confirmLabel: "Delete",
+                        onConfirm: async () => {
+                          await api({ action: "workflow_delete", id: w.id });
+                          toast("Workflow deleted", "info");
+                          void loadApprovals();
+                        }
+                      })}><Trash2 size={13} /></button>
                     </div>
                   </div>
                 </div>

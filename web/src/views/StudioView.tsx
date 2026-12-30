@@ -6,6 +6,7 @@ import {
 import { api, downloadMediaUrl, extractImageFromPayload, fileToBase64, formatNexusModel, speakBrowserFallback } from "../lib/api";
 import type { ToastFn } from "../lib/types";
 import { FileDownloadCard } from "../components/ChatWidgets";
+import { InlineAudioBar } from "../components/InlineAudioBar";
 import { Markdown } from "../components/Markdown";
 
 interface Props {
@@ -31,7 +32,9 @@ export function StudioView({ initialEditImage, clearInitialEditImage, toast }: P
   const [sfxPre, setSfxPre] = useState("rain");
   const [voiceNotes, setVoiceNotes] = useState("");
   const [audioUrl, setAudioUrl] = useState("");
+  const [audioMeta, setAudioMeta] = useState<{ kind: string; label: string; at: string } | null>(null);
   const [notesOut, setNotesOut] = useState("");
+  const [notesMeta, setNotesMeta] = useState<{ label: string; at: string } | null>(null);
   const audioFileRef = useRef<HTMLInputElement | null>(null);
 
   // Media — Generate / Edit / Gallery
@@ -73,12 +76,15 @@ export function StudioView({ initialEditImage, clearInitialEditImage, toast }: P
     if (!file) return;
     if (file.size > 6 * 1024 * 1024) return toast("Audio too large (max 6 MB)", "err");
     setBusy(true);
+    setNotesOut("");
+    setNotesMeta(null);
     toast(`Transcribing & summarizing ${file.name}…`);
     const b64 = await fileToBase64(file);
     const d = await api({ action: "voice_notes", audio_base64: b64, mime: file.type || "audio/webm", saveDeck: true });
     setBusy(false);
     if (d?.success !== false && (d?.response || d?.summary)) {
       setNotesOut(d.response || d.summary);
+      setNotesMeta({ label: file.name, at: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) });
       toast("Audio notes summarized!", "ok");
     } else toast(d?.error || "Audio analysis failed", "err");
   };
@@ -114,6 +120,7 @@ export function StudioView({ initialEditImage, clearInitialEditImage, toast }: P
               </select>
               <button className="nx-btn primary" disabled={busy} onClick={async () => {
                 setBusy(true);
+                setDocOut(null);
                 const d = await api({ action: "doc_export", format: docFmt, title: docTitle, content: docContent });
                 setBusy(false);
                 let dlUrl = d.downloadUrl;
@@ -147,59 +154,107 @@ export function StudioView({ initialEditImage, clearInitialEditImage, toast }: P
                 <button className="nx-btn primary" disabled={busy} onClick={async () => {
                   if (!podTopic.trim()) return toast("Topic required", "err");
                   setBusy(true);
+                  setAudioUrl("");
+                  setAudioMeta(null);
                   toast("Synthesizing 2-host podcast…");
-                  const d = await api({ action: "audio_overview", topic: podTopic.trim(), language: podLang, duration: "short" });
+                  const topic = podTopic.trim();
+                  const d = await api({ action: "audio_overview", topic, language: podLang, duration: "short" });
                   setBusy(false);
-                  if (d.url || d.audioUrl) { setAudioUrl(d.url || d.audioUrl); toast("Podcast ready!", "ok"); }
-                  else toast(d.error || "Podcast failed", "err");
+                  if (d.url || d.audioUrl) {
+                    setAudioUrl(d.url || d.audioUrl);
+                    setAudioMeta({ kind: "Podcast", label: topic.slice(0, 40), at: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) });
+                    toast("New podcast ready below!", "ok");
+                  } else toast(d.error || "Podcast failed", "err");
                 }}>Generate Podcast</button>
               </div>
               <h3 style={{ marginTop: 10 }}><Volume2 size={15} color="var(--accent)" /> Text-to-Speech &amp; Ambient SFX</h3>
               <div className="nx-row">
                 <input className="nx-input" style={{ flex: 1 }} placeholder="Text to read aloud…" value={ttsText} onChange={(e) => setTtsText(e.target.value)} />
-                <button className="nx-btn sm" onClick={async () => {
+                <button className="nx-btn sm" disabled={busy} onClick={async () => {
                   if (!ttsText.trim()) return toast("Text required", "err");
+                  setBusy(true);
+                  setAudioUrl("");
+                  setAudioMeta(null);
                   const d = await api({ action: "tts_speak", text: ttsText });
-                  if (d.url || d.audioUrl) { setAudioUrl(d.url || d.audioUrl); toast("Audio ready!", "ok"); }
-                  else if (d.fallback && speakBrowserFallback(ttsText)) { toast("Speaking with device voice", "ok"); }
-                  else toast(d.error || "TTS failed", "err");
+                  setBusy(false);
+                  if (d.url || d.audioUrl) {
+                    setAudioUrl(d.url || d.audioUrl);
+                    setAudioMeta({ kind: "TTS", label: ttsText.trim().slice(0, 34), at: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) });
+                    toast("New audio ready below!", "ok");
+                  } else if (d.fallback && speakBrowserFallback(ttsText)) {
+                    toast("Speaking with device voice", "ok");
+                  } else toast(d.error || "TTS failed", "err");
                 }}>Speak</button>
               </div>
               <div className="nx-row">
                 {(["rain", "ocean", "brown_noise", "lofi_pad", "focus_binaural"] as const).map((p) => (
                   <button key={p} className={`nx-chip${sfxPre === p ? " active" : ""}`} onClick={() => setSfxPre(p)}>{p.replace(/_/g, " ")}</button>
                 ))}
-                <button className="nx-btn sm primary" onClick={async () => {
+                <button className="nx-btn sm primary" disabled={busy} onClick={async () => {
+                  setBusy(true);
+                  setAudioUrl("");
+                  setAudioMeta(null);
                   const d = await api({ action: "audio_sfx", preset: sfxPre });
-                  if (d.url) { setAudioUrl(d.url); toast("Soundscape ready", "ok"); }
-                  else toast(d.error || "SFX failed", "err");
-                }}>Open SFX</button>
+                  setBusy(false);
+                  if (d.url) {
+                    setAudioUrl(d.url);
+                    setAudioMeta({ kind: "SFX", label: sfxPre.replace(/_/g, " "), at: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) });
+                    toast("New soundscape ready below!", "ok");
+                  } else toast(d.error || "SFX failed", "err");
+                }}>Generate SFX</button>
               </div>
+              {busy && !audioUrl && (
+                <div className="nx-muted" style={{ fontSize: 12.2 }}>Creating fresh audio…</div>
+              )}
               {audioUrl && (
-                <a className="nx-btn accent" href={audioUrl} target="_blank" rel="noopener noreferrer" style={{ textDecoration: "none" }}>
-                  Open Audio Player
-                </a>
+                <div className="nx-col" style={{ gap: 6 }}>
+                  {audioMeta && (
+                    <div className="nx-row-nowrap" style={{ gap: 6 }}>
+                      <span className="nx-badge ok">NEW · {audioMeta.kind}</span>
+                      <span className="nx-muted" style={{ fontSize: 11.4 }}>{audioMeta.label} · {audioMeta.at}</span>
+                    </div>
+                  )}
+                  <InlineAudioBar url={audioUrl} title={audioMeta ? `${audioMeta.kind} - ${audioMeta.label}` : "NEXUS Audio"} />
+                </div>
               )}
             </div>
 
             <div className="nx-panel">
               <div className="nx-row" style={{ justifyContent: "space-between" }}>
                 <h3><Mic size={15} color="var(--accent)" /> Voice Notes Summarizer</h3>
-                <input ref={audioFileRef} type="file" hidden accept="audio/*,.mp3,.wav,.m4a,.webm" onChange={(e) => { void handleAudioUpload(e.target.files?.[0]); e.target.value = ""; }} />
-                <button className="nx-btn sm" disabled={busy} onClick={() => audioFileRef.current?.click()}><Upload size={13} /> Upload Audio</button>
+                <div className="nx-row-nowrap" style={{ gap: 6 }}>
+                  {(notesOut || voiceNotes) && (
+                    <button className="nx-btn sm" onClick={() => { setVoiceNotes(""); setNotesOut(""); setNotesMeta(null); }}>New</button>
+                  )}
+                  <input ref={audioFileRef} type="file" hidden accept="audio/*,.mp3,.wav,.m4a,.webm" onChange={(e) => { void handleAudioUpload(e.target.files?.[0]); e.target.value = ""; }} />
+                  <button className="nx-btn sm" disabled={busy} onClick={() => audioFileRef.current?.click()}><Upload size={13} /> Upload Audio</button>
+                </div>
               </div>
               <textarea className="nx-textarea" rows={6} placeholder="Paste meeting/voice transcript OR upload an audio file above…" value={voiceNotes} onChange={(e) => setVoiceNotes(e.target.value)} />
               <button className="nx-btn primary" disabled={busy} onClick={async () => {
                 if (!voiceNotes.trim()) return toast("Transcript required", "err");
                 setBusy(true);
+                setNotesOut("");
+                setNotesMeta(null);
                 const d = await api({ action: "voice_notes", transcript: voiceNotes.trim(), saveDeck: true });
                 setBusy(false);
                 if (d?.success !== false && d?.response) {
                   setNotesOut(d.response);
-                  toast("Summary & flashcards ready!", "ok");
+                  setNotesMeta({ label: voiceNotes.trim().slice(0, 32), at: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) });
+                  toast("New summary & flashcards ready!", "ok");
                 } else toast(d?.error || "Summarizer failed", "err");
               }}>Summarize &amp; Extract Actions</button>
-              {notesOut && <Markdown text={notesOut} toast={toast} />}
+              {notesOut && (
+                <div className="nx-col" style={{ gap: 8 }}>
+                  {notesMeta && (
+                    <div className="nx-row-nowrap" style={{ gap: 6 }}>
+                      <span className="nx-badge ok">NEW Summary</span>
+                      <span className="nx-muted" style={{ fontSize: 11.4 }}>{notesMeta.label} · {notesMeta.at}</span>
+                    </div>
+                  )}
+                  <Markdown text={notesOut} toast={toast} />
+                </div>
+              )}
             </div>
           </div>
         )}

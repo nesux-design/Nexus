@@ -6,7 +6,8 @@ import {
   ShieldAlert, ShieldCheck, Smartphone, Sparkles, Square, Terminal,
   Trash2, Undo2, XCircle, Zap
 } from "lucide-react";
-import { api } from "../lib/api";
+import { api, copyText } from "../lib/api";
+import { requestConfirm } from "../lib/confirm";
 import { sharedBrowserShell } from "../lib/terminalBridge";
 import type { ArtifactPayload, QuotaSummary, ToastFn } from "../lib/types";
 import { AgentComputerIcon } from "../components/Icons";
@@ -389,6 +390,7 @@ export function NexusAgentView({
 
   // Real GitHub Branch -> Commit -> PR Workflow
   const [ghOpen, setGhOpen] = useState(false);
+  const [cliOpen, setCliOpen] = useState(false);
   const [ghRepos, setGhRepos] = useState<Array<{ full_name: string; default_branch?: string }>>([]);
   const [ghRepo, setGhRepo] = useState("");
   const [ghBase, setGhBase] = useState("main");
@@ -1215,6 +1217,9 @@ export function NexusAgentView({
             </p>
           </div>
           <div className="nx-row" style={{ gap: 6, flexWrap: "wrap" }}>
+            <button className="nx-btn sm primary" onClick={() => setCliOpen(true)} title="Download & install NEXUS Agent CLI in Termux, Linux, macOS, or Windows">
+              <Terminal size={13} /> Install CLI
+            </button>
             <button className="nx-btn sm" onClick={() => void openGitHubPrModal()} title="Create branch, commit /workspace files & open GitHub PR">
               <GitCompare size={13} /> Push PR
             </button>
@@ -1980,7 +1985,20 @@ export function NexusAgentView({
                       <button className="nx-chip" onClick={async () => { await api({ action: "nexus_agent_bot_toggle", id: b.id }); void loadAll(); }}>
                         {b.status === "active" ? <><Pause size={11} /> Pause</> : <><Play size={11} /> Resume</>}
                       </button>
-                      <button className="nx-icon-btn" title="Delete bot" onClick={async () => { await api({ action: "nexus_agent_bot_delete", id: b.id }); void loadAll(); }}>
+                      <button
+                        className="nx-icon-btn"
+                        title="Delete bot"
+                        onClick={() => requestConfirm({
+                          title: "Delete agent bot?",
+                          description: `Permanently delete "${b.name || b.id}"?`,
+                          confirmLabel: "Delete",
+                          onConfirm: async () => {
+                            await api({ action: "nexus_agent_bot_delete", id: b.id });
+                            toast("Agent bot deleted", "info");
+                            void loadAll();
+                          }
+                        })}
+                      >
                         <Trash2 size={13} />
                       </button>
                     </div>
@@ -2049,6 +2067,72 @@ export function NexusAgentView({
               <button type="button" className="nx-btn sm primary" disabled={ghBusy || !ghRepo.includes("/")} onClick={() => void pushWorkspaceAsPr()}>
                 {ghBusy ? "Pushing PR…" : "Create Branch & Open PR"}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {cliOpen && (
+        <div className="nx-modal-bg" onClick={() => setCliOpen(false)} role="dialog" aria-modal="true" aria-label="Install NEXUS Agent CLI">
+          <div className="nx-modal nx-cli-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="nx-row-nowrap" style={{ justifyContent: "space-between", alignItems: "center" }}>
+              <div className="nx-row-nowrap" style={{ gap: 8 }}>
+                <AgentComputerIcon size={20} />
+                <strong style={{ fontSize: 15 }}>Install NEXUS Agent CLI</strong>
+              </div>
+              <button type="button" className="nx-icon-btn" onClick={() => setCliOpen(false)} aria-label="Close">
+                <XCircle size={17} />
+              </button>
+            </div>
+            <pre className="nx-cli-banner">
+{`    ╭────────────────╮
+    │    ██    ██    │
+    │    ██    ██    │
+    ╰────────────────╯
+  ━━━━━━━━━━━━━━━━━━━━━━`}
+              <div className="nx-cli-banner-sub">NEXUS Agent CLI v1.0.0 · AGENT mode · /help · /login · /run</div>
+            </pre>
+            <div className="nx-col" style={{ gap: 6 }}>
+              <span className="nx-muted" style={{ fontSize: 11.8 }}>Android Termux / Linux / macOS (one-line install):</span>
+              <div className="nx-cli-cmd">
+                <code>curl -fsSL {window.location.origin}/cli/install.sh | sh</code>
+                <button
+                  type="button"
+                  className="nx-btn sm"
+                  onClick={() => {
+                    void copyText(`curl -fsSL ${window.location.origin}/cli/install.sh | sh`);
+                    toast("Copied install command!", "ok");
+                  }}
+                >
+                  Copy
+                </button>
+              </div>
+            </div>
+            <div className="nx-col" style={{ gap: 6 }}>
+              <span className="nx-muted" style={{ fontSize: 11.8 }}>Windows PowerShell:</span>
+              <div className="nx-cli-cmd">
+                <code>irm {window.location.origin}/cli/install.ps1 | iex</code>
+                <button
+                  type="button"
+                  className="nx-btn sm"
+                  onClick={() => {
+                    void copyText(`irm ${window.location.origin}/cli/install.ps1 | iex`);
+                    toast("Copied PowerShell command!", "ok");
+                  }}
+                >
+                  Copy
+                </button>
+              </div>
+            </div>
+            <div className="nx-row" style={{ gap: 8, flexWrap: "wrap", justifyContent: "space-between" }}>
+              <div className="nx-row" style={{ gap: 6, flexWrap: "wrap" }}>
+                <a className="nx-btn sm" href={`${window.location.origin}/cli/nexus.mjs`} download="nexus.mjs">
+                  <Download size={12.5} /> nexus.mjs
+                </a>
+                <a className="nx-btn sm" href={`${window.location.origin}/cli/install.sh`} download="install.sh">
+                  <Download size={12.5} /> install.sh
+                </a>
+              </div>
+              <button type="button" className="nx-btn sm primary" onClick={() => setCliOpen(false)}>Done</button>
             </div>
           </div>
         </div>

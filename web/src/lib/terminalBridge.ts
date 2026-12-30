@@ -9,12 +9,15 @@ export function shouldAutoRunTerminalInChat(message: string): boolean {
   if (!m || m.length > 4000) return false;
   if (/^\/terminal(\s|$)/i.test(m)) return true;
   const ml = m.toLowerCase();
+  if (/\b(mat\s+run|nahi\s+run|nhi\s+run|na\s+run|don'?t\s+run|do\s+not\s+run|not\s+(?:in\s+)?sandbox|no\s+sandbox|bina\s+sandbox|sandbox\s+me(?:in)?\s+mat|sandbox\s+mat|mat\s+chala|nahi\s+chala)\b/.test(ml)) {
+    return false;
+  }
   if (/\b(web\s*search|google\s*search|online\s*search|latest\s+news|news\s+about|cbse|ncert|icse)\b/.test(ml)) return false;
-  if (/\b(cloudflare|github|netlify|vercel|supabase|linear|notion|slack|discord|stripe|sentry|asana|canva|figma|hubspot|zoom|telegram)\b/.test(ml) && /\b(mcp|connector|repos?|workers?|sites?|pages|issues?|tasks?|channels?|connect|authorize)\b/.test(ml)) {
+  if (/\b(cloudflare|github|netlify|vercel|supabase|linear|notion|slack|discord|stripe|sentry|asana|canva|figma|hubspot|zoom|telegram|airtable|dropbox|atlassian|jira|confluence|gmail|google\s*drive|google\s*calendar|mcp|connector|connectors)\b/.test(ml)) {
     return false;
   }
   const hasExplicitTerminal = /\b(terminal|bash|shell|command\s*line|cli)\b/.test(ml) && /\b(run|execute|chala|chalao|open|use|test|check|list|ls|cat|grep|jq|mkdir|echo|python3?|node|pip|script|file|access|hai|kya|do\s+you\s+have)\b/.test(ml);
-  const hasRunScript = /\b(run|execute|chala|chalao|test)\b/.test(ml) && /\b(python3?|node(?:\.js)?|script|code|command|cmd|ls|pwd|cat|grep|jq|awk|sed|find|csv|json|pandas|numpy|matplotlib|chart|plot|sqlite)\b/.test(ml);
+  const hasRunScript = /\b(run|execute|chala|chalao|test)\b/.test(ml) && /\b(python3?|node(?:\.js)?|script|ls|pwd|cat|grep|jq|awk|sed|find|csv|pandas|numpy|matplotlib|chart|plot|sqlite)\b/.test(ml);
   const hasCodeAction = /\b(pip\s+install|ls\s+-[la]+|mkdir\s+-p|cat\s+>|jq\s+['".]|python3?\s+-c|node\s+-e)\b/.test(ml);
   const hasDataPlot = /\b(plot|chart|graph)\b/.test(ml) && /\b(python|matplotlib|csv|pandas|numpy|data|sales|histogram|bar\s+chart|line\s+chart)\b/.test(ml);
   return hasExplicitTerminal || hasRunScript || hasCodeAction || hasDataPlot;

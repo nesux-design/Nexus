@@ -439,7 +439,7 @@
 }
 .nx-btn.accent {
   background: var(--accent);
-  color: #fff;
+  color: var(--accent-fg, #fff);
   border-color: transparent;
   font-weight: 600;
 }
@@ -1784,7 +1784,7 @@
 }
 .nx-cite-pill:hover {
   background: var(--accent);
-  color: #fff !important;
+  color: var(--accent-fg, #fff) !important;
   transform: translateY(-1px) scale(1.06);
 }
 
@@ -3552,7 +3552,7 @@ html[data-theme="light"] .nx-term-console-col {
 .nx-task-box.checked {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--accent-fg, #fff);
 }
 
 /* Callout / Admonition Cards (Claude / GitHub style) */
@@ -5895,12 +5895,13 @@ html[data-theme="light"] .nx-term-console-col {
   flex-shrink: 0;
   margin-right: 7px;
   background: transparent;
-  color: #fff;
+  color: var(--accent-fg, #fff);
   transition: background 120ms var(--ease), border-color 120ms var(--ease);
 }
 .nx-chat-check.checked {
   background: var(--accent);
   border-color: var(--accent);
+  color: var(--accent-fg, #fff);
 }
 .nx-chat-show-more {
   width: 100%;
@@ -7692,4 +7693,328 @@ html[data-theme="light"] .nx-term-console-col {
 }
 .nx-temp-ghost.active {
   filter: drop-shadow(0 0 5px color-mix(in srgb, var(--warn, #d99b26) 45%, transparent));
+}
+
+/* ── Global Confirm Dialog ────────────────────────────────────────────────── */
+.nx-confirm-modal {
+  max-width: min(92vw, 420px);
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.nx-confirm-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.nx-confirm-icon.danger {
+  background: var(--err-soft);
+  color: var(--err);
+}
+
+/* ── Inline Audio Player Bar (Chat & Voice Studio) ────────────────────────── */
+.nx-audio-bar {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  max-width: 440px;
+  padding: 8px 11px;
+  border-radius: 14px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
+}
+.nx-audio-bar.device {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+.nx-audio-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform 0.12s var(--ease-out), background 0.14s var(--ease-out);
+}
+.nx-audio-btn:hover {
+  transform: scale(1.06);
+  background: var(--bg-hover);
+}
+.nx-audio-btn.primary {
+  background: var(--primary-btn-bg);
+  color: var(--primary-btn-fg);
+  border-color: transparent;
+}
+.nx-audio-track {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.nx-audio-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.nx-audio-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.nx-audio-time {
+  font-size: 10.8px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+.nx-audio-scrub {
+  width: 100%;
+  accent-color: var(--accent);
+  height: 4px;
+  cursor: pointer;
+}
+
+/* ── Live Voice-to-Voice Chat Overlay ─────────────────────────────────────── */
+.nx-live-voice-btn.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.nx-voice-bg {
+  position: fixed;
+  inset: 0;
+  z-index: 1300;
+  background: rgba(8, 10, 14, 0.72);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+}
+.nx-voice-card {
+  width: 100%;
+  max-width: 440px;
+  border-radius: 26px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.5);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.nx-voice-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.nx-voice-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--text-muted);
+}
+.nx-voice-dot.listening { background: var(--ok); box-shadow: 0 0 10px var(--ok); }
+.nx-voice-dot.thinking { background: var(--warn, #d99b26); box-shadow: 0 0 10px var(--warn, #d99b26); }
+.nx-voice-dot.speaking { background: var(--accent); box-shadow: 0 0 12px var(--accent); }
+.nx-voice-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 18px 8px 8px;
+  text-align: center;
+}
+.nx-voice-orb {
+  position: relative;
+  width: 126px;
+  height: 126px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+.nx-voice-orb-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  border: 1.5px solid var(--accent);
+  opacity: 0.25;
+  transition: transform 0.3s ease, opacity 0.3s ease;
+}
+.nx-voice-orb-ring.r2 {
+  inset: 12px;
+  opacity: 0.4;
+}
+.nx-voice-orb-core {
+  position: relative;
+  width: 82px;
+  height: 82px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  color: var(--accent-fg, #fff);
+  background: radial-gradient(circle at 30% 25%, var(--accent-hover, var(--accent)), var(--accent));
+  box-shadow: 0 12px 36px color-mix(in srgb, var(--accent) 42%, transparent);
+  transition: transform 0.18s var(--ease-out);
+}
+.nx-voice-orb:hover .nx-voice-orb-core { transform: scale(1.05); }
+.nx-voice-orb.state-listening .nx-voice-orb-core {
+  background: radial-gradient(circle at 30% 25%, #34d399, #059669);
+  color: #052e16;
+  box-shadow: 0 12px 42px rgba(16, 185, 129, 0.5);
+}
+.nx-voice-orb.state-listening .nx-voice-orb-ring,
+.nx-voice-orb.state-speaking .nx-voice-orb-ring {
+  animation: nxVoicePulse 1.8s ease-out infinite;
+}
+.nx-voice-orb.state-listening .nx-voice-orb-ring.r2,
+.nx-voice-orb.state-speaking .nx-voice-orb-ring.r2 {
+  animation-delay: 0.45s;
+}
+.nx-voice-orb.state-thinking .nx-voice-orb-ring {
+  animation: nxSpin 2.4s linear infinite;
+  border-style: dashed;
+  opacity: 0.6;
+}
+@keyframes nxVoicePulse {
+  0% { transform: scale(0.92); opacity: 0.65; }
+  100% { transform: scale(1.26); opacity: 0; }
+}
+.nx-voice-status {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.nx-voice-caption {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  max-width: 360px;
+}
+.nx-voice-err {
+  font-size: 12px;
+  color: var(--err);
+  background: var(--err-soft);
+  padding: 6px 10px;
+  border-radius: 10px;
+}
+.nx-voice-log {
+  max-height: 150px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--bg-app);
+}
+.nx-voice-turn {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+.nx-voice-turn.user { color: var(--text-primary); }
+.nx-voice-controls {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.nx-voice-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 15px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 12.6px;
+  font-weight: 590;
+  cursor: pointer;
+}
+.nx-voice-ctrl.danger { background: var(--err-soft); color: var(--err); border-color: rgba(248, 113, 113, 0.35); }
+.nx-voice-ctrl.end { background: var(--err); color: #fff; border-color: transparent; }
+
+/* ── NEXUS Agent CLI Preview & Responsive Phone/Tablet Polish ─────────────── */
+.nx-cli-modal {
+  max-width: min(95vw, 580px);
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.nx-cli-banner {
+  margin: 0;
+  padding: 16px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--border-strong);
+  background: #0d0f14;
+  color: var(--accent, #d97757);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.25;
+  overflow-x: auto;
+  text-align: center;
+}
+.nx-cli-banner-sub {
+  color: #cbd5e1;
+  font-size: 11.5px;
+  margin-top: 6px;
+}
+.nx-cli-cmd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-app);
+  font-family: var(--font-mono);
+  font-size: 11.6px;
+  color: var(--text-primary);
+}
+.nx-cli-cmd code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+@media (max-width: 768px) {
+  .nx-page-inner {
+    padding: 14px 12px 28px;
+  }
+  .nx-grid-2, .nx-grid-3 {
+    grid-template-columns: 1fr;
+  }
+  .nx-voice-card {
+    border-radius: 22px;
+    padding: 15px;
+  }
 }

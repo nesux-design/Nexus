@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { BarChart3, Calculator, Code2, Layers, Search, Sparkles, Terminal, Timer, Trash2, Wrench } from "lucide-react";
 import { api } from "../lib/api";
+import { requestConfirm } from "../lib/confirm";
 import type { CapabilityItem, ToastFn } from "../lib/types";
 import { DiffBlock, FlashcardsWidget } from "../components/ChatWidgets";
 import { Markdown } from "../components/Markdown";
@@ -353,7 +354,16 @@ export function ApexLabView({ onRunInChat, toast }: { onRunInChat: (prompt: stri
                 <div className="nx-item-card" key={d.id}>
                   <div className="nx-row" style={{ justifyContent: "space-between" }}>
                     <strong>{d.title || d.name || d.id}</strong>
-                    <button className="nx-icon-btn" title="Delete deck" onClick={() => api({ action: "deck_delete", deckId: d.id, id: d.id }).then(() => void loadDecks())}><Trash2 size={13} /></button>
+                    <button className="nx-icon-btn" title="Delete deck" onClick={() => requestConfirm({
+                      title: "Delete flashcard deck?",
+                      description: `Delete "${d.title || "this deck"}" permanently?`,
+                      confirmLabel: "Delete",
+                      onConfirm: async () => {
+                        await api({ action: "deck_delete", deckId: d.id, id: d.id });
+                        toast("Deck deleted", "info");
+                        void loadDecks();
+                      }
+                    })}><Trash2 size={13} /></button>
                   </div>
                   <div className="nx-muted">{d.cardCount ?? d.cards?.length ?? 0} cards</div>
                 </div>

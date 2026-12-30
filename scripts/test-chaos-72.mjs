@@ -32,6 +32,8 @@ import {
   qaAuditHtmlStatic,
   handleNexusAgentStep
 } from "../features/nexus-agent.js";
+import { shouldAutoRunTerminalInChat } from "../features/terminal-engine.js";
+import { renderNexusCliScript, renderNexusInstallSh } from "../features/nexus-cli.js";
 
 function createMockKv() {
   const map = new Map();
@@ -264,4 +266,21 @@ test("Chaos Static Audit: zero KV.list() in features/, clean secrets, Markdown <
   const wSrc = fs.readFileSync(new URL("../worker.ts", import.meta.url), "utf8");
   assert.equal(/sk-live-[a-zA-Z0-9]{16,}/.test(wSrc), false);
   assert.equal(/ghp_[a-zA-Z0-9]{30,}/.test(wSrc), false);
+});
+
+test("Chaos Sandbox Guard & CLI: blocks negated/connector hijacks and emits valid CLI with agent logo", () => {
+  assert.equal(shouldAutoRunTerminalInChat("Aree nahi sandbox me mat run karu mai ka use karke dekho kon kon sa kaam kar raha hai"), false);
+  assert.equal(shouldAutoRunTerminalInChat("Netlify ke sare commands run karu aur batao job se command execute hua kon se nahi"), false);
+  assert.equal(shouldAutoRunTerminalInChat("don't run in sandbox"), false);
+  assert.equal(shouldAutoRunTerminalInChat("cloudflare workers run check"), false);
+  assert.equal(shouldAutoRunTerminalInChat("run python script to plot sales csv"), true);
+  assert.equal(shouldAutoRunTerminalInChat("/terminal ls -la"), true);
+
+  const cli = renderNexusCliScript("https://nexus-a1.apikeyakhilka.workers.dev");
+  assert.ok(cli.includes("╭────────────────╮"));
+  assert.ok(cli.includes("██    ██"));
+  assert.ok(cli.includes("https://nexus-a1.apikeyakhilka.workers.dev/api"));
+  const sh = renderNexusInstallSh("https://nexus-a1.apikeyakhilka.workers.dev");
+  assert.ok(sh.includes("/cli/nexus.mjs"));
+  assert.ok(sh.includes("╭────────────────╮"));
 });

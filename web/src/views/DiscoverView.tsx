@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { BellRing, Compass, ExternalLink, MapPin, Play, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import { api } from "../lib/api";
+import { requestConfirm } from "../lib/confirm";
 import type { ActionCardData, ToastFn } from "../lib/types";
 import { ActionCardWidget } from "../components/ChatWidgets";
 import { AgentIcon } from "../components/AgentIcon";
@@ -250,7 +251,16 @@ export function DiscoverView({
                       <strong>{b.title}</strong>
                       <div className="nx-row" style={{ gap: 4 }}>
                         <button className="nx-icon-btn" title="Run now" onClick={() => api({ action: "briefing_run", id: b.id }).then((d) => { toast(d?.success !== false ? "Briefing executed" : d?.error || "Failed", d?.success !== false ? "ok" : "err"); void loadBriefings(); })}><Play size={14} /></button>
-                        <button className="nx-icon-btn" title="Delete" onClick={() => api({ action: "briefing_delete", id: b.id }).then(() => { toast("Deleted", "ok"); void loadBriefings(); })}><Trash2 size={14} /></button>
+                        <button className="nx-icon-btn" title="Delete" onClick={() => requestConfirm({
+                          title: "Delete briefing?",
+                          description: `Remove "${b.title || "this briefing"}" permanently?`,
+                          confirmLabel: "Delete",
+                          onConfirm: async () => {
+                            await api({ action: "briefing_delete", id: b.id });
+                            toast("Deleted", "ok");
+                            void loadBriefings();
+                          }
+                        })}><Trash2 size={14} /></button>
                       </div>
                     </div>
                     <div className="nx-muted">{[b.frequency || "daily", b.prompt].filter(Boolean).join(" · ")}</div>

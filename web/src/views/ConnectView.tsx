@@ -5,6 +5,7 @@ import {
   RefreshCw, Search, ShieldAlert, ShieldCheck, Sparkles, Tag, Trash2, Unplug, User, Users, Wrench, X, Zap
 } from "lucide-react";
 import { api } from "../lib/api";
+import { requestConfirm } from "../lib/confirm";
 import type { ToastFn } from "../lib/types";
 import { ConnectorLogo } from "../components/ConnectorLogo";
 
@@ -1291,11 +1292,16 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                         className="nx-icon-btn"
                         title="Delete custom MCP"
                         style={{ marginLeft: "auto" }}
-                        onClick={async () => {
-                          await api({ action: "mcp_custom_delete", id: s.id });
-                          toast(`Removed ${s.name}`, "ok");
-                          void loadCustoms();
-                        }}
+                        onClick={() => requestConfirm({
+                          title: "Remove custom MCP?",
+                          description: `Disconnect and delete "${s.name}" from your account?`,
+                          confirmLabel: "Remove",
+                          onConfirm: async () => {
+                            await api({ action: "mcp_custom_delete", id: s.id });
+                            toast(`Removed ${s.name}`, "ok");
+                            void loadCustoms();
+                          }
+                        })}
                       >
                         <Trash2 size={14} />
                       </button>

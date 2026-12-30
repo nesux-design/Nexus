@@ -5,6 +5,7 @@ import {
   Table2, Trash2, Upload, UserMinus, Users, X
 } from "lucide-react";
 import { api, copyText } from "../lib/api";
+import { requestConfirm } from "../lib/confirm";
 import type { ArtifactPayload, ToastFn } from "../lib/types";
 import { Markdown } from "../components/Markdown";
 
@@ -347,7 +348,16 @@ export function LibraryView({ onOpenArtifact, onUseProject, toast }: Props) {
                       <button className="nx-chip" onClick={() => onUseProject(p.id, p.name)}>Use in Chat</button>
                     )}
                     {p.role === "owner" && (
-                      <button className="nx-icon-btn" title="Delete" onClick={() => api({ action: "project_delete", projectId: p.id }).then(() => void loadProjects())}><Trash2 size={14} /></button>
+                      <button className="nx-icon-btn" title="Delete" onClick={() => requestConfirm({
+                        title: "Delete project / group?",
+                        description: `Permanently delete "${p.name || "this group"}" and its invite links?`,
+                        confirmLabel: "Delete",
+                        onConfirm: async () => {
+                          await api({ action: "project_delete", projectId: p.id });
+                          toast("Deleted", "info");
+                          void loadProjects();
+                        }
+                      })}><Trash2 size={14} /></button>
                     )}
                   </div>
                 </div>
@@ -703,7 +713,16 @@ export function LibraryView({ onOpenArtifact, onUseProject, toast }: Props) {
                         <button className="nx-chip" onClick={() => api({ action: "wiki_refresh", wikiId: w.id, id: w.id }).then((d) => { if (d?.success !== false) { setWikiMd(d.wiki?.content || d.response || ""); toast("Wiki refreshed", "ok"); } else toast(d.error || "Refresh failed", "err"); })}><RefreshCw size={11} /> Refresh</button>
                         <button className="nx-chip" onClick={() => api({ action: "wiki_rollback", wikiId: w.id, id: w.id }).then((d) => toast(d?.success !== false ? "Rolled back" : d?.error || "Rollback failed", d?.success !== false ? "ok" : "err"))}><History size={11} /> Rollback</button>
                         <button className="nx-chip" onClick={() => api({ action: "wiki_share", wikiId: w.id, id: w.id }).then((d) => toast(d.shareUrl ? `Public: ${d.shareUrl}` : d.error || "Shared", d.success !== false ? "ok" : "err"))}>Share</button>
-                        <button className="nx-chip" onClick={() => api({ action: "wiki_delete", wikiId: w.id, id: w.id }).then(() => void loadWikis())}>Delete</button>
+                        <button className="nx-chip" onClick={() => requestConfirm({
+                          title: "Delete wiki?",
+                          description: `Permanently delete "${w.topic || w.title || "this wiki"}"?`,
+                          confirmLabel: "Delete",
+                          onConfirm: async () => {
+                            await api({ action: "wiki_delete", wikiId: w.id, id: w.id });
+                            toast("Wiki deleted", "info");
+                            void loadWikis();
+                          }
+                        })}>Delete</button>
                       </div>
                     </div>
                   ))}
@@ -760,7 +779,16 @@ export function LibraryView({ onOpenArtifact, onUseProject, toast }: Props) {
                 <div className="nx-item-card" key={d.id}>
                   <div className="nx-row" style={{ justifyContent: "space-between" }}>
                     <strong>{d.title || d.filename}</strong>
-                    <button className="nx-icon-btn" onClick={() => api({ action: "rag_delete", docId: d.id, id: d.id }).then(() => void loadRag())}><Trash2 size={14} /></button>
+                    <button className="nx-icon-btn" title="Delete document" onClick={() => requestConfirm({
+                      title: "Delete indexed document?",
+                      description: `Remove "${d.title || d.name || d.id}" from your RAG knowledge base?`,
+                      confirmLabel: "Delete",
+                      onConfirm: async () => {
+                        await api({ action: "rag_delete", docId: d.id, id: d.id });
+                        toast("Document removed", "info");
+                        void loadRag();
+                      }
+                    })}><Trash2 size={14} /></button>
                   </div>
                   <div className="nx-muted">{d.chunks ?? 1} chunks</div>
                 </div>
@@ -805,7 +833,16 @@ export function LibraryView({ onOpenArtifact, onUseProject, toast }: Props) {
                     <strong>{a.title}</strong>
                     <div className="nx-row" style={{ gap: 4 }}>
                       {a.url && <button className="nx-chip" onClick={() => onOpenArtifact({ title: a.title, kind: "html", content: "", url: a.url })}>Open</button>}
-                      <button className="nx-icon-btn" onClick={() => api({ action: "artifact_live_delete", id: a.id }).then(() => void loadApps())}><Trash2 size={14} /></button>
+                      <button className="nx-icon-btn" title="Delete live app" onClick={() => requestConfirm({
+                        title: "Delete live app?",
+                        description: `Delete "${a.title || a.id}" permanently?`,
+                        confirmLabel: "Delete",
+                        onConfirm: async () => {
+                          await api({ action: "artifact_live_delete", id: a.id });
+                          toast("App deleted", "info");
+                          void loadApps();
+                        }
+                      })}><Trash2 size={14} /></button>
                     </div>
                   </div>
                   <div className="nx-muted">{a.template}</div>

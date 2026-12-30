@@ -22,6 +22,8 @@ import {
 import { Markdown } from "../components/Markdown";
 import { ConnectorLogo } from "../components/ConnectorLogo";
 import { AgentComputerIcon, TempChatIcon } from "../components/Icons";
+import { DeviceSpeechBar, InlineAudioBar } from "../components/InlineAudioBar";
+import { VoiceChatModal } from "../components/VoiceChatModal";
 import {
   ActionCardWidget, ClarifyWidget, ConnectorVisualCard, CouncilGrid, DiffBlock,
   FileDownloadCard, FlashcardsWidget, McpAuthCard, McpConfirmCard, PremiumUpgradeCard, QuizWidget, RealPhotoGrid, SourcesStrip, TelegramActionCard,
@@ -351,6 +353,9 @@ export function ChatView({
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [holdMsg, setHoldMsg] = useState<ChatMessage | null>(null);
   const [lightboxImg, setLightboxImg] = useState<{ src: string; name?: string } | null>(null);
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const [speechPaused, setSpeechPaused] = useState(false);
   useEffect(() => {
     if (!lightboxImg) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setLightboxImg(null); };
@@ -750,39 +755,50 @@ export function ChatView({
       handleCompactThread();
       return;
     }
-    let text = rawInput;
-    if (/^\/plan\s+/i.test(text)) {
-      text = WORKFLOW_PREFIXES.plan + text.replace(/^\/plan\s+/i, "");
-    } else if (/^\/review\s+/i.test(text)) {
-      text = WORKFLOW_PREFIXES.review + text.replace(/^\/review\s+/i, "");
-    } else if (/^\/debug\s+/i.test(text)) {
-      text = "[ROOT-CAUSE DEBUG MODE — Diagnose systematically: (1) Exact root cause, (2) Minimal fix with code, (3) How to verify & regression test.]\n\n" + text.replace(/^\/debug\s+/i, "");
-    } else if (/^\/tdd\s+/i.test(text)) {
-      text = "[TDD MODE — Red-Green-Refactor: (1) Write failing test cases first, (2) Minimal clean implementation to pass, (3) Edge cases & verification command.]\n\n" + text.replace(/^\/tdd\s+/i, "");
-    } else if (/^\/security\s+/i.test(text)) {
-      text = "[SECURITY AUDIT MODE — Audit against OWASP Top 10, auth/session flaws, injection, XSS, secrets, and provide hardened code.]\n\n" + text.replace(/^\/security\s+/i, "");
-    } else if (/^\/refactor\s+/i.test(text)) {
-      text = "[REFACTOR MODE — Simplify structure, reduce nesting, improve naming and modularity while strictly preserving behavior.]\n\n" + text.replace(/^\/refactor\s+/i, "");
-    } else if (/^\/diff\s+/i.test(text)) {
-      text = "[DIFF MODE — Output a clean unified git diff (```diff) with minimal surgical changes and a short summary.]\n\n" + text.replace(/^\/diff\s+/i, "");
-    } else if (!rawText && selectedQuickTool && !text.startsWith("/")) {
-      text = QUICK_TOOL_META[selectedQuickTool].prefix + text;
-    } else if (!rawText && agentWorkflow !== "ask" && !text.startsWith("/")) {
-      text = WORKFLOW_PREFIXES[agentWorkflow] + text;
+    let displayText = rawInput;
+    let hiddenPrefix = "";
+    if (/^\/plan\s+/i.test(rawInput)) {
+      hiddenPrefix = WORKFLOW_PREFIXES.plan;
+      displayText = rawInput.replace(/^\/plan\s+/i, "").trim();
+    } else if (/^\/review\s+/i.test(rawInput)) {
+      hiddenPrefix = WORKFLOW_PREFIXES.review;
+      displayText = rawInput.replace(/^\/review\s+/i, "").trim();
+    } else if (/^\/debug\s+/i.test(rawInput)) {
+      hiddenPrefix = "[ROOT-CAUSE DEBUG MODE — Diagnose systematically: (1) Exact root cause, (2) Minimal fix with code, (3) How to verify & regression test.]\n\n";
+      displayText = rawInput.replace(/^\/debug\s+/i, "").trim();
+    } else if (/^\/tdd\s+/i.test(rawInput)) {
+      hiddenPrefix = "[TDD MODE — Red-Green-Refactor: (1) Write failing test cases first, (2) Minimal clean implementation to pass, (3) Edge cases & verification command.]\n\n";
+      displayText = rawInput.replace(/^\/tdd\s+/i, "").trim();
+    } else if (/^\/security\s+/i.test(rawInput)) {
+      hiddenPrefix = "[SECURITY AUDIT MODE — Audit against OWASP Top 10, auth/session flaws, injection, XSS, secrets, and provide hardened code.]\n\n";
+      displayText = rawInput.replace(/^\/security\s+/i, "").trim();
+    } else if (/^\/refactor\s+/i.test(rawInput)) {
+      hiddenPrefix = "[REFACTOR MODE — Simplify structure, reduce nesting, improve naming and modularity while strictly preserving behavior.]\n\n";
+      displayText = rawInput.replace(/^\/refactor\s+/i, "").trim();
+    } else if (/^\/diff\s+/i.test(rawInput)) {
+      hiddenPrefix = "[DIFF MODE — Output a clean unified git diff (```diff) with minimal surgical changes and a short summary.]\n\n";
+      displayText = rawInput.replace(/^\/diff\s+/i, "").trim();
+    } else if (!rawText && selectedQuickTool && !rawInput.startsWith("/")) {
+      hiddenPrefix = QUICK_TOOL_META[selectedQuickTool].prefix;
+    } else if (!rawText && agentWorkflow !== "ask" && !rawInput.startsWith("/")) {
+      hiddenPrefix = WORKFLOW_PREFIXES[agentWorkflow];
     }
-    if (!text && activeAttachment) {
-      text = activeAttachment.kind === "image"
+    if (!displayText && activeAttachment) {
+      displayText = activeAttachment.kind === "image"
         ? "Analyze this image in detail."
         : `Analyze ${activeAttachment.name} and highlight key takeaways and numbers.`;
     }
-    if (!text || loading) return;
+    if (!displayText || loading) return;
 
     let activeMode = forceMode || mode;
-    if (text.startsWith("/council ")) { activeMode = "council"; text = text.slice(9).trim(); }
-    else if (text.startsWith("/brain ")) { activeMode = "big_brain"; text = text.slice(7).trim(); }
-    else if (text.startsWith("/deeper ")) { activeMode = "deeper_search"; text = text.slice(8).trim(); }
-    else if (text.startsWith("/research ")) { activeMode = "deep_research"; text = text.slice(10).trim(); }
-    else if (text.startsWith("/terminal ")) { activeMode = "terminal"; text = text.slice(10).trim(); }
+    if (displayText.startsWith("/council ")) { activeMode = "council"; displayText = displayText.slice(9).trim(); }
+    else if (displayText.startsWith("/brain ")) { activeMode = "big_brain"; displayText = displayText.slice(7).trim(); }
+    else if (displayText.startsWith("/deeper ")) { activeMode = "deeper_search"; displayText = displayText.slice(8).trim(); }
+    else if (displayText.startsWith("/research ")) { activeMode = "deep_research"; displayText = displayText.slice(10).trim(); }
+    else if (displayText.startsWith("/terminal ")) { activeMode = "terminal"; displayText = displayText.slice(10).trim(); }
+
+    const text = displayText;
+    const apiMessage = hiddenPrefix ? (hiddenPrefix + displayText) : displayText;
 
     const editTargetId = !rawText ? editingMsgId : null;
     const activeAppSnap = !rawText ? selectedApp : null;
@@ -797,7 +813,7 @@ export function ChatView({
     const userMsg: ChatMessage = {
       id: uid("u"),
       role: "user",
-      content: text,
+      content: displayText,
       createdAt: new Date().toISOString(),
       attachedImage: activeAttachment?.kind === "image" ? activeAttachment.dataUrl : undefined,
       attachedFileName: activeAttachment?.kind === "file" ? activeAttachment.name : undefined,
@@ -812,7 +828,7 @@ export function ChatView({
       createdAt: new Date().toISOString(),
       streaming: true,
       thinkingSteps: [],
-      userPrompt: text
+      userPrompt: displayText
     };
     setMessages((prev) => {
       if (editTargetId) {
@@ -830,14 +846,14 @@ export function ChatView({
     const t0 = Date.now();
     streamStartRef.current[aiId] = t0;
 
-    // Integrated NEXUS Terminal Agent inside Chat
+    // Integrated NEXUS Terminal Agent inside Chat — evaluate ONLY clean user text (never hidden prefix!)
     if (
       !activeAttachment &&
       !activeAppSnap &&
       prefs.terminalEnabled !== false &&
-      (activeMode === "terminal" || (activeMode === "chat" && shouldAutoRunTerminalInChat(text)))
+      (activeMode === "terminal" || (activeMode === "chat" && shouldAutoRunTerminalInChat(displayText)))
     ) {
-      await runTerminalAgentInChat(aiId, text);
+      await runTerminalAgentInChat(aiId, displayText);
       return;
     }
 
@@ -1016,7 +1032,7 @@ export function ChatView({
       let lastStepAt = t0;
       await streamChatSSE(
         {
-          message: text,
+          message: apiMessage,
           sessionId: editTargetId ? uid("ed") : sessionId,
           conversationId: editTargetId ? null : conversationId,
           mode: activeMode,
@@ -1268,17 +1284,22 @@ export function ChatView({
     }
     if (action === "tts_speak") {
       if (prefs.voiceMode === "device") {
-        if (speakWithPrefs(msg.content, prefs)) toast("Speaking with device voice", "ok");
-        else toast("Device voice unavailable", "err");
+        if (speakWithPrefs(msg.content, prefs)) {
+          setSpeakingMsgId(msg.id);
+          setSpeechPaused(false);
+          toast("Playing voice inline", "ok");
+        } else toast("Device voice unavailable", "err");
         return;
       }
       toast("Preparing NEXUS Voice…");
       const d = await api({ action: "tts_speak", text: msg.content.slice(0, 1800) });
       if (d.url || d.audioUrl) {
         setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, mediaUrl: d.url || d.audioUrl } : m)));
-        toast("Voice ready — click Open Audio", "ok");
+        toast("Voice player ready inline below!", "ok");
       } else if (d.fallback && speakWithPrefs(msg.content, prefs)) {
-        toast("Speaking with device voice", "ok");
+        setSpeakingMsgId(msg.id);
+        setSpeechPaused(false);
+        toast("Playing voice inline", "ok");
       } else toast(d.error || "TTS failed", "err");
       return;
     }
@@ -2034,6 +2055,15 @@ export function ChatView({
             <button className={`nx-icon-btn${recording ? " active" : ""}`} title="Voice dictate" onClick={toggleDictate}>
               <Mic size={16} />
             </button>
+            <button
+              type="button"
+              className={`nx-icon-btn nx-live-voice-btn${voiceOpen ? " active" : ""}`}
+              title="Live Voice-to-Voice chat"
+              aria-label="Start live voice chat"
+              onClick={() => setVoiceOpen(true)}
+            >
+              <Headphones size={16} />
+            </button>
             {loading ? (
               <button className="nx-send-btn" title="Stop generating" onClick={stopStream}>
                 <Square size={12} fill="currentColor" />
@@ -2470,9 +2500,28 @@ export function ChatView({
                 {m.downloadUrl && <FileDownloadCard url={m.downloadUrl} fileName={m.fileName} sizeBytes={m.sizeBytes} />}
 
                 {m.mediaUrl && (
-                  <a href={m.mediaUrl} target="_blank" rel="noopener noreferrer" className="nx-btn sm accent" style={{ alignSelf: "flex-start", textDecoration: "none" }}>
-                    <Headphones size={14} /> Open Audio / Media Player <ExternalLink size={12} />
-                  </a>
+                  <InlineAudioBar url={m.mediaUrl} title="NEXUS Voice" />
+                )}
+                {speakingMsgId === m.id && (
+                  <DeviceSpeechBar
+                    text={m.content}
+                    paused={speechPaused}
+                    onPauseToggle={() => {
+                      if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+                      if (window.speechSynthesis.paused) {
+                        window.speechSynthesis.resume();
+                        setSpeechPaused(false);
+                      } else {
+                        window.speechSynthesis.pause();
+                        setSpeechPaused(true);
+                      }
+                    }}
+                    onStop={() => {
+                      try { window.speechSynthesis?.cancel(); } catch {}
+                      setSpeakingMsgId(null);
+                      setSpeechPaused(false);
+                    }}
+                  />
                 )}
 
                 {m.authorizeUrl && (
@@ -2727,6 +2776,19 @@ export function ChatView({
           </div>
         </div>
       )}
+      <VoiceChatModal
+        open={voiceOpen}
+        sessionId={sessionId}
+        prefs={prefs}
+        onClose={() => setVoiceOpen(false)}
+        onTurnComplete={(userText, aiText) => {
+          setMessages((prev) => [
+            ...prev,
+            { id: uid("u"), role: "user", content: userText, createdAt: new Date().toISOString() },
+            { id: uid("a"), role: "assistant", content: aiText, createdAt: new Date().toISOString(), intent: "voice_chat", model: "NEXUS Voice" }
+          ]);
+        }}
+      />
     </div>
   );
 }
