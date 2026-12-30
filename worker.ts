@@ -1420,87 +1420,63 @@ async function handleStandardOAuthCallback(env2, request, provider) {
 }
 __name(handleStandardOAuthCallback, "handleStandardOAuthCallback");
 __name2(handleStandardOAuthCallback, "handleStandardOAuthCallback");
-async function telegramInit(phone, userId) {
+function resolveTelegramBridgeBase(env2) {
+  const raw = String(env2?.NEXUS_TELEGRAM_BRIDGE_URL || env2?.NEXUS_TELEGRAM_MCP_URL || TELEGRAM_BRIDGE_URL || "").trim();
+  return raw.replace(/\/mcp\/?$/i, "").replace(/\/+$/, "");
+}
+async function telegramBridgePost(env2, routePath, payload) {
+  const base = resolveTelegramBridgeBase(env2);
+  if (!base) return { success: false, error: "Telegram bridge URL not configured" };
+  const secret = String(env2?.NEXUS_TELEGRAM_BRIDGE_SECRET || "").trim();
+  const headers = { "Content-Type": "application/json" };
+  if (secret) headers["X-Nexus-Bridge-Secret"] = secret;
   try {
-    const response = await fetch(`${TELEGRAM_BRIDGE_URL}/api/telegram/init`, {
+    const response = await fetch(`${base}${routePath}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ phone, userId })
+      headers,
+      body: JSON.stringify(payload || {})
     });
-    return await response.json();
+    const text = await response.text();
+    let parsed = null;
+    try { parsed = text ? JSON.parse(text) : {}; } catch {}
+    if (parsed && typeof parsed === "object") {
+      return response.ok ? parsed : { ...parsed, success: false, status: response.status, error: parsed.error || `Bridge HTTP ${response.status}` };
+    }
+    return { success: false, status: response.status, error: `Bridge HTTP ${response.status}` };
   } catch (error) {
     return { success: false, error: error.message };
   }
+}
+async function telegramInit(phone, userId, env2) {
+  return telegramBridgePost(env2, "/api/telegram/init", { phone, userId });
 }
 __name(telegramInit, "telegramInit");
 __name2(telegramInit, "telegramInit");
-async function telegramVerify(phone, otp, userId) {
-  try {
-    const response = await fetch(`${TELEGRAM_BRIDGE_URL}/api/telegram/verify`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ phone, otp, userId })
-    });
-    return await response.json();
-  } catch (error) {
-    return { success: false, error: error.message };
-  }
+async function telegramVerify(phone, otp, userId, env2, password) {
+  const payload = { phone, otp, userId };
+  if (password) payload.password = password;
+  return telegramBridgePost(env2, "/api/telegram/verify", payload);
 }
 __name(telegramVerify, "telegramVerify");
 __name2(telegramVerify, "telegramVerify");
-async function telegramSendMessage(sessionString, chatId, text) {
-  try {
-    const response = await fetch(`${TELEGRAM_BRIDGE_URL}/api/telegram/send`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sessionString, chatId, text })
-    });
-    return await response.json();
-  } catch (error) {
-    return { success: false, error: error.message };
-  }
+async function telegramSendMessage(sessionString, chatId, text, env2) {
+  return telegramBridgePost(env2, "/api/telegram/send", { sessionString, chatId, text });
 }
 __name(telegramSendMessage, "telegramSendMessage");
 __name2(telegramSendMessage, "telegramSendMessage");
-async function telegramGetMessages(sessionString, chatId, limit = 50) {
-  try {
-    const response = await fetch(`${TELEGRAM_BRIDGE_URL}/api/telegram/messages`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sessionString, chatId, limit })
-    });
-    return await response.json();
-  } catch (error) {
-    return { success: false, error: error.message };
-  }
+async function telegramGetMessages(sessionString, chatId, limit = 50, env2) {
+  return telegramBridgePost(env2, "/api/telegram/messages", { sessionString, chatId, limit });
 }
 __name(telegramGetMessages, "telegramGetMessages");
 __name2(telegramGetMessages, "telegramGetMessages");
-async function telegramGetChats(sessionString) {
-  try {
-    const response = await fetch(`${TELEGRAM_BRIDGE_URL}/api/telegram/chats`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sessionString })
-    });
-    return await response.json();
-  } catch (error) {
-    return { success: false, error: error.message };
-  }
+async function telegramGetChats(sessionString, env2) {
+  // Live Render nexus-telegram-mcp exposes /api/telegram/dialogs (not /chats)
+  return telegramBridgePost(env2, "/api/telegram/dialogs", { sessionString });
 }
 __name(telegramGetChats, "telegramGetChats");
 __name2(telegramGetChats, "telegramGetChats");
-async function telegramGetMe(sessionString) {
-  try {
-    const response = await fetch(`${TELEGRAM_BRIDGE_URL}/api/telegram/me`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sessionString })
-    });
-    return await response.json();
-  } catch (error) {
-    return { success: false, error: error.message };
-  }
+async function telegramGetMe(sessionString, env2) {
+  return telegramBridgePost(env2, "/api/telegram/me", { sessionString });
 }
 __name(telegramGetMe, "telegramGetMe");
 __name2(telegramGetMe, "telegramGetMe");
@@ -14735,11 +14711,11 @@ async function executePluginNew(env2, auth, body) {
         switch (action) {
           case "init":
             console.log("\u{1F535} executePluginNew: Starting Telegram init (phone redacted)");
-            result = await telegramInit(params.phone, auth.userId);
+            result = await telegramInit(params.phone, auth.userId, env2);
             break;
           case "verify":
             console.log("\u{1F535} executePluginNew: Starting Telegram verification (phone and OTP redacted)");
-            result = await telegramVerify(params.phone, params.otp, auth.userId);
+            result = await telegramVerify(params.phone, params.otp, auth.userId, env2, params.password);
             console.log(`\u{1F535} verify result: success=${Boolean(result?.success)}, session=${Boolean(result?.sessionString)}`);
             console.log(`\u{1F535} result.success = ${result?.success}`);
             console.log(`\u{1F535} result.sessionString = ${result?.sessionString ? "present" : "null"}`);
@@ -14754,19 +14730,19 @@ async function executePluginNew(env2, auth, body) {
             break;
           case "send_message":
             console.log(`\u{1F535} executePluginNew: Calling telegramSendMessage to chatId=${params.chatId}`);
-            result = await telegramSendMessage(sessionString, params.chatId, params.text);
+            result = await telegramSendMessage(sessionString, params.chatId, params.text, env2);
             break;
           case "get_messages":
             console.log(`\u{1F535} executePluginNew: Calling telegramGetMessages from chatId=${params.chatId}`);
-            result = await telegramGetMessages(sessionString, params.chatId, params.limit);
+            result = await telegramGetMessages(sessionString, params.chatId, params.limit, env2);
             break;
           case "get_chats":
             console.log(`\u{1F535} executePluginNew: Calling telegramGetChats`);
-            result = await telegramGetChats(sessionString);
+            result = await telegramGetChats(sessionString, env2);
             break;
           case "get_me":
             console.log(`\u{1F535} executePluginNew: Calling telegramGetMe`);
-            result = await telegramGetMe(sessionString);
+            result = await telegramGetMe(sessionString, env2);
             break;
           default:
             return { success: false, error: `Unknown telegram action: ${action}` };
@@ -17767,7 +17743,7 @@ function buildFrontierV2Deps(env2) {
     search: (q) => performWebSearch(q),
     ragSearch: (e, userId, query, topK, docIds) => queryRagForUser(e, userId, query, topK, docIds),
     saveApproval: (e, userId, appr) => saveApprovalRecord(e, userId, appr),
-    sendTelegram: (sessionString, chatId, text) => telegramSendMessage(sessionString, chatId, text),
+    sendTelegram: (sessionString, chatId, text) => telegramSendMessage(sessionString, chatId, text, env2),
     getImageFromKV: (e, id) => getImageFromKV(e, id),
     saveImageToKV: (e, id, blob) => saveImageToKV(e, id, blob),
     saveImageMeta: (e, id, userId, prompt, provider) => saveImageMetadata(e, id, userId, prompt, provider),
