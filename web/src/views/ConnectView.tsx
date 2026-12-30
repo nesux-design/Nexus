@@ -573,7 +573,8 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
         if (!syncedCount) void syncTgFriends(false);
       } else {
         const errText = String(d?.error || "OTP verification failed");
-        const isExpired = d?.code === "OTP_SESSION_EXPIRED" || /session not found|call init first/i.test(errText);
+        const isPasswordNeeded = d?.passwordRequired === true || d?.code === "PASSWORD_REQUIRED" || /2fa|password|SESSION_PASSWORD_NEEDED/i.test(errText);
+        const isExpired = !isPasswordNeeded && (d?.code === "OTP_SESSION_EXPIRED" || /pehle telegram_login_start|session not found|call init first/i.test(errText));
         if (isExpired) {
           // Check if an earlier request actually finished linking Telegram (prevents false red error!)
           const st = await api({ action: "integration_status" }).catch(() => null);
@@ -597,13 +598,14 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
             actionLabel: "resend_otp"
           });
           toast("OTP session expired — tap Resend OTP", "err");
-        } else if (/2fa|password|SESSION_PASSWORD_NEEDED/i.test(errText)) {
+        } else if (isPasswordNeeded) {
           setTgNeeds2FA(true);
           setTgNotice({ kind: "info", text: "Two-step verification enabled on this account — enter your Telegram 2FA password below and verify again." });
           toast("Enter your Telegram 2FA password", "info");
         } else {
-          setTgNotice({ kind: "err", text: errText });
-          toast(errText, "err");
+          const waitHint = d?.retryAfterSeconds ? ` (wait ${d.retryAfterSeconds}s)` : "";
+          setTgNotice({ kind: "err", text: `${errText}${waitHint}` });
+          toast(`${errText}${waitHint}`, "err");
         }
       }
     } finally {

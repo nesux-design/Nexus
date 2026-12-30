@@ -915,32 +915,63 @@ export function TelegramActionCard({
   onPrefillChat?: (prompt: string) => void;
   toast?: (msg: string, kind?: "ok" | "err" | "info") => void;
 }) {
-  const candidates = card.candidates || [];
-  const [selected, setSelected] = useState<TelegramCandidate | null>(card.selectedContact || candidates[0] || null);
+  const [liveCandidates, setLiveCandidates] = useState<TelegramCandidate[]>(card.candidates || []);
+  const [selected, setSelected] = useState<TelegramCandidate | null>(card.selectedContact || (card.candidates || [])[0] || null);
   const [draft, setDraft] = useState(card.messageText || "");
+  const [scheduleOn, setScheduleOn] = useState(false);
+  const [scheduleValue, setScheduleValue] = useState("");
   const [status, setStatus] = useState<"idle" | "busy" | "sent" | "loaded" | "error" | "cancelled">("idle");
   const [note, setNote] = useState("");
+  const [sentMeta, setSentMeta] = useState<{ to: string; messageId?: number; scheduled?: boolean } | null>(null);
   const [loadedMsgs, setLoadedMsgs] = useState(card.messages || []);
   const [syncing, setSyncing] = useState(false);
 
   const handleSend = async () => {
     if (!selected || !draft.trim() || status === "busy") return;
+    let scheduleAtIso: string | undefined;
+    if (scheduleOn && scheduleValue) {
+      const parsed = new Date(scheduleValue);
+      if (Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now()) {
+        setStatus("error");
+        setNote("Schedule time must be in the future.");
+        return;
+      }
+      scheduleAtIso = parsed.toISOString();
+    }
     setStatus("busy");
     setNote("");
+    const params: Record<string, any> = { chatId: String(selected.id), text: draft.trim() };
+    if (scheduleAtIso) params.scheduleAt = scheduleAtIso;
     const d = await api({
       action: "execute_plugin",
       app: "telegram",
       pluginAction: "send_message",
-      params: { chatId: String(selected.id), text: draft.trim() }
+      params
     });
     if (d && d.success !== false) {
       setStatus("sent");
-      setNote(`Sent to ${selected.title}`);
-      toast?.(`Sent on Telegram to ${selected.title}`, "ok");
+      const targetName = String(d?.sentTo || selected.title);
+      setSentMeta({ to: targetName, messageId: d?.messageId, scheduled: Boolean(scheduleAtIso) });
+      setNote(scheduleAtIso ? `Scheduled for ${targetName}` : `Sent to ${targetName}`);
+      toast?.(scheduleAtIso ? `Scheduled on Telegram for ${targetName}` : `Sent on Telegram to ${targetName}`, "ok");
+    } else if (Array.isArray(d?.candidates) && d.candidates.length) {
+      // Bridge v4 409 conflict: surface candidates directly for 1-tap disambiguation
+      const mapped = d.candidates.map((c: any) => ({
+        id: c.chatId ?? c.id,
+        title: String(c.name || c.title || "Contact"),
+        username: c.username || undefined,
+        phoneLast4: c.phoneLast4 || undefined,
+        type: c.type || "user"
+      }));
+      setLiveCandidates(mapped);
+      setSelected(mapped[0] || null);
+      setStatus("idle");
+      setNote(d?.error || "Multiple matching contacts found — pick the right one above.");
     } else {
+      const waitHint = d?.retryAfterSeconds ? ` (retry in ${d.retryAfterSeconds}s)` : "";
       setStatus("error");
-      setNote(d?.error || "Failed to send Telegram message");
-      toast?.(d?.error || "Telegram send failed", "err");
+      setNote(`${d?.error || "Failed to send Telegram message"}${waitHint}`);
+      toast?.(`${d?.error || "Telegram send failed"}${waitHint}`, "err");
     }
   };
 
@@ -948,18 +979,22 @@ export function TelegramActionCard({
     setSelected(target);
     setStatus("busy");
     setNote("");
+    const params: Record<string, any> = { chatId: String(target.id), limit: 20 };
+    if (card.searchQuery) params.search = card.searchQuery;
     const d = await api({
       action: "execute_plugin",
       app: "telegram",
       pluginAction: "get_messages",
-      params: { chatId: String(target.id), limit: 12 }
+      params
     });
     if (d && d.success !== false) {
       const raw = Array.isArray(d?.messages) ? d.messages : (Array.isArray(d?.data?.messages) ? d.data.messages : (Array.isArray(d?.data) ? d.data : []));
-      setLoadedMsgs(raw.slice(0, 10).map((m: any) => ({
+      setLoadedMsgs(raw.slice(0, 12).map((m: any) => ({
+        id: m?.id,
         sender: m?.out || m?.fromMe ? "You" : String(m?.senderName || m?.sender || target.title),
         text: String(m?.text || m?.message || "[media]"),
         out: Boolean(m?.out || m?.fromMe),
+        hasMedia: Boolean(m?.hasMedia),
         date: m?.date || null
       })));
       setStatus("loaded");
@@ -990,19 +1025,19 @@ export function TelegramActionCard({
         <div style={{ minWidth: 0, flex: 1 }}>
           <div className="nx-tg-chat-title-row">
             <span className="nx-tg-chat-title">{card.title}</span>
-            {card.mode === "disambiguate" && status === "idle" && (
+            {(card.mode === "disambiguate" || liveCandidates.length > 1) && status === "idle" && (
               <span className="nx-tg-match-pill warn">Confirm person</span>
             )}
-            {status === "sent" && <span className="nx-badge ok">Sent</span>}
+            {status === "sent" && <span className="nx-badge ok">{sentMeta?.scheduled ? "Scheduled" : "Sent"}</span>}
           </div>
           {card.subtitle && <div className="nx-tg-chat-sub">{card.subtitle}</div>}
         </div>
       </div>
 
-      {/* Candidate Picker (Fuzzy "anju" -> "Anuj" or Ambiguous Matches) */}
-      {(card.mode === "disambiguate" || (card.mode === "confirm_send" && candidates.length > 1)) && status !== "sent" && status !== "cancelled" && (
+      {/* Candidate Picker (Fuzzy "anju" -> "Anuj", Ambiguous, or v4 409 conflict candidates) */}
+      {(card.mode === "disambiguate" || liveCandidates.length > 1) && status !== "sent" && status !== "cancelled" && (
         <div className="nx-tg-cand-list">
-          {candidates.map((c) => {
+          {liveCandidates.map((c) => {
             const active = selected && String(selected.id) === String(c.id);
             return (
               <button
@@ -1021,7 +1056,11 @@ export function TelegramActionCard({
                 <span className="nx-tg-cand-meta">
                   <strong>{c.title}</strong>
                   <small>
-                    {[c.username ? `@${c.username}` : c.type, c.confidence ? `${c.confidence}% match` : ""].filter(Boolean).join(" · ")}
+                    {[
+                      c.username ? `@${c.username}` : c.type,
+                      c.phoneLast4 ? `••${c.phoneLast4}` : "",
+                      c.confidence ? `${c.confidence}% match` : ""
+                    ].filter(Boolean).join(" · ")}
                   </small>
                 </span>
                 {active && <Check size={14} />}
@@ -1031,7 +1070,7 @@ export function TelegramActionCard({
         </div>
       )}
 
-      {/* Editable Message Draft + 1-Tap Send */}
+      {/* Editable Message Draft + Optional Schedule + 1-Tap Send */}
       {(card.mode === "confirm_send" || (card.mode === "disambiguate" && card.pendingAction === "send_message")) && status !== "cancelled" && (
         <div className="nx-tg-send-box">
           {status !== "sent" ? (
@@ -1043,23 +1082,45 @@ export function TelegramActionCard({
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
               />
-              <div className="nx-row" style={{ gap: 8, justifyContent: "flex-end", flexWrap: "wrap" }}>
-                <button className="nx-btn sm" disabled={status === "busy"} onClick={() => setStatus("cancelled")}>
-                  Cancel
-                </button>
+              {scheduleOn && (
+                <input
+                  type="datetime-local"
+                  className="nx-input"
+                  style={{ height: 34, fontSize: 12.2, borderRadius: 9 }}
+                  value={scheduleValue}
+                  onChange={(e) => setScheduleValue(e.target.value)}
+                />
+              )}
+              <div className="nx-row" style={{ gap: 8, justifyContent: "space-between", flexWrap: "wrap" }}>
                 <button
-                  className="nx-btn sm primary"
-                  disabled={!selected || !draft.trim() || status === "busy"}
-                  onClick={() => void handleSend()}
+                  type="button"
+                  className={`nx-chip${scheduleOn ? " active" : ""}`}
+                  style={{ fontSize: 11.4, padding: "4px 9px" }}
+                  onClick={() => setScheduleOn((s) => !s)}
                 >
-                  {status === "busy" ? <><Loader2 size={13} className="nx-spin" /> Sending…</> : <><Send size={13} /> Send to {selected?.title || "friend"}</>}
+                  {scheduleOn ? "Scheduling ON" : "Schedule"}
                 </button>
+                <div className="nx-row" style={{ gap: 8, flexWrap: "wrap" }}>
+                  <button className="nx-btn sm" disabled={status === "busy"} onClick={() => setStatus("cancelled")}>
+                    Cancel
+                  </button>
+                  <button
+                    className="nx-btn sm primary"
+                    disabled={!selected || !draft.trim() || status === "busy"}
+                    onClick={() => void handleSend()}
+                  >
+                    {status === "busy" ? <><Loader2 size={13} className="nx-spin" /> Sending…</> : <><Send size={13} /> {scheduleOn ? "Schedule for " : "Send to "}{selected?.title || "friend"}</>}
+                  </button>
+                </div>
               </div>
             </>
           ) : (
             <div className="nx-tg-sent-receipt">
               <CheckCircle2 size={15} />
-              <span>Delivered to <strong>{selected?.title}</strong>: “{draft.trim()}”</span>
+              <span>
+                {sentMeta?.scheduled ? "Scheduled for" : "Delivered to"} <strong>{sentMeta?.to || selected?.title}</strong>: “{draft.trim()}”
+                {sentMeta?.messageId ? ` · #${sentMeta.messageId}` : ""}
+              </span>
             </div>
           )}
         </div>
@@ -1069,8 +1130,11 @@ export function TelegramActionCard({
       {(card.mode === "messages_view" || status === "loaded") && (
         <div className="nx-tg-msg-list">
           {loadedMsgs.length ? loadedMsgs.map((m, i) => (
-            <div key={i} className={`nx-tg-msg-row${m.out ? " out" : ""}`}>
-              <div className="nx-tg-msg-who">{m.sender}</div>
+            <div key={m.id ?? i} className={`nx-tg-msg-row${m.out ? " out" : ""}`}>
+              <div className="nx-tg-msg-who">
+                {m.sender}
+                {m.hasMedia ? " · Media" : ""}
+              </div>
               <div className="nx-tg-msg-text">{m.text}</div>
             </div>
           )) : <div className="nx-muted" style={{ fontSize: 12 }}>No recent text messages found.</div>}
@@ -1087,7 +1151,9 @@ export function TelegramActionCard({
                   {c.title}
                   {c.confidence ? <span className="nx-tg-match-pill">{c.confidence}%</span> : null}
                 </div>
-                <div className="nx-tg-mini-sub">{[c.username ? `@${c.username}` : c.type, c.aliases?.length ? `alias: ${c.aliases.join(", ")}` : ""].filter(Boolean).join(" · ")}</div>
+                <div className="nx-tg-mini-sub">
+                  {[c.username ? `@${c.username}` : c.type, c.phoneLast4 ? `••${c.phoneLast4}` : "", c.aliases?.length ? `alias: ${c.aliases.join(", ")}` : ""].filter(Boolean).join(" · ")}
+                </div>
               </div>
               {onPrefillChat && (
                 <button className="nx-btn sm" onClick={() => onPrefillChat(`Telegram pe ${c.title} ko message bhejo: `)}>

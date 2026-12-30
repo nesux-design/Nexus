@@ -121,7 +121,7 @@ function hasAdjacentTransposition(a, b) {
 
 function normalizeDialogType(raw) {
   const t = String(raw?.type || raw?.kind || "").toLowerCase();
-  if (t.includes("channel") || raw?.isChannel) return "channel";
+  if (t.includes("channel") && !t.includes("group") || raw?.isChannel) return "channel";
   if (t.includes("group") || raw?.isGroup) return "group";
   if (t.includes("bot") || raw?.isBot) return "bot";
   const idStr = String(raw?.id ?? raw?.chatId ?? "");
@@ -134,6 +134,8 @@ function extractRawContactsList(payload) {
   if (!payload) return [];
   if (Array.isArray(payload)) return payload;
   if (Array.isArray(payload.dialogs)) return payload.dialogs;
+  if (Array.isArray(payload.matches)) return payload.matches;
+  if (Array.isArray(payload.candidates)) return payload.candidates;
   if (Array.isArray(payload.chats)) return payload.chats;
   if (Array.isArray(payload.contacts)) return payload.contacts;
   if (Array.isArray(payload.items)) return payload.items;
@@ -151,6 +153,7 @@ export function normalizeTelegramContact(raw) {
   const username = raw.username ? String(raw.username).replace(/^@+/, "").trim() : "";
   const title = String(raw.title || raw.name || fullFromParts || (username ? `@${username}` : `Chat ${id}`)).trim();
   const phone = raw.phone ? String(raw.phone).trim() : "";
+  const phoneLast4 = raw.phoneLast4 ? String(raw.phoneLast4).trim() : (phone ? phone.replace(/\D+/g, "").slice(-4) : "");
   const type = normalizeDialogType(raw);
   const unreadCount = Math.max(0, Number(raw.unreadCount ?? raw.unread ?? 0) || 0);
   const lastMessageAt = raw.lastMessageAt || raw.date || raw.timestamp || null;
@@ -161,6 +164,7 @@ export function normalizeTelegramContact(raw) {
     lastName: lastName || (type === "user" ? title.split(/\s+/).slice(1).join(" ") : ""),
     username,
     phone,
+    phoneLast4,
     type,
     unreadCount,
     lastMessageAt: lastMessageAt ? String(lastMessageAt) : null,
@@ -184,6 +188,7 @@ export function mergeTelegramContacts(existingList, incomingRaw, source = "dialo
       // Keep previously learned metadata if newer payload omits it
       username: norm.username || prev?.username || "",
       phone: norm.phone || prev?.phone || "",
+      phoneLast4: norm.phoneLast4 || prev?.phoneLast4 || "",
       firstName: norm.firstName || prev?.firstName || "",
       lastName: norm.lastName || prev?.lastName || "",
       aliases: [...new Set([...(prev?.aliases || []), ...(norm.aliases || [])])].slice(0, 10),
@@ -495,13 +500,40 @@ export function parseTelegramChatIntent(message, opts = {}) {
     return { action: "list_contacts" };
   }
 
-  // Profile / me
-  if (hasTgWord && /\b(profile|whoami|my\s+account|mera\s+account|me)\b/i.test(lower) && !/\b(send|bhej|bol|message)\b/i.test(lower)) {
+  // Profile / me (don't confuse "saved messages" with profile)
+  if (hasTgWord && /\b(profile|whoami|my\s+account|mera\s+account)\b/i.test(lower) && !/\b(send|bhej|bol|message|saved)\b/i.test(lower)) {
     return { action: "get_me" };
   }
 
+  // Saved Messages send / read (bridge v4 natively resolves "me")
+  if (hasTgWord && /\bsaved\s+messages?\b/i.test(lower)) {
+    const saveSend = text.match(/(?:saved\s+messages?)\s*(?:me|mein|pe|par|:|-)?\s*(?:save|send|bhej\w*|likh\w*)?\s*[:\-]?\s*(.+)$/i);
+    if (/\b(read|show|check|dikhao|last|recent|latest)\b/i.test(lower) && !/\b(save|send|bhej|likh)\b/i.test(lower)) {
+      return { action: "read_messages", recipientQuery: "me", isSavedMessages: true, explicitTelegram: true };
+    }
+    if (saveSend && /\b(save|send|bhej|likh)\b/i.test(lower)) {
+      const cleaned = cleanMessagePayload(saveSend[1]);
+      if (cleaned) return { action: "send_message", recipientQuery: "me", text: cleaned, isSavedMessages: true, explicitTelegram: true };
+    }
+  }
+
+  // Search messages inside a friend's chat first (bridge v4 supports `search`)
+  if (hasTgWord || telegramConnected) {
+    const inChatSearch =
+      text.match(/(?:telegram|tg)?\s*(?:pe|par|me|mein)?\s*([a-zA-Z@][a-zA-Z0-9_.\s-]{1,28}?)\s+(?:ke|ka|ki)\s+(?:telegram\s+|tg\s+)?(?:messages?|msgs?|chat)\s+(?:me|mein)\s+["'“]?([^"'”]+?)["'”]?\s+(?:search|find|dhoondh\w*|dhund\w*)/i) ||
+      text.match(/\bsearch\s+["'“]?([^"'”]+?)["'”]?\s+in\s+(?:my\s+)?([a-zA-Z@][a-zA-Z0-9_.\s-]{1,28}?)(?:'s)?\s+(?:telegram|tg)\s+(?:chat|messages?)/i);
+    if (inChatSearch) {
+      const isQueryFirst = /^search\s+/i.test(text);
+      const target = cleanRecipientCandidate(isQueryFirst ? inChatSearch[2] : inChatSearch[1]);
+      const search = String(isQueryFirst ? inChatSearch[1] : inChatSearch[2]).trim();
+      if (target && search && (hasTgWord || telegramConnected)) {
+        return { action: "read_messages", recipientQuery: target, search, explicitTelegram: hasTgWord };
+      }
+    }
+  }
+
   // Find / search a friend on Telegram
-  if (hasTgWord) {
+  if (hasTgWord && !/\b(?:messages?|msgs?)\s+(?:me|mein)\b/i.test(lower)) {
     const findMatch =
       text.match(/\b(?:find|search|dhoondh\w*|dhund\w*|who\s+is|check)\s+(?:my\s+friend\s+|mere\s+friend\s+|user\s+|contact\s+)?([a-zA-Z@][a-zA-Z0-9_.\s-]{1,35}?)\s+(?:on|in|pe|par)\s+(?:telegram|tg)\b/i) ||
       text.match(/\b(?:telegram|tg)\s+(?:pe|par|me|mein)\s+([a-zA-Z@][a-zA-Z0-9_.\s-]{1,35}?)\s+(?:ko\s+)?(?:dhoondh\w*|dhund\w*|search|find|hai\s+kya|kaun\s+hai)\b/i);

@@ -219,6 +219,8 @@ import {
 import {
   normalizeTelegramPhone,
   getStoredTelegramContacts,
+  saveTelegramContactsStore,
+  mergeTelegramContacts,
   clearTelegramContacts,
   syncTelegramContacts,
   setTelegramContactAlias,
@@ -1437,7 +1439,7 @@ function resolveTelegramBridgeBase(env2) {
 async function telegramBridgePost(env2, routePath, payload) {
   const base = resolveTelegramBridgeBase(env2);
   if (!base) return { success: false, error: "Telegram bridge URL not configured" };
-  const secret = String(env2?.NEXUS_TELEGRAM_BRIDGE_SECRET || "").trim();
+  const secret = String(env2?.NEXUS_TELEGRAM_BRIDGE_SECRET || env2?.NEXUS_BRIDGE_SECRET || "").trim();
   const headers = { "Content-Type": "application/json" };
   if (secret) headers["X-Nexus-Bridge-Secret"] = secret;
   try {
@@ -1457,6 +1459,19 @@ async function telegramBridgePost(env2, routePath, payload) {
     return { success: false, error: error.message };
   }
 }
+async function telegramBridgeHealth(env2) {
+  const base = resolveTelegramBridgeBase(env2);
+  if (!base) return { success: false, error: "Telegram bridge URL not configured" };
+  try {
+    const response = await fetch(`${base}/`, { method: "GET" });
+    const data = await response.json().catch(() => null);
+    return response.ok && data
+      ? { success: true, base, ...data }
+      : { success: false, status: response.status, base, error: `Bridge HTTP ${response.status}` };
+  } catch (error) {
+    return { success: false, base, error: error.message };
+  }
+}
 async function telegramInit(phone, userId, env2) {
   const cleanPhone = normalizeTelegramPhone(phone) || String(phone || "").trim();
   return telegramBridgePost(env2, "/api/telegram/init", { phone: cleanPhone, userId });
@@ -1468,31 +1483,89 @@ async function telegramVerify(phone, otp, userId, env2, password) {
   const payload = { phone: cleanPhone, otp: String(otp || "").trim(), userId };
   if (password) payload.password = password;
   const res = await telegramBridgePost(env2, "/api/telegram/verify", payload);
-  if (res && res.success === false && /session not found|call init first/i.test(String(res.error || ""))) {
-    return { ...res, code: "OTP_SESSION_EXPIRED" };
+  if (res && res.success === false) {
+    const msg = String(res.error || "");
+    if (res.passwordRequired === true || /2fa password chahiye|SESSION_PASSWORD_NEEDED/i.test(msg)) {
+      return { ...res, passwordRequired: true, code: "PASSWORD_REQUIRED" };
+    }
+    if (/pehle telegram_login_start|session not found|call init first/i.test(msg)) {
+      return { ...res, code: "OTP_SESSION_EXPIRED" };
+    }
   }
   return res;
 }
 __name(telegramVerify, "telegramVerify");
 __name2(telegramVerify, "telegramVerify");
-async function telegramSendMessage(sessionString, chatId, text, env2) {
-  return telegramBridgePost(env2, "/api/telegram/send", { sessionString, chatId, text });
+async function telegramSendMessage(sessionString, chatId, text, env2, opts = {}) {
+  const payload = { sessionString, chatId, text };
+  if (opts?.userId) payload.userId = opts.userId;
+  if (opts?.contactName) payload.contactName = opts.contactName;
+  if (opts?.replyTo !== undefined && opts?.replyTo !== null && opts?.replyTo !== "") payload.replyTo = Number(opts.replyTo);
+  if (opts?.scheduleAt) payload.scheduleAt = opts.scheduleAt;
+  return telegramBridgePost(env2, "/api/telegram/send", payload);
 }
 __name(telegramSendMessage, "telegramSendMessage");
 __name2(telegramSendMessage, "telegramSendMessage");
-async function telegramGetMessages(sessionString, chatId, limit = 50, env2) {
-  return telegramBridgePost(env2, "/api/telegram/messages", { sessionString, chatId, limit });
+async function telegramSendFile(sessionString, params, env2, userId) {
+  const payload = {
+    sessionString,
+    chatId: params?.chatId ?? params?.to,
+    ...(userId ? { userId } : {}),
+    ...(params?.fileUrl ? { fileUrl: params.fileUrl } : {}),
+    ...(params?.fileBase64 ? { fileBase64: params.fileBase64 } : {}),
+    ...(params?.fileName ? { fileName: params.fileName } : {}),
+    ...(params?.caption !== undefined ? { caption: params.caption } : {}),
+    ...(params?.asDocument !== undefined ? { asDocument: Boolean(params.asDocument) } : {}),
+    ...(params?.voiceNote !== undefined ? { voiceNote: Boolean(params.voiceNote) } : {}),
+    ...(params?.contactName ? { contactName: params.contactName } : {}),
+    ...(params?.scheduleAt ? { scheduleAt: params.scheduleAt } : {})
+  };
+  return telegramBridgePost(env2, "/api/telegram/send-file", payload);
+}
+__name(telegramSendFile, "telegramSendFile");
+__name2(telegramSendFile, "telegramSendFile");
+async function telegramForwardMessage(sessionString, params, env2, userId) {
+  const payload = {
+    sessionString,
+    fromChatId: params?.fromChatId,
+    chatId: params?.chatId ?? params?.to,
+    messageId: Number(params?.messageId),
+    ...(userId ? { userId } : {})
+  };
+  return telegramBridgePost(env2, "/api/telegram/forward", payload);
+}
+__name(telegramForwardMessage, "telegramForwardMessage");
+__name2(telegramForwardMessage, "telegramForwardMessage");
+async function telegramGetMessages(sessionString, chatId, limit = 20, env2, opts = {}) {
+  const safeLimit = Math.min(Math.max(Math.floor(Number(limit) || 20), 1), 50);
+  const payload = { sessionString, chatId, limit: safeLimit };
+  if (opts?.userId) payload.userId = opts.userId;
+  if (opts?.search) payload.search = String(opts.search);
+  return telegramBridgePost(env2, "/api/telegram/messages", payload);
 }
 __name(telegramGetMessages, "telegramGetMessages");
 __name2(telegramGetMessages, "telegramGetMessages");
-async function telegramGetChats(sessionString, env2) {
-  // Live Render nexus-telegram-mcp exposes /api/telegram/dialogs (not /chats)
-  return telegramBridgePost(env2, "/api/telegram/dialogs", { sessionString });
+async function telegramGetChats(sessionString, env2, limit = 100, userId) {
+  // Render bridge v4 /api/telegram/dialogs allows limit 1..100 (default 30)
+  const safeLimit = Math.min(Math.max(Math.floor(Number(limit) || 100), 1), 100);
+  const payload = { sessionString, limit: safeLimit };
+  if (userId) payload.userId = userId;
+  return telegramBridgePost(env2, "/api/telegram/dialogs", payload);
 }
 __name(telegramGetChats, "telegramGetChats");
 __name2(telegramGetChats, "telegramGetChats");
-async function telegramGetMe(sessionString, env2) {
-  return telegramBridgePost(env2, "/api/telegram/me", { sessionString });
+async function telegramFindContact(sessionString, query, env2, userId) {
+  // Render bridge v4 /api/telegram/find searches BOTH saved GetContacts + 500 dialogs
+  const payload = { sessionString, query: String(query || "").trim() };
+  if (userId) payload.userId = userId;
+  return telegramBridgePost(env2, "/api/telegram/find", payload);
+}
+__name(telegramFindContact, "telegramFindContact");
+__name2(telegramFindContact, "telegramFindContact");
+async function telegramGetMe(sessionString, env2, userId) {
+  const payload = { sessionString };
+  if (userId) payload.userId = userId;
+  return telegramBridgePost(env2, "/api/telegram/me", payload);
 }
 __name(telegramGetMe, "telegramGetMe");
 __name2(telegramGetMe, "telegramGetMe");
@@ -1533,7 +1606,7 @@ async function handleSmartTelegramChat(env2, userId, message) {
   const steps = [];
 
   if (intent.action === "get_me") {
-    const meRes = await telegramGetMe(sessionString, env2);
+    const meRes = await telegramGetMe(sessionString, env2, userId);
     steps.push({ title: "Telegram profile", detail: meRes?.success === false ? (meRes.error || "Failed") : "Fetched live profile", status: meRes?.success === false ? "error" : "done", connector: "telegram", tool: "get_me" });
     if (meRes?.success === false) {
       return { text: `Telegram profile fetch nahi hua: ${meRes.error || "Unknown error"}`, intent: "telegram_action", thinking_steps: steps };
@@ -1551,7 +1624,7 @@ async function handleSmartTelegramChat(env2, userId, message) {
   if (intent.action === "sync_contacts" || intent.action === "list_contacts") {
     let store = await getStoredTelegramContacts(env2, userId);
     if (intent.action === "sync_contacts" || !store.contacts.length) {
-      const synced = await syncTelegramContacts(env2, userId, sessionString, (ss) => telegramGetChats(ss, env2));
+      const synced = await syncTelegramContacts(env2, userId, sessionString, (ss) => telegramGetChats(ss, env2, 100, userId));
       steps.push({ title: "Sync Telegram friends", detail: synced.success ? `Synced ${synced.count} chats & friends` : (synced.error || "Sync failed"), status: synced.success ? "done" : "error", connector: "telegram", tool: "sync_contacts" });
       if (!synced.success) {
         return { text: `Telegram friends sync nahi ho paaye: ${synced.error || "Bridge error"}`, intent: "telegram_action", thinking_steps: steps };
@@ -1577,10 +1650,58 @@ async function handleSmartTelegramChat(env2, userId, message) {
     };
   }
 
-  // Ensure contacts cache is populated for search / read / send
+  // Direct Saved Messages ("me") shortcut supported natively by bridge v4
+  if (intent.isSavedMessages) {
+    if (intent.action === "send_message") {
+      return {
+        text: "Saved Messages me note save karne ke liye neeche **Send** tap karo:",
+        intent: "telegram_action",
+        thinking_steps: [{ title: "Saved Messages", detail: "Direct target (me)", status: "done", connector: "telegram", tool: "resolve" }],
+        telegramCard: {
+          mode: "confirm_send",
+          pendingAction: "send_message",
+          messageText: intent.text || "",
+          title: "Save to Saved Messages",
+          subtitle: "Your personal Telegram cloud notes",
+          selectedContact: { id: "me", title: "Saved Messages", type: "user", confidence: 100, reason: "Direct Saved Messages" },
+          candidates: [{ id: "me", title: "Saved Messages", type: "user", confidence: 100, reason: "Direct Saved Messages" }]
+        }
+      };
+    }
+    if (intent.action === "read_messages") {
+      const msgRes = await telegramGetMessages(sessionString, "me", 15, env2, { userId, search: intent.search });
+      steps.push({ title: "Read Saved Messages", detail: msgRes?.success === false ? (msgRes.error || "Failed") : "Loaded", status: msgRes?.success === false ? "error" : "done", connector: "telegram", tool: "get_messages" });
+      if (msgRes?.success === false) {
+        return { text: `Saved Messages load nahi hue: ${msgRes.error || "Bridge error"}`, intent: "telegram_action", thinking_steps: steps };
+      }
+      const rawMsgs = Array.isArray(msgRes?.messages) ? msgRes.messages : [];
+      const formatted = rawMsgs.slice(0, 10).map((m) => `- **${m?.hasMedia ? "[Media] " : ""}**${String(m?.text || m?.message || "[media]").trim().slice(0, 220)}`).join("\n");
+      return {
+        text: rawMsgs.length ? `**Saved Messages:**\n${formatted}` : "Saved Messages abhi khaali hai.",
+        intent: "telegram_action",
+        thinking_steps: steps,
+        telegramCard: {
+          mode: "messages_view",
+          title: "Saved Messages",
+          subtitle: `${rawMsgs.length} recent items`,
+          chatId: "me",
+          messages: rawMsgs.slice(0, 10).map((m) => ({
+            id: m?.id,
+            sender: "You",
+            text: String(m?.text || m?.message || "[media]"),
+            out: true,
+            hasMedia: Boolean(m?.hasMedia),
+            date: m?.date || null
+          }))
+        }
+      };
+    }
+  }
+
+  // Ensure contacts cache is populated for search / read / send (bridge v4 max limit 100)
   let store = await getStoredTelegramContacts(env2, userId);
   if (!store.contacts.length) {
-    const synced = await syncTelegramContacts(env2, userId, sessionString, (ss) => telegramGetChats(ss, env2));
+    const synced = await syncTelegramContacts(env2, userId, sessionString, (ss) => telegramGetChats(ss, env2, 100, userId));
     if (synced.success) {
       store = synced;
       steps.push({ title: "Auto-sync Telegram friends", detail: `Synced ${synced.count} contacts`, status: "done", connector: "telegram", tool: "sync_contacts" });
@@ -1588,7 +1709,21 @@ async function handleSmartTelegramChat(env2, userId, message) {
   }
 
   const lookupQuery = intent.query || intent.recipientQuery || "";
-  const match = fuzzyMatchTelegramContacts(store.contacts, lookupQuery, { limit: 5 });
+  let match = fuzzyMatchTelegramContacts(store.contacts, lookupQuery, { limit: 5 });
+
+  // Bridge v4 /api/telegram/find searches ALL saved GetContacts + 500 dialogs!
+  // Fall back to it when local top-100 dialogs cache doesn't have the person.
+  if (match.status === "not_found" && lookupQuery && !/^(me|self)$/i.test(lookupQuery)) {
+    const live = await telegramFindContact(sessionString, lookupQuery, env2, userId);
+    if (live && live.success !== false && Array.isArray(live.matches) && live.matches.length) {
+      const merged = mergeTelegramContacts(store.contacts, live.matches, "contacts+dialogs");
+      await saveTelegramContactsStore(env2, userId, merged);
+      store = merged;
+      match = fuzzyMatchTelegramContacts(store.contacts, lookupQuery, { limit: 5 });
+      steps.push({ title: "Live Telegram Contacts search", detail: `Found ${live.matches.length} via /find`, status: "done", connector: "telegram", tool: "telegram_find_contact" });
+    }
+  }
+
   steps.push({
     title: `Match "${lookupQuery}"`,
     detail: match.best ? `${match.best.contact.title} (${match.confidence}% · ${match.status})` : "No close match found",
@@ -1626,6 +1761,7 @@ async function handleSmartTelegramChat(env2, userId, message) {
           id: m.contact.id,
           title: m.contact.title,
           username: m.contact.username,
+          phoneLast4: m.contact.phoneLast4 || undefined,
           type: m.contact.type,
           aliases: m.contact.aliases || [],
           confidence: m.confidence,
@@ -1638,14 +1774,14 @@ async function handleSmartTelegramChat(env2, userId, message) {
   if (intent.action === "read_messages") {
     if (match.status === "not_found") {
       return {
-        text: `**"${lookupQuery}"** naam ka koi Telegram friend nahi mila (${store.count} synced contacts check kiye).`,
+        text: `**"${lookupQuery}"** naam ka koi Telegram friend nahi mila (${store.count} synced contacts + live Contacts search check kiya).`,
         intent: "telegram_action",
         thinking_steps: steps,
         telegramCard: {
           mode: "not_found",
           query: lookupQuery,
           title: `Couldn't find "${lookupQuery}"`,
-          subtitle: "Sync friends or try their Telegram @username."
+          subtitle: "Sync friends or try their Telegram @username or phone number."
         }
       };
     }
@@ -1660,6 +1796,7 @@ async function handleSmartTelegramChat(env2, userId, message) {
         telegramCard: {
           mode: "disambiguate",
           pendingAction: "read_messages",
+          searchQuery: intent.search || undefined,
           query: lookupQuery,
           title: match.status === "fuzzy_confirm" ? `Did you mean ${topName}?` : `Pick the right "${lookupQuery}"`,
           subtitle: match.status === "fuzzy_confirm" ? match.best.reason : `${match.matches.length} similar contacts found`,
@@ -1667,6 +1804,7 @@ async function handleSmartTelegramChat(env2, userId, message) {
             id: m.contact.id,
             title: m.contact.title,
             username: m.contact.username,
+            phoneLast4: m.contact.phoneLast4 || undefined,
             type: m.contact.type,
             confidence: m.confidence,
             reason: m.reason
@@ -1675,30 +1813,34 @@ async function handleSmartTelegramChat(env2, userId, message) {
       };
     }
     const target = match.best.contact;
-    const msgRes = await telegramGetMessages(sessionString, target.id, 15, env2);
-    steps.push({ title: `Read ${target.title}`, detail: msgRes?.success === false ? (msgRes.error || "Failed") : "Loaded recent messages", status: msgRes?.success === false ? "error" : "done", connector: "telegram", tool: "get_messages" });
+    const msgRes = await telegramGetMessages(sessionString, target.id, 20, env2, { userId, search: intent.search });
+    steps.push({ title: `Read ${target.title}`, detail: msgRes?.success === false ? (msgRes.error || "Failed") : (intent.search ? `Searched "${intent.search}"` : "Loaded recent messages"), status: msgRes?.success === false ? "error" : "done", connector: "telegram", tool: "get_messages" });
     if (msgRes?.success === false) {
       return { text: `${target.title} ke messages load nahi hue: ${msgRes.error || "Bridge error"}`, intent: "telegram_action", thinking_steps: steps };
     }
     const rawMsgs = Array.isArray(msgRes?.messages) ? msgRes.messages : (Array.isArray(msgRes?.data?.messages) ? msgRes.data.messages : (Array.isArray(msgRes?.data) ? msgRes.data : []));
-    const formatted = rawMsgs.slice(0, 10).map((m) => {
+    const formatted = rawMsgs.slice(0, 12).map((m) => {
       const who = m?.out || m?.fromMe ? "You" : (m?.senderName || m?.sender || target.title);
       const body = String(m?.text || m?.message || "[media]").trim().slice(0, 220);
-      return `- **${who}:** ${body}`;
+      return `- **${who}:** ${m?.hasMedia ? "[Media] " : ""}${body}`;
     }).join("\n");
     return {
-      text: rawMsgs.length ? `**${target.title} — Recent Telegram Messages:**\n${formatted}` : `**${target.title}** ke saath abhi koi recent text messages nahi mile.`,
+      text: rawMsgs.length
+        ? `**${target.title}${intent.search ? ` — search "${intent.search}"` : " — Recent Telegram Messages"}:**\n${formatted}`
+        : `**${target.title}** ke saath abhi koi ${intent.search ? `"${intent.search}" matching ` : "recent "}messages nahi mile.`,
       intent: "telegram_action",
       thinking_steps: steps,
       telegramCard: {
         mode: "messages_view",
         title: target.title,
-        subtitle: target.username ? `@${target.username}` : `${rawMsgs.length} recent messages`,
+        subtitle: [target.username ? `@${target.username}` : "", intent.search ? `search: "${intent.search}"` : `${rawMsgs.length} messages`].filter(Boolean).join(" · "),
         chatId: target.id,
-        messages: rawMsgs.slice(0, 10).map((m) => ({
+        messages: rawMsgs.slice(0, 12).map((m) => ({
+          id: m?.id,
           sender: m?.out || m?.fromMe ? "You" : String(m?.senderName || m?.sender || target.title),
           text: String(m?.text || m?.message || "[media]"),
           out: Boolean(m?.out || m?.fromMe),
+          hasMedia: Boolean(m?.hasMedia),
           date: m?.date || null
         }))
       }
@@ -1711,7 +1853,7 @@ async function handleSmartTelegramChat(env2, userId, message) {
 
     if (match.status === "not_found") {
       return {
-        text: `Telegram friend list me **"${lookupQuery}"** nahi mila (${store.count} synced contacts check kiye). Sync karke ya exact @username se try karo.`,
+        text: `Telegram friend list aur live Contacts search me **"${lookupQuery}"** nahi mila (${store.count} synced contacts check kiye). Sync karke ya exact @username / phone number se try karo.`,
         intent: "telegram_action",
         thinking_steps: steps,
         telegramCard: {
@@ -1719,7 +1861,7 @@ async function handleSmartTelegramChat(env2, userId, message) {
           query: lookupQuery,
           messageText: intent.text || "",
           title: `Couldn't find "${lookupQuery}" on Telegram`,
-          subtitle: `${store.count} synced contacts checked. Refresh friends to include new chats.`
+          subtitle: `${store.count} synced contacts checked. Refresh friends or use @username.`
         }
       };
     }
@@ -1751,6 +1893,7 @@ async function handleSmartTelegramChat(env2, userId, message) {
           id: bestMatch.contact.id,
           title: bestMatch.contact.title,
           username: bestMatch.contact.username,
+          phoneLast4: bestMatch.contact.phoneLast4 || undefined,
           type: bestMatch.contact.type,
           confidence: bestMatch.confidence,
           reason: bestMatch.reason
@@ -1759,6 +1902,7 @@ async function handleSmartTelegramChat(env2, userId, message) {
           id: m.contact.id,
           title: m.contact.title,
           username: m.contact.username,
+          phoneLast4: m.contact.phoneLast4 || undefined,
           type: m.contact.type,
           aliases: m.contact.aliases || [],
           confidence: m.confidence,
@@ -11457,7 +11601,7 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
       const tgInt = await getIntegration(env2, auth.userId, "telegram");
       if (!tgInt?.session_string) return apiError("TELEGRAM_NOT_CONNECTED", "Connect Telegram first via Phone + OTP", 400);
-      const synced = await syncTelegramContacts(env2, auth.userId, tgInt.session_string, (ss) => telegramGetChats(ss, env2));
+      const synced = await syncTelegramContacts(env2, auth.userId, tgInt.session_string, (ss) => telegramGetChats(ss, env2, 100, auth.userId));
       return jsonResponse({ action: "telegram_contacts_sync", ...synced, schemaVersion: 2 }, synced.success ? 200 : 502);
     }
     case "telegram_contacts_list": {
@@ -11467,14 +11611,44 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
     }
     case "telegram_contacts_search": {
       if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+      const q = String(body.query || body.name || "").trim();
       const store = await getStoredTelegramContacts(env2, auth.userId);
-      const matched = fuzzyMatchTelegramContacts(store.contacts, body.query || body.name || "", { limit: body.limit || 10 });
+      let matched = fuzzyMatchTelegramContacts(store.contacts, q, { limit: body.limit || 10 });
+      if (matched.status === "not_found" && q) {
+        const tgInt = await getIntegration(env2, auth.userId, "telegram").catch(() => null);
+        if (tgInt?.session_string) {
+          const live = await telegramFindContact(tgInt.session_string, q, env2, auth.userId);
+          if (live && live.success !== false && Array.isArray(live.matches) && live.matches.length) {
+            const merged = mergeTelegramContacts(store.contacts, live.matches, "contacts+dialogs");
+            await saveTelegramContactsStore(env2, auth.userId, merged);
+            matched = fuzzyMatchTelegramContacts(merged.contacts, q, { limit: body.limit || 10 });
+            return jsonResponse({ success: true, action: "telegram_contacts_search", ...matched, liveSearched: true, totalSynced: merged.count, syncedAt: merged.syncedAt, schemaVersion: 2 });
+          }
+        }
+      }
       return jsonResponse({ success: true, action: "telegram_contacts_search", ...matched, totalSynced: store.count, syncedAt: store.syncedAt, schemaVersion: 2 });
     }
     case "telegram_contacts_alias": {
       if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
       const res = await setTelegramContactAlias(env2, auth.userId, body.contactId || body.chatId, body.alias, Boolean(body.remove));
       return jsonResponse({ action: "telegram_contacts_alias", ...res, schemaVersion: 2 }, res.success ? 200 : 400);
+    }
+    case "telegram_contacts_find": {
+      if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+      const tgInt = await getIntegration(env2, auth.userId, "telegram");
+      if (!tgInt?.session_string) return apiError("TELEGRAM_NOT_CONNECTED", "Connect Telegram first via Phone + OTP", 400);
+      const q = String(body.query || body.name || "").trim();
+      const live = await telegramFindContact(tgInt.session_string, q, env2, auth.userId);
+      if (live && live.success !== false && Array.isArray(live.matches) && live.matches.length) {
+        const prev = await getStoredTelegramContacts(env2, auth.userId);
+        const merged = mergeTelegramContacts(prev.contacts, live.matches, "contacts+dialogs");
+        await saveTelegramContactsStore(env2, auth.userId, merged);
+      }
+      return jsonResponse({ action: "telegram_contacts_find", ...live, schemaVersion: 2 }, live?.success === false ? 502 : 200);
+    }
+    case "telegram_bridge_status": {
+      const health = await telegramBridgeHealth(env2);
+      return jsonResponse({ action: "telegram_bridge_status", ...health, schemaVersion: 2 }, health?.success ? 200 : 502);
     }
     case "telegram_process_event": {
       if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
@@ -15057,7 +15231,7 @@ async function executePluginNew(env2, auth, body) {
     return { success: false, error: "app and action are required (use pluginAction for tool name)" };
   }
   console.log(`\u{1F535} executePluginNew: app=${app}, action=${action}`);
-  const isTelegramAuth = app === "telegram" && (action === "init" || action === "verify");
+  const isTelegramAuth = app === "telegram" && (action === "init" || action === "verify" || action === "bridge_status");
   const integration = await getIntegration(env2, auth.userId, app);
   console.log(`\u{1F535} executePluginNew: integration = ${integration ? "FOUND" : "NOT FOUND"}`);
   if (!integration && !isTelegramAuth) {
@@ -15090,41 +15264,78 @@ async function executePluginNew(env2, auth, body) {
                 connected_at: Date.now()
               });
               try {
-                const synced = await syncTelegramContacts(env2, auth.userId, result.sessionString, (ss) => telegramGetChats(ss, env2));
+                const synced = await syncTelegramContacts(env2, auth.userId, result.sessionString, (ss) => telegramGetChats(ss, env2, 100, auth.userId));
                 if (synced?.success) result = { ...result, syncedContacts: synced.count };
               } catch {}
             }
             break;
           case "send_message":
             console.log(`\u{1F535} executePluginNew: Calling telegramSendMessage to chatId=${params.chatId}`);
-            result = await telegramSendMessage(sessionString, params.chatId, params.text, env2);
+            result = await telegramSendMessage(sessionString, params.chatId, params.text, env2, {
+              userId: auth.userId,
+              contactName: params.contactName,
+              replyTo: params.replyTo,
+              scheduleAt: params.scheduleAt
+            });
             if (result && result.success !== false && params.chatId) {
               await bumpTelegramContactInteraction(env2, auth.userId, params.chatId);
             }
             break;
+          case "send_file":
+            result = await telegramSendFile(sessionString, params, env2, auth.userId);
+            break;
+          case "forward_message":
+            result = await telegramForwardMessage(sessionString, params, env2, auth.userId);
+            break;
           case "get_messages":
             console.log(`\u{1F535} executePluginNew: Calling telegramGetMessages from chatId=${params.chatId}`);
-            result = await telegramGetMessages(sessionString, params.chatId, params.limit, env2);
+            result = await telegramGetMessages(sessionString, params.chatId, params.limit, env2, {
+              userId: auth.userId,
+              search: params.search
+            });
             break;
           case "get_chats":
             console.log(`\u{1F535} executePluginNew: Calling telegramGetChats`);
-            result = await telegramGetChats(sessionString, env2);
+            result = await telegramGetChats(sessionString, env2, params.limit || 100, auth.userId);
             if (result && result.success !== false) {
               try {
                 await syncTelegramContacts(env2, auth.userId, sessionString, async () => result);
               } catch {}
             }
             break;
+          case "find_contact": {
+            const q = String(params.query || params.name || "").trim();
+            const live = await telegramFindContact(sessionString, q, env2, auth.userId);
+            if (live && live.success !== false && Array.isArray(live.matches) && live.matches.length) {
+              const prev = await getStoredTelegramContacts(env2, auth.userId);
+              const merged = mergeTelegramContacts(prev.contacts, live.matches, "contacts+dialogs");
+              await saveTelegramContactsStore(env2, auth.userId, merged);
+            }
+            result = live;
+            break;
+          }
           case "sync_contacts":
-            result = await syncTelegramContacts(env2, auth.userId, sessionString, (ss) => telegramGetChats(ss, env2));
+            result = await syncTelegramContacts(env2, auth.userId, sessionString, (ss) => telegramGetChats(ss, env2, 100, auth.userId));
             break;
           case "list_contacts":
             result = { success: true, ...(await getStoredTelegramContacts(env2, auth.userId)) };
             break;
           case "search_contacts":
           case "resolve_contact": {
+            const q = String(params.query || params.name || "").trim();
             const store = await getStoredTelegramContacts(env2, auth.userId);
-            result = { success: true, ...fuzzyMatchTelegramContacts(store.contacts, params.query || params.name || "", { limit: params.limit || 8 }), totalSynced: store.count, syncedAt: store.syncedAt };
+            let matched = fuzzyMatchTelegramContacts(store.contacts, q, { limit: params.limit || 8 });
+            if (matched.status === "not_found" && sessionString && q) {
+              const live = await telegramFindContact(sessionString, q, env2, auth.userId);
+              if (live && live.success !== false && Array.isArray(live.matches) && live.matches.length) {
+                const merged = mergeTelegramContacts(store.contacts, live.matches, "contacts+dialogs");
+                await saveTelegramContactsStore(env2, auth.userId, merged);
+                matched = fuzzyMatchTelegramContacts(merged.contacts, q, { limit: params.limit || 8 });
+                result = { success: true, ...matched, liveSearched: true, totalSynced: merged.count, syncedAt: merged.syncedAt };
+                break;
+              }
+            }
+            result = { success: true, ...matched, totalSynced: store.count, syncedAt: store.syncedAt };
             break;
           }
           case "save_alias":
@@ -15132,7 +15343,10 @@ async function executePluginNew(env2, auth, body) {
             break;
           case "get_me":
             console.log(`\u{1F535} executePluginNew: Calling telegramGetMe`);
-            result = await telegramGetMe(sessionString, env2);
+            result = await telegramGetMe(sessionString, env2, auth.userId);
+            break;
+          case "bridge_status":
+            result = await telegramBridgeHealth(env2);
             break;
           default:
             return { success: false, error: `Unknown telegram action: ${action}` };

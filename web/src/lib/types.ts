@@ -195,6 +195,7 @@ export interface TelegramCandidate {
   id: string | number;
   title: string;
   username?: string;
+  phoneLast4?: string;
   type?: string;
   aliases?: string[];
   confidence?: number;
@@ -205,6 +206,7 @@ export interface TelegramActionCardData {
   mode: "confirm_send" | "disambiguate" | "friends_list" | "messages_view" | "not_found" | "connect_required";
   pendingAction?: "send_message" | "read_messages";
   query?: string;
+  searchQuery?: string;
   title: string;
   subtitle?: string;
   messageText?: string;
@@ -212,7 +214,7 @@ export interface TelegramActionCardData {
   selectedContact?: TelegramCandidate;
   candidates?: TelegramCandidate[];
   contacts?: TelegramCandidate[];
-  messages?: Array<{ sender: string; text: string; out?: boolean; date?: string | null }>;
+  messages?: Array<{ id?: number | string; sender: string; text: string; out?: boolean; hasMedia?: boolean; date?: string | number | null }>;
 }
 
 export interface RealPhotoItem {

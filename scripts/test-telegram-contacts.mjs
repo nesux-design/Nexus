@@ -147,6 +147,31 @@ test("mergeTelegramContacts preserves aliases even when contact falls out of top
   assert.ok(merged.contacts.some((c) => c.id === "999"));
 });
 
+test("bridge v4 /find schema (chatId, name, phoneLast4, group/channel), Saved Messages, and message search work", () => {
+  const v4Find = [{ chatId: "777", name: "Rohit Kumar", username: "rohit_k", phoneLast4: "4321", type: "user" }];
+  const v4Group = [{ chatId: "-10055", name: "Dev Team", type: "group/channel" }];
+  const merged = mergeTelegramContacts([], [...v4Find, ...v4Group], "contacts+dialogs");
+  const rohit = merged.contacts.find((c) => c.id === "777");
+  assert.equal(rohit.title, "Rohit Kumar");
+  assert.equal(rohit.phoneLast4, "4321");
+  const grp = merged.contacts.find((c) => c.id === "-10055");
+  assert.equal(grp.type, "group");
+
+  const savedSend = parseTelegramChatIntent("Telegram saved messages me save karo: wifi pass 1234");
+  assert.equal(savedSend.isSavedMessages, true);
+  assert.equal(savedSend.action, "send_message");
+  assert.equal(savedSend.recipientQuery, "me");
+
+  const savedRead = parseTelegramChatIntent("show my telegram saved messages");
+  assert.equal(savedRead.isSavedMessages, true);
+  assert.equal(savedRead.action, "read_messages");
+
+  const msgSearch = parseTelegramChatIntent("Telegram pe Anju ke messages me wifi search karo");
+  assert.equal(msgSearch.action, "read_messages");
+  assert.equal(msgSearch.recipientQuery, "Anju");
+  assert.equal(msgSearch.search, "wifi");
+});
+
 test("telegram-contacts.js uses zero KV.list() and zero competitor brand names", () => {
   const src = fs.readFileSync(new URL("../features/telegram-contacts.js", import.meta.url), "utf8");
   const codeOnly = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
