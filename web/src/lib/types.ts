@@ -158,6 +158,7 @@ export interface ChatMessage {
     arguments?: Record<string, any>;
     risk?: string;
   };
+  telegramCard?: TelegramActionCardData;
   imageUrl?: string;
   imageMimeType?: string;
   imageProvider?: string;
@@ -188,6 +189,30 @@ export interface ChatMessage {
   terminalImages?: Array<{ name: string; dataUrl: string }>;
   terminalFiles?: Array<{ name: string; path: string; size: number; content?: string }>;
   photos?: RealPhotoItem[];
+}
+
+export interface TelegramCandidate {
+  id: string | number;
+  title: string;
+  username?: string;
+  type?: string;
+  aliases?: string[];
+  confidence?: number;
+  reason?: string;
+}
+
+export interface TelegramActionCardData {
+  mode: "confirm_send" | "disambiguate" | "friends_list" | "messages_view" | "not_found" | "connect_required";
+  pendingAction?: "send_message" | "read_messages";
+  query?: string;
+  title: string;
+  subtitle?: string;
+  messageText?: string;
+  chatId?: string | number;
+  selectedContact?: TelegramCandidate;
+  candidates?: TelegramCandidate[];
+  contacts?: TelegramCandidate[];
+  messages?: Array<{ sender: string; text: string; out?: boolean; date?: string | null }>;
 }
 
 export interface RealPhotoItem {

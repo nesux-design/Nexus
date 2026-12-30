@@ -23,7 +23,7 @@ import { Markdown } from "../components/Markdown";
 import { ConnectorLogo } from "../components/ConnectorLogo";
 import {
   ActionCardWidget, ClarifyWidget, CouncilGrid, DiffBlock,
-  FileDownloadCard, FlashcardsWidget, McpAuthCard, McpConfirmCard, PremiumUpgradeCard, QuizWidget, RealPhotoGrid, SourcesStrip,
+  FileDownloadCard, FlashcardsWidget, McpAuthCard, McpConfirmCard, PremiumUpgradeCard, QuizWidget, RealPhotoGrid, SourcesStrip, TelegramActionCard,
   TerminalApprovalCard, ThinkingTimeline
 } from "../components/ChatWidgets";
 
@@ -1158,6 +1158,7 @@ export function ChatView({
                 arguments: data.mcp.arguments || {},
                 risk: data.mcp.risk || "destructive"
               } : undefined,
+              telegramCard: data?.telegramCard || undefined,
               imageUrl: finalImg,
               imageMimeType: data?.mimeType,
               imageProvider: formatNexusModel(data?.provider),
@@ -2451,6 +2452,18 @@ export function ChatView({
                       return { ok: d?.success !== false && !d?.isError, output: String(text).slice(0, 4000) };
                     }}
                     onCancel={() => toast("Cancelled destructive MCP action", "info")}
+                  />
+                )}
+
+                {m.telegramCard && (
+                  <TelegramActionCard
+                    card={m.telegramCard}
+                    onOpenConnect={onOpenConnect}
+                    onPrefillChat={(prompt) => {
+                      setInput(prompt);
+                      taRef.current?.focus();
+                    }}
+                    toast={toast}
                   />
                 )}
 

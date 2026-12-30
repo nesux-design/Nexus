@@ -217,6 +217,16 @@ import {
   handleImageEditV2
 } from "./features/grok-pack.js";
 import {
+  normalizeTelegramPhone,
+  getStoredTelegramContacts,
+  clearTelegramContacts,
+  syncTelegramContacts,
+  setTelegramContactAlias,
+  bumpTelegramContactInteraction,
+  fuzzyMatchTelegramContacts,
+  parseTelegramChatIntent
+} from "./features/telegram-contacts.js";
+import {
   handleTerminalStatus,
   handleTerminalExec,
   handleTerminalFiles,
@@ -1448,14 +1458,20 @@ async function telegramBridgePost(env2, routePath, payload) {
   }
 }
 async function telegramInit(phone, userId, env2) {
-  return telegramBridgePost(env2, "/api/telegram/init", { phone, userId });
+  const cleanPhone = normalizeTelegramPhone(phone) || String(phone || "").trim();
+  return telegramBridgePost(env2, "/api/telegram/init", { phone: cleanPhone, userId });
 }
 __name(telegramInit, "telegramInit");
 __name2(telegramInit, "telegramInit");
 async function telegramVerify(phone, otp, userId, env2, password) {
-  const payload = { phone, otp, userId };
+  const cleanPhone = normalizeTelegramPhone(phone) || String(phone || "").trim();
+  const payload = { phone: cleanPhone, otp: String(otp || "").trim(), userId };
   if (password) payload.password = password;
-  return telegramBridgePost(env2, "/api/telegram/verify", payload);
+  const res = await telegramBridgePost(env2, "/api/telegram/verify", payload);
+  if (res && res.success === false && /session not found|call init first/i.test(String(res.error || ""))) {
+    return { ...res, code: "OTP_SESSION_EXPIRED" };
+  }
+  return res;
 }
 __name(telegramVerify, "telegramVerify");
 __name2(telegramVerify, "telegramVerify");
@@ -1480,6 +1496,282 @@ async function telegramGetMe(sessionString, env2) {
 }
 __name(telegramGetMe, "telegramGetMe");
 __name2(telegramGetMe, "telegramGetMe");
+
+/**
+ * Smart Telegram Chat Engine:
+ * - Parses natural English & Hinglish Telegram requests (send, read, search, list, sync, profile)
+ * - Auto-syncs friends/dialogs on first use when cache is empty
+ * - Fuzzy-matches friend names ("anju" -> "Anuj") via Damerau-Levenshtein + Hinglish phonetic skeleton
+ * - NEVER silently sends to a typo/ambiguous contact — returns interactive `telegramCard` for 1-tap confirmation
+ */
+async function handleSmartTelegramChat(env2, userId, message) {
+  if (!userId || userId === "anonymous") return null;
+  const quickCheck = /\b(telegram|tg|ko\s+(?:message|msg|text|bhej|bol)|last\s+messages?|recent\s+messages?|ke\s+(?:last|recent)\s+messages?)\b/i.test(String(message || ""));
+  if (!quickCheck) return null;
+  const integration = await getIntegration(env2, userId, "telegram").catch(() => null);
+  const tgConnected = Boolean(integration?.session_string);
+  const intent = parseTelegramChatIntent(message, { telegramConnected: tgConnected });
+  if (!intent) return null;
+
+  // For implicit (no "telegram"/"tg" word) send/read intents, only handle when Telegram is connected
+  if (!intent.explicitTelegram && !tgConnected) return null;
+
+  if (!tgConnected) {
+    return {
+      text: "Telegram abhi connected nahi hai. **Connect → Telegram** me Phone + OTP se login karo — uske baad main tumhare friends sync karke messages bhej/padh sakta hoon.",
+      intent: "telegram_action",
+      thinking_steps: [{ title: "Telegram", detail: "Account not connected yet", status: "blocked", connector: "telegram" }],
+      telegramCard: {
+        mode: "connect_required",
+        title: "Connect Telegram to continue",
+        subtitle: "Link your account with Phone + OTP so NEXUS can sync friends and handle messages safely."
+      }
+    };
+  }
+
+  const sessionString = integration.session_string;
+  const steps = [];
+
+  if (intent.action === "get_me") {
+    const meRes = await telegramGetMe(sessionString, env2);
+    steps.push({ title: "Telegram profile", detail: meRes?.success === false ? (meRes.error || "Failed") : "Fetched live profile", status: meRes?.success === false ? "error" : "done", connector: "telegram", tool: "get_me" });
+    if (meRes?.success === false) {
+      return { text: `Telegram profile fetch nahi hua: ${meRes.error || "Unknown error"}`, intent: "telegram_action", thinking_steps: steps };
+    }
+    const me = meRes?.user || meRes?.me || meRes?.data || meRes;
+    const name = [me?.firstName || me?.first_name, me?.lastName || me?.last_name].filter(Boolean).join(" ") || me?.name || "Telegram User";
+    const uname = me?.username ? `@${String(me.username).replace(/^@/, "")}` : "";
+    return {
+      text: `**Telegram Connected Account**\n- **Name:** ${name}${uname ? `\n- **Username:** ${uname}` : ""}${me?.phone ? `\n- **Phone:** ${me.phone}` : ""}`,
+      intent: "telegram_action",
+      thinking_steps: steps
+    };
+  }
+
+  if (intent.action === "sync_contacts" || intent.action === "list_contacts") {
+    let store = await getStoredTelegramContacts(env2, userId);
+    if (intent.action === "sync_contacts" || !store.contacts.length) {
+      const synced = await syncTelegramContacts(env2, userId, sessionString, (ss) => telegramGetChats(ss, env2));
+      steps.push({ title: "Sync Telegram friends", detail: synced.success ? `Synced ${synced.count} chats & friends` : (synced.error || "Sync failed"), status: synced.success ? "done" : "error", connector: "telegram", tool: "sync_contacts" });
+      if (!synced.success) {
+        return { text: `Telegram friends sync nahi ho paaye: ${synced.error || "Bridge error"}`, intent: "telegram_action", thinking_steps: steps };
+      }
+      store = synced;
+    } else {
+      steps.push({ title: "Load synced Telegram friends", detail: `${store.count} contacts in cache`, status: "done", connector: "telegram", tool: "list_contacts" });
+    }
+    const top = store.contacts.slice(0, 12);
+    const listMd = top.map((c) => `- **${c.title}**${c.username ? ` (@${c.username})` : ""} · _${c.type}_`).join("\n");
+    return {
+      text: store.count
+        ? `**${store.count} Telegram friends & chats synced**${top.length < store.count ? ` (top ${top.length} below)` : ""}:\n${listMd}`
+        : "Telegram session active hai, par abhi koi chats/friends nahi mile.",
+      intent: "telegram_action",
+      thinking_steps: steps,
+      telegramCard: {
+        mode: "friends_list",
+        title: `Synced Telegram Friends (${store.count})`,
+        subtitle: store.syncedAt ? `Last synced ${new Date(store.syncedAt).toLocaleString()}` : "Live from Telegram",
+        contacts: top.map((c) => ({ id: c.id, title: c.title, username: c.username, type: c.type, aliases: c.aliases || [] }))
+      }
+    };
+  }
+
+  // Ensure contacts cache is populated for search / read / send
+  let store = await getStoredTelegramContacts(env2, userId);
+  if (!store.contacts.length) {
+    const synced = await syncTelegramContacts(env2, userId, sessionString, (ss) => telegramGetChats(ss, env2));
+    if (synced.success) {
+      store = synced;
+      steps.push({ title: "Auto-sync Telegram friends", detail: `Synced ${synced.count} contacts`, status: "done", connector: "telegram", tool: "sync_contacts" });
+    }
+  }
+
+  const lookupQuery = intent.query || intent.recipientQuery || "";
+  const match = fuzzyMatchTelegramContacts(store.contacts, lookupQuery, { limit: 5 });
+  steps.push({
+    title: `Match "${lookupQuery}"`,
+    detail: match.best ? `${match.best.contact.title} (${match.confidence}% · ${match.status})` : "No close match found",
+    status: match.best ? "done" : "blocked",
+    connector: "telegram",
+    tool: "fuzzy_match"
+  });
+
+  if (intent.action === "search_contacts") {
+    if (!match.matches.length) {
+      return {
+        text: `Telegram contacts me **"${lookupQuery}"** se milta-julta koi friend nahi mila. **Sync Friends** karke dubara check kar sakte ho.`,
+        intent: "telegram_action",
+        thinking_steps: steps,
+        telegramCard: {
+          mode: "not_found",
+          query: lookupQuery,
+          title: `No Telegram match for "${lookupQuery}"`,
+          subtitle: `${store.count} synced contacts checked. Try syncing latest friends.`
+        }
+      };
+    }
+    return {
+      text: match.status === "exact_unique"
+        ? `Mil gaya: **${match.best.contact.title}**${match.best.contact.username ? ` (@${match.best.contact.username})` : ""} (${match.confidence}% match).`
+        : `"${lookupQuery}" ke liye sabse kareebi Telegram matches ye hain:\n${match.matches.map((m) => `- **${m.contact.title}** (${m.confidence}% — ${m.reason})`).join("\n")}`,
+      intent: "telegram_action",
+      thinking_steps: steps,
+      telegramCard: {
+        mode: "friends_list",
+        query: lookupQuery,
+        title: `Matches for "${lookupQuery}"`,
+        subtitle: match.best.reason,
+        contacts: match.matches.map((m) => ({
+          id: m.contact.id,
+          title: m.contact.title,
+          username: m.contact.username,
+          type: m.contact.type,
+          aliases: m.contact.aliases || [],
+          confidence: m.confidence,
+          reason: m.reason
+        }))
+      }
+    };
+  }
+
+  if (intent.action === "read_messages") {
+    if (match.status === "not_found") {
+      return {
+        text: `**"${lookupQuery}"** naam ka koi Telegram friend nahi mila (${store.count} synced contacts check kiye).`,
+        intent: "telegram_action",
+        thinking_steps: steps,
+        telegramCard: {
+          mode: "not_found",
+          query: lookupQuery,
+          title: `Couldn't find "${lookupQuery}"`,
+          subtitle: "Sync friends or try their Telegram @username."
+        }
+      };
+    }
+    if (match.status === "fuzzy_confirm" || match.status === "ambiguous") {
+      const topName = match.best.contact.title;
+      return {
+        text: match.status === "fuzzy_confirm"
+          ? `Kya aapka matlab **${topName}** tha? (${match.confidence}% match — ${match.best.reason}). Confirm karo to unke recent messages dikhaun.`
+          : `"${lookupQuery}" se multiple Telegram contacts match hue — neeche sahi friend choose karo:`,
+        intent: "telegram_action",
+        thinking_steps: steps,
+        telegramCard: {
+          mode: "disambiguate",
+          pendingAction: "read_messages",
+          query: lookupQuery,
+          title: match.status === "fuzzy_confirm" ? `Did you mean ${topName}?` : `Pick the right "${lookupQuery}"`,
+          subtitle: match.status === "fuzzy_confirm" ? match.best.reason : `${match.matches.length} similar contacts found`,
+          candidates: match.matches.map((m) => ({
+            id: m.contact.id,
+            title: m.contact.title,
+            username: m.contact.username,
+            type: m.contact.type,
+            confidence: m.confidence,
+            reason: m.reason
+          }))
+        }
+      };
+    }
+    const target = match.best.contact;
+    const msgRes = await telegramGetMessages(sessionString, target.id, 15, env2);
+    steps.push({ title: `Read ${target.title}`, detail: msgRes?.success === false ? (msgRes.error || "Failed") : "Loaded recent messages", status: msgRes?.success === false ? "error" : "done", connector: "telegram", tool: "get_messages" });
+    if (msgRes?.success === false) {
+      return { text: `${target.title} ke messages load nahi hue: ${msgRes.error || "Bridge error"}`, intent: "telegram_action", thinking_steps: steps };
+    }
+    const rawMsgs = Array.isArray(msgRes?.messages) ? msgRes.messages : (Array.isArray(msgRes?.data?.messages) ? msgRes.data.messages : (Array.isArray(msgRes?.data) ? msgRes.data : []));
+    const formatted = rawMsgs.slice(0, 10).map((m) => {
+      const who = m?.out || m?.fromMe ? "You" : (m?.senderName || m?.sender || target.title);
+      const body = String(m?.text || m?.message || "[media]").trim().slice(0, 220);
+      return `- **${who}:** ${body}`;
+    }).join("\n");
+    return {
+      text: rawMsgs.length ? `**${target.title} — Recent Telegram Messages:**\n${formatted}` : `**${target.title}** ke saath abhi koi recent text messages nahi mile.`,
+      intent: "telegram_action",
+      thinking_steps: steps,
+      telegramCard: {
+        mode: "messages_view",
+        title: target.title,
+        subtitle: target.username ? `@${target.username}` : `${rawMsgs.length} recent messages`,
+        chatId: target.id,
+        messages: rawMsgs.slice(0, 10).map((m) => ({
+          sender: m?.out || m?.fromMe ? "You" : String(m?.senderName || m?.sender || target.title),
+          text: String(m?.text || m?.message || "[media]"),
+          out: Boolean(m?.out || m?.fromMe),
+          date: m?.date || null
+        }))
+      }
+    };
+  }
+
+  if (intent.action === "send_message") {
+    // Never trigger implicit non-telegram "send" unless it actually matched a synced contact
+    if (!intent.explicitTelegram && match.status === "not_found") return null;
+
+    if (match.status === "not_found") {
+      return {
+        text: `Telegram friend list me **"${lookupQuery}"** nahi mila (${store.count} synced contacts check kiye). Sync karke ya exact @username se try karo.`,
+        intent: "telegram_action",
+        thinking_steps: steps,
+        telegramCard: {
+          mode: "not_found",
+          query: lookupQuery,
+          messageText: intent.text || "",
+          title: `Couldn't find "${lookupQuery}" on Telegram`,
+          subtitle: `${store.count} synced contacts checked. Refresh friends to include new chats.`
+        }
+      };
+    }
+
+    const bestMatch = match.best;
+    const isExact = match.status === "exact_unique";
+    const headline = isExact
+      ? `Telegram message ready for **${bestMatch.contact.title}**${bestMatch.contact.username ? ` (@${bestMatch.contact.username})` : ""} — tap **Send** below to confirm.`
+      : match.status === "fuzzy_confirm"
+        ? `Mujhe **"${lookupQuery}"** exact nahi mila, lekin **${bestMatch.contact.title}** (${bestMatch.confidence}% match — _${bestMatch.reason}_) mila! Galat person ko message na jaye isliye pehle confirm kar lo:`
+        : `**"${lookupQuery}"** se multiple Telegram friends match hue — sahi person choose karke send karo:`;
+
+    return {
+      text: headline,
+      intent: "telegram_action",
+      thinking_steps: steps,
+      telegramCard: {
+        mode: isExact ? "confirm_send" : "disambiguate",
+        pendingAction: "send_message",
+        query: lookupQuery,
+        messageText: intent.text || "",
+        title: isExact
+          ? `Send to ${bestMatch.contact.title}`
+          : match.status === "fuzzy_confirm"
+            ? `Did you mean ${bestMatch.contact.title}?`
+            : `Choose recipient for "${lookupQuery}"`,
+        subtitle: isExact ? "Confirm before sending via your personal Telegram" : bestMatch.reason,
+        selectedContact: isExact ? {
+          id: bestMatch.contact.id,
+          title: bestMatch.contact.title,
+          username: bestMatch.contact.username,
+          type: bestMatch.contact.type,
+          confidence: bestMatch.confidence,
+          reason: bestMatch.reason
+        } : undefined,
+        candidates: match.matches.map((m) => ({
+          id: m.contact.id,
+          title: m.contact.title,
+          username: m.contact.username,
+          type: m.contact.type,
+          aliases: m.contact.aliases || [],
+          confidence: m.confidence,
+          reason: m.reason
+        }))
+      }
+    };
+  }
+
+  return null;
+}
+__name(handleSmartTelegramChat, "handleSmartTelegramChat");
+__name2(handleSmartTelegramChat, "handleSmartTelegramChat");
 function generatenewId() {
   return crypto.randomUUID();
 }
@@ -7888,6 +8180,35 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
       }
       ultra.thinking("Reviewing your request and preparing a response.");
 
+      // SMART_TELEGRAM_CONTACTS_ROUTER — fuzzy friend resolution ("anju" -> "Anuj") + safe 1-tap send card
+      try {
+        if (!_preSkipRouters && userId && userId !== "anonymous") {
+          const _tgSmart = await handleSmartTelegramChat(env2, userId, message);
+          if (_tgSmart) {
+            for (const _st of (_tgSmart.thinking_steps || [])) {
+              if (_st?.title) ultra.thinking(_st.title + (_st.detail ? ": " + _st.detail : ""));
+            }
+            const _parts = String(_tgSmart.text || "").match(/\S+\s*/g) || [String(_tgSmart.text || "")];
+            fullResponse = "";
+            for (const _p of _parts) {
+              ultra.chunk(_p);
+              fullResponse += _p;
+            }
+            if (userId !== "anonymous") await addMessage(env2, ip, userId, sessionId, message, _tgSmart.text, false);
+            ultra.done(_tgSmart.text, {
+              intent: _tgSmart.intent,
+              thinking_steps: _tgSmart.thinking_steps || [],
+              telegramCard: _tgSmart.telegramCard || null,
+              model: "NEXUS Core",
+              presentation: buildPresentationHint(_tgSmart.text, [], null, [])
+            });
+            return;
+          }
+        }
+      } catch (_tgStreamErr) {
+        console.error("stream smart telegram", _tgStreamErr && _tgStreamErr.message);
+      }
+
       // PHASE_B_DAY34 — stream path plugin force-route parity with non-stream FORCE_PLUGIN
       try {
         const _hasAppPluginHint = !_preSkipRouters && !_preIsPureCode && !_preIsWebSearchReq && /\b(gmail|email|inbox|mail|calendar|meeting|drive|sheets|docs|spotify|music|song|track|playlist|playing|slack|discord|channel|guild|server|twitter|tweet|linkedin|post|notion|github|repo|issue|pr|figma|canva|dropbox|asana|linear|hubspot|zoom|twitch|airtable|telegram|whatsapp|send|post to|connected|plugin|app|integration|account|profile|whoami)\b/i.test(_preMsgLower);
@@ -11132,6 +11453,29 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       return await handleTelegramBotConfig(env2, auth, body);
     case "telegram_bot_status":
       return await handleTelegramBotStatus(env2, auth);
+    case "telegram_contacts_sync": {
+      if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+      const tgInt = await getIntegration(env2, auth.userId, "telegram");
+      if (!tgInt?.session_string) return apiError("TELEGRAM_NOT_CONNECTED", "Connect Telegram first via Phone + OTP", 400);
+      const synced = await syncTelegramContacts(env2, auth.userId, tgInt.session_string, (ss) => telegramGetChats(ss, env2));
+      return jsonResponse({ action: "telegram_contacts_sync", ...synced, schemaVersion: 2 }, synced.success ? 200 : 502);
+    }
+    case "telegram_contacts_list": {
+      if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+      const store = await getStoredTelegramContacts(env2, auth.userId);
+      return jsonResponse({ success: true, action: "telegram_contacts_list", ...store, schemaVersion: 2 });
+    }
+    case "telegram_contacts_search": {
+      if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+      const store = await getStoredTelegramContacts(env2, auth.userId);
+      const matched = fuzzyMatchTelegramContacts(store.contacts, body.query || body.name || "", { limit: body.limit || 10 });
+      return jsonResponse({ success: true, action: "telegram_contacts_search", ...matched, totalSynced: store.count, syncedAt: store.syncedAt, schemaVersion: 2 });
+    }
+    case "telegram_contacts_alias": {
+      if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+      const res = await setTelegramContactAlias(env2, auth.userId, body.contactId || body.chatId, body.alias, Boolean(body.remove));
+      return jsonResponse({ action: "telegram_contacts_alias", ...res, schemaVersion: 2 }, res.success ? 200 : 400);
+    }
     case "telegram_process_event": {
       if (!devUserOk(auth)) return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
       const out = await processTelegramEvent(env2, auth.userId, body.update || body, buildFrontierV2Deps(env2));
@@ -11717,6 +12061,9 @@ case "integration_status": {
         });
       }
       const deleteResult = await deleteIntegration(env2, auth.userId, disconnectApp);
+      if (String(disconnectApp).toLowerCase() === "telegram") {
+        await clearTelegramContacts(env2, auth.userId);
+      }
       trackEvent(env2, "integration_disconnected", { userId: auth.userId, model: disconnectApp, status: deleteResult.success ? "ok" : "error" });
       return new Response(JSON.stringify(deleteResult), {
         headers: { ...CORS_HEADERS, "Content-Type": "application/json" }
@@ -12275,6 +12622,24 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     console.error("memory inject error", memInjErr && memInjErr.message);
   }
   const session = await getSession(env2, ip, auth.userId, sessionId);
+  try {
+    const _tgSmart = await handleSmartTelegramChat(env2, auth.userId, message);
+    if (_tgSmart) {
+      if (auth.userId !== "anonymous") await addMessage(env2, ip, auth.userId, sessionId, message, _tgSmart.text, false);
+      return jsonResponse({
+        success: true,
+        response: _tgSmart.text,
+        reply: _tgSmart.text,
+        intent: _tgSmart.intent,
+        model: "NEXUS Core",
+        thinking_steps: _tgSmart.thinking_steps || [],
+        telegramCard: _tgSmart.telegramCard || null,
+        schemaVersion: 2
+      });
+    }
+  } catch (tgErr) {
+    console.error("smart telegram chat error", tgErr && tgErr.message);
+  }
   const thinking = await metaThinking2026(env2, message, sessionContext, !!session.lastImage, session.lastImageDesc, auth.isPremium, auth.userId);
   // FORCE_PLUGIN_FALLBACK: Claude-style — if model skipped tools but user clearly needs a connected plugin, force it
   if (thinking.action === "general_chat" && thinking.connected_tools && thinking.connected_tools.length && typeof matchPluginFromMessage === "function") {
@@ -14717,20 +15082,25 @@ async function executePluginNew(env2, auth, body) {
             console.log("\u{1F535} executePluginNew: Starting Telegram verification (phone and OTP redacted)");
             result = await telegramVerify(params.phone, params.otp, auth.userId, env2, params.password);
             console.log(`\u{1F535} verify result: success=${Boolean(result?.success)}, session=${Boolean(result?.sessionString)}`);
-            console.log(`\u{1F535} result.success = ${result?.success}`);
-            console.log(`\u{1F535} result.sessionString = ${result?.sessionString ? "present" : "null"}`);
             if (result && result.success && result.sessionString) {
               console.log(`\u2705 executePluginNew: Telegram session stored for user ${auth.userId}`);
               await storeIntegration(env2, auth.userId, "telegram", {
                 session_string: result.sessionString,
-                phone: params.phone,
+                phone: normalizeTelegramPhone(params.phone) || params.phone,
                 connected_at: Date.now()
               });
+              try {
+                const synced = await syncTelegramContacts(env2, auth.userId, result.sessionString, (ss) => telegramGetChats(ss, env2));
+                if (synced?.success) result = { ...result, syncedContacts: synced.count };
+              } catch {}
             }
             break;
           case "send_message":
             console.log(`\u{1F535} executePluginNew: Calling telegramSendMessage to chatId=${params.chatId}`);
             result = await telegramSendMessage(sessionString, params.chatId, params.text, env2);
+            if (result && result.success !== false && params.chatId) {
+              await bumpTelegramContactInteraction(env2, auth.userId, params.chatId);
+            }
             break;
           case "get_messages":
             console.log(`\u{1F535} executePluginNew: Calling telegramGetMessages from chatId=${params.chatId}`);
@@ -14739,6 +15109,26 @@ async function executePluginNew(env2, auth, body) {
           case "get_chats":
             console.log(`\u{1F535} executePluginNew: Calling telegramGetChats`);
             result = await telegramGetChats(sessionString, env2);
+            if (result && result.success !== false) {
+              try {
+                await syncTelegramContacts(env2, auth.userId, sessionString, async () => result);
+              } catch {}
+            }
+            break;
+          case "sync_contacts":
+            result = await syncTelegramContacts(env2, auth.userId, sessionString, (ss) => telegramGetChats(ss, env2));
+            break;
+          case "list_contacts":
+            result = { success: true, ...(await getStoredTelegramContacts(env2, auth.userId)) };
+            break;
+          case "search_contacts":
+          case "resolve_contact": {
+            const store = await getStoredTelegramContacts(env2, auth.userId);
+            result = { success: true, ...fuzzyMatchTelegramContacts(store.contacts, params.query || params.name || "", { limit: params.limit || 8 }), totalSynced: store.count, syncedAt: store.syncedAt };
+            break;
+          }
+          case "save_alias":
+            result = await setTelegramContactAlias(env2, auth.userId, params.contactId || params.chatId, params.alias, Boolean(params.remove));
             break;
           case "get_me":
             console.log(`\u{1F535} executePluginNew: Calling telegramGetMe`);

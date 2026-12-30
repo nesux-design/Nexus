@@ -2,14 +2,14 @@ import { useEffect, useState } from "react";
 import {
   AlertTriangle, Brain, Check, ChevronDown, ChevronRight, Copy, CreditCard, Database, Download, ExternalLink, Globe,
   Image as ImageIcon, Loader2, Lock, MapPin, MessageSquare, Play, Plug, RotateCw,
-  Scale, ShieldAlert, ShieldCheck, Sparkles, Star, TerminalSquare, Wrench, CheckCircle2, XCircle
+  Scale, Send, ShieldAlert, ShieldCheck, Sparkles, Star, TerminalSquare, Wrench, CheckCircle2, XCircle
 } from "lucide-react";
 import { ConnectorLogo } from "./ConnectorLogo";
 import type {
   ActionCardData, ClarifyQuestion, CouncilAgent, FlashcardItem,
-  QuizQuestion, SourceItem, TerminalStepTrace, ThinkingStep
+  QuizQuestion, SourceItem, TelegramActionCardData, TelegramCandidate, TerminalStepTrace, ThinkingStep
 } from "../lib/types";
-import { copyText, formatBytes } from "../lib/api";
+import { api, copyText, formatBytes } from "../lib/api";
 
 function stepMeta(step: ThinkingStep) {
   if (step.terminal) return { Icon: TerminalSquare, tone: "accent" };
@@ -901,5 +901,227 @@ export function FileDownloadCard({ url, fileName, sizeBytes }: { url: string; fi
         <Download size={13} /> Download
       </span>
     </a>
+  );
+}
+
+export function TelegramActionCard({
+  card,
+  onOpenConnect,
+  onPrefillChat,
+  toast
+}: {
+  card: TelegramActionCardData;
+  onOpenConnect?: () => void;
+  onPrefillChat?: (prompt: string) => void;
+  toast?: (msg: string, kind?: "ok" | "err" | "info") => void;
+}) {
+  const candidates = card.candidates || [];
+  const [selected, setSelected] = useState<TelegramCandidate | null>(card.selectedContact || candidates[0] || null);
+  const [draft, setDraft] = useState(card.messageText || "");
+  const [status, setStatus] = useState<"idle" | "busy" | "sent" | "loaded" | "error" | "cancelled">("idle");
+  const [note, setNote] = useState("");
+  const [loadedMsgs, setLoadedMsgs] = useState(card.messages || []);
+  const [syncing, setSyncing] = useState(false);
+
+  const handleSend = async () => {
+    if (!selected || !draft.trim() || status === "busy") return;
+    setStatus("busy");
+    setNote("");
+    const d = await api({
+      action: "execute_plugin",
+      app: "telegram",
+      pluginAction: "send_message",
+      params: { chatId: String(selected.id), text: draft.trim() }
+    });
+    if (d && d.success !== false) {
+      setStatus("sent");
+      setNote(`Sent to ${selected.title}`);
+      toast?.(`Sent on Telegram to ${selected.title}`, "ok");
+    } else {
+      setStatus("error");
+      setNote(d?.error || "Failed to send Telegram message");
+      toast?.(d?.error || "Telegram send failed", "err");
+    }
+  };
+
+  const handleReadMessages = async (target: TelegramCandidate) => {
+    setSelected(target);
+    setStatus("busy");
+    setNote("");
+    const d = await api({
+      action: "execute_plugin",
+      app: "telegram",
+      pluginAction: "get_messages",
+      params: { chatId: String(target.id), limit: 12 }
+    });
+    if (d && d.success !== false) {
+      const raw = Array.isArray(d?.messages) ? d.messages : (Array.isArray(d?.data?.messages) ? d.data.messages : (Array.isArray(d?.data) ? d.data : []));
+      setLoadedMsgs(raw.slice(0, 10).map((m: any) => ({
+        sender: m?.out || m?.fromMe ? "You" : String(m?.senderName || m?.sender || target.title),
+        text: String(m?.text || m?.message || "[media]"),
+        out: Boolean(m?.out || m?.fromMe),
+        date: m?.date || null
+      })));
+      setStatus("loaded");
+      toast?.(`Loaded messages from ${target.title}`, "ok");
+    } else {
+      setStatus("error");
+      setNote(d?.error || "Could not load messages");
+    }
+  };
+
+  const handleSync = async () => {
+    setSyncing(true);
+    const d = await api({ action: "telegram_contacts_sync" });
+    setSyncing(false);
+    if (d && d.success !== false) {
+      setNote(`Synced ${d.count ?? 0} Telegram friends & chats. Ask again anytime!`);
+      toast?.(`Synced ${d.count ?? 0} Telegram friends`, "ok");
+    } else {
+      setNote(d?.error || "Sync failed");
+      toast?.(d?.error || "Telegram sync failed", "err");
+    }
+  };
+
+  return (
+    <div className={`nx-tg-chat-card${status === "sent" ? " sent" : status === "error" ? " err" : ""}`}>
+      <div className="nx-tg-chat-head">
+        <ConnectorLogo id="telegram" name="Telegram" size={34} />
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <div className="nx-tg-chat-title-row">
+            <span className="nx-tg-chat-title">{card.title}</span>
+            {card.mode === "disambiguate" && status === "idle" && (
+              <span className="nx-tg-match-pill warn">Confirm person</span>
+            )}
+            {status === "sent" && <span className="nx-badge ok">Sent</span>}
+          </div>
+          {card.subtitle && <div className="nx-tg-chat-sub">{card.subtitle}</div>}
+        </div>
+      </div>
+
+      {/* Candidate Picker (Fuzzy "anju" -> "Anuj" or Ambiguous Matches) */}
+      {(card.mode === "disambiguate" || (card.mode === "confirm_send" && candidates.length > 1)) && status !== "sent" && status !== "cancelled" && (
+        <div className="nx-tg-cand-list">
+          {candidates.map((c) => {
+            const active = selected && String(selected.id) === String(c.id);
+            return (
+              <button
+                key={String(c.id)}
+                type="button"
+                className={`nx-tg-cand-pill${active ? " active" : ""}`}
+                onClick={() => {
+                  if (card.pendingAction === "read_messages") {
+                    void handleReadMessages(c);
+                  } else {
+                    setSelected(c);
+                  }
+                }}
+              >
+                <span className="nx-tg-cand-avatar">{(c.title || "T").slice(0, 1).toUpperCase()}</span>
+                <span className="nx-tg-cand-meta">
+                  <strong>{c.title}</strong>
+                  <small>
+                    {[c.username ? `@${c.username}` : c.type, c.confidence ? `${c.confidence}% match` : ""].filter(Boolean).join(" · ")}
+                  </small>
+                </span>
+                {active && <Check size={14} />}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Editable Message Draft + 1-Tap Send */}
+      {(card.mode === "confirm_send" || (card.mode === "disambiguate" && card.pendingAction === "send_message")) && status !== "cancelled" && (
+        <div className="nx-tg-send-box">
+          {status !== "sent" ? (
+            <>
+              <textarea
+                className="nx-tg-draft"
+                rows={2}
+                placeholder="Type your Telegram message…"
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+              />
+              <div className="nx-row" style={{ gap: 8, justifyContent: "flex-end", flexWrap: "wrap" }}>
+                <button className="nx-btn sm" disabled={status === "busy"} onClick={() => setStatus("cancelled")}>
+                  Cancel
+                </button>
+                <button
+                  className="nx-btn sm primary"
+                  disabled={!selected || !draft.trim() || status === "busy"}
+                  onClick={() => void handleSend()}
+                >
+                  {status === "busy" ? <><Loader2 size={13} className="nx-spin" /> Sending…</> : <><Send size={13} /> Send to {selected?.title || "friend"}</>}
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="nx-tg-sent-receipt">
+              <CheckCircle2 size={15} />
+              <span>Delivered to <strong>{selected?.title}</strong>: “{draft.trim()}”</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Live Messages Thread */}
+      {(card.mode === "messages_view" || status === "loaded") && (
+        <div className="nx-tg-msg-list">
+          {loadedMsgs.length ? loadedMsgs.map((m, i) => (
+            <div key={i} className={`nx-tg-msg-row${m.out ? " out" : ""}`}>
+              <div className="nx-tg-msg-who">{m.sender}</div>
+              <div className="nx-tg-msg-text">{m.text}</div>
+            </div>
+          )) : <div className="nx-muted" style={{ fontSize: 12 }}>No recent text messages found.</div>}
+        </div>
+      )}
+
+      {/* Synced Friends List */}
+      {card.mode === "friends_list" && Array.isArray(card.contacts) && card.contacts.length > 0 && (
+        <div className="nx-tg-mini-friends">
+          {card.contacts.slice(0, 8).map((c) => (
+            <div key={String(c.id)} className="nx-tg-mini-friend">
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div className="nx-tg-mini-name">
+                  {c.title}
+                  {c.confidence ? <span className="nx-tg-match-pill">{c.confidence}%</span> : null}
+                </div>
+                <div className="nx-tg-mini-sub">{[c.username ? `@${c.username}` : c.type, c.aliases?.length ? `alias: ${c.aliases.join(", ")}` : ""].filter(Boolean).join(" · ")}</div>
+              </div>
+              {onPrefillChat && (
+                <button className="nx-btn sm" onClick={() => onPrefillChat(`Telegram pe ${c.title} ko message bhejo: `)}>
+                  Message
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Not Found / Connect Required CTAs */}
+      {card.mode === "not_found" && (
+        <div className="nx-row" style={{ gap: 8, flexWrap: "wrap" }}>
+          <button className="nx-btn sm primary" disabled={syncing} onClick={() => void handleSync()}>
+            {syncing ? <><Loader2 size={13} className="nx-spin" /> Syncing…</> : <><RotateCw size={13} /> Sync Friends</>}
+          </button>
+          {onOpenConnect && (
+            <button className="nx-btn sm" onClick={onOpenConnect}>Open Telegram</button>
+          )}
+        </div>
+      )}
+      {card.mode === "connect_required" && onOpenConnect && (
+        <div className="nx-row" style={{ gap: 8 }}>
+          <button className="nx-btn sm primary" onClick={onOpenConnect}>
+            <ExternalLink size={13} /> Connect Telegram
+          </button>
+        </div>
+      )}
+
+      {status === "cancelled" && <div className="nx-muted" style={{ fontSize: 12 }}>Cancelled — no message sent.</div>}
+      {note && status !== "sent" && (
+        <div className={`nx-tg-card-note${status === "error" ? " err" : ""}`}>{note}</div>
+      )}
+    </div>
   );
 }

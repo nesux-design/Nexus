@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity, BookOpen, CheckCircle2, ChevronDown, ChevronUp, ExternalLink,
   Eye, EyeOff, FileText, KeyRound, Lock, MessageSquare, Phone, Play, Plug, Plus,
-  RefreshCw, Search, ShieldAlert, ShieldCheck, Sparkles, Trash2, Unplug, User, Wrench, X, Zap
+  RefreshCw, Search, ShieldAlert, ShieldCheck, Sparkles, Tag, Trash2, Unplug, User, Users, Wrench, X, Zap
 } from "lucide-react";
 import { api } from "../lib/api";
 import type { ToastFn } from "../lib/types";
@@ -352,11 +352,19 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
   const [tgOtpSent, setTgOtpSent] = useState(false);
   const [tgShowRelink, setTgShowRelink] = useState(false);
   const [tgBusy, setTgBusy] = useState(false);
-  const [tgNotice, setTgNotice] = useState<{ kind: "ok" | "err" | "info"; text: string } | null>(null);
+  const [tgNotice, setTgNotice] = useState<{ kind: "ok" | "err" | "info"; text: string; actionLabel?: string } | null>(null);
   const [tgProfile, setTgProfile] = useState<{ name?: string; username?: string; phone?: string; id?: string | number } | null>(null);
   const [tgDialogs, setTgDialogs] = useState<Array<{ id: string | number; title: string; type?: string; unreadCount?: number }>>([]);
+  const [tgContacts, setTgContacts] = useState<Array<{ id: string | number; title: string; username?: string; type?: string; aliases?: string[] }>>([]);
+  const [tgContactsSyncedAt, setTgContactsSyncedAt] = useState<string | null>(null);
+  const [tgContactsBusy, setTgContactsBusy] = useState(false);
+  const [tgFriendQuery, setTgFriendQuery] = useState("");
+  const [tgFriendMatches, setTgFriendMatches] = useState<Array<{ contact: any; confidence: number; reason: string }> | null>(null);
+  const [tgAliasEditId, setTgAliasEditId] = useState<string | null>(null);
+  const [tgAliasDraft, setTgAliasDraft] = useState("");
   const [tgUninstallOpen, setTgUninstallOpen] = useState(false);
   const [tgUninstalling, setTgUninstalling] = useState(false);
+  const tgSubmitRef = useRef(false);
 
   const loadMcp = async () => {
     setMcpLoading(true);
@@ -424,6 +432,75 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
   );
   const tgConnected = Boolean(tgPlugin?.connected);
 
+  // Auto-clear any stale OTP error banner once Telegram is confirmed connected
+  useEffect(() => {
+    if (tgConnected && tgNotice?.kind === "err" && /session not found|call init first/i.test(tgNotice.text)) {
+      setTgNotice({ kind: "ok", text: "Telegram account is connected and ready." });
+    }
+    if (tgConnected) {
+      void loadTgContacts();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tgConnected]);
+
+  // Debounced live fuzzy search ("anju" -> "Anuj") via backend engine
+  useEffect(() => {
+    const q = tgFriendQuery.trim();
+    if (!q || !tgConnected) {
+      setTgFriendMatches(null);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      const d = await api({ action: "telegram_contacts_search", query: q, limit: 12 });
+      if (d && d.success !== false && Array.isArray(d.matches)) {
+        setTgFriendMatches(d.matches);
+      }
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [tgFriendQuery, tgConnected]);
+
+  const loadTgContacts = async () => {
+    const d = await api({ action: "telegram_contacts_list" });
+    if (!d || d.success === false) return;
+    setTgContacts(Array.isArray(d.contacts) ? d.contacts : []);
+    setTgContactsSyncedAt(d.syncedAt || null);
+  };
+
+  const syncTgFriends = async (showToast = true) => {
+    if (tgContactsBusy) return;
+    setTgContactsBusy(true);
+    const d = await api({ action: "telegram_contacts_sync" });
+    setTgContactsBusy(false);
+    if (d && d.success !== false) {
+      setTgContacts(Array.isArray(d.contacts) ? d.contacts : []);
+      setTgContactsSyncedAt(d.syncedAt || new Date().toISOString());
+      if (showToast) toast(`Synced ${d.count ?? 0} Telegram friends & chats`, "ok");
+    } else if (showToast) {
+      toast(d?.error || "Could not sync Telegram friends", "err");
+    }
+  };
+
+  const saveTgAlias = async (contactId: string, alias: string, remove: boolean) => {
+    const d = await api({ action: "telegram_contacts_alias", contactId, alias, remove });
+    if (d && d.success !== false) {
+      setTgContacts(Array.isArray(d.contacts) ? d.contacts : []);
+      setTgAliasEditId(null);
+      setTgAliasDraft("");
+      toast(remove ? `Removed nickname "${alias}"` : `Added nickname "${alias}"`, "ok");
+    } else {
+      toast(d?.error || "Could not update nickname", "err");
+    }
+  };
+
+  const cleanTgPhone = (raw: string) => {
+    const s = raw.trim();
+    const hasPlus = s.startsWith("+");
+    const digits = s.replace(/\D+/g, "");
+    if (!digits) return s;
+    if (hasPlus) return `+${digits}`;
+    return digits.length === 10 ? `+91${digits}` : `+${digits}`;
+  };
+
   const loadTgBotStatus = async () => {
     const d = await api({ action: "telegram_bot_status" });
     if (!d || d.success === false) return;
@@ -440,54 +517,98 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
   };
 
   const tgSendOtp = async () => {
-    const phone = tgPhone.trim();
-    if (!phone) return;
+    const phone = cleanTgPhone(tgPhone);
+    if (!phone || tgSubmitRef.current) return;
+    tgSubmitRef.current = true;
     setTgBusy(true);
     setTgNotice(null);
-    const d = await api({ action: "execute_plugin", app: "telegram", pluginAction: "init", params: { phone } });
-    setTgBusy(false);
-    setTgOut(JSON.stringify(d, null, 2));
-    if (d?.success !== false) {
-      setTgOtpSent(true);
-      setTgNotice({ kind: "ok", text: "Verification code sent — check your Telegram app messages." });
-      toast("OTP requested — check your Telegram app", "ok");
-    } else {
-      const msg = d?.error || "Could not send Telegram OTP (check bridge URL/secret).";
-      setTgNotice({ kind: "err", text: msg });
-      toast(msg, "err");
+    try {
+      const d = await api({ action: "execute_plugin", app: "telegram", pluginAction: "init", params: { phone } });
+      setTgOut(JSON.stringify(d, null, 2));
+      if (d?.success !== false) {
+        setTgPhone(phone);
+        setTgOtpSent(true);
+        setTgNotice({ kind: "ok", text: "Verification code sent — check your Telegram app messages." });
+        toast("OTP requested — check your Telegram app", "ok");
+      } else {
+        const msg = d?.error || "Could not send Telegram OTP (check bridge URL/secret).";
+        setTgNotice({ kind: "err", text: msg });
+        toast(msg, "err");
+      }
+    } finally {
+      tgSubmitRef.current = false;
+      setTgBusy(false);
     }
   };
 
   const tgVerifyOtp = async () => {
-    const phone = tgPhone.trim();
+    const phone = cleanTgPhone(tgPhone);
     const otp = tgOtp.trim();
-    if (!phone || !otp) return;
+    if (!phone || !otp || tgSubmitRef.current) return;
+    tgSubmitRef.current = true;
     setTgBusy(true);
     setTgNotice(null);
-    const params: Record<string, string> = { phone, otp };
-    if (tgPassword.trim()) params.password = tgPassword.trim();
-    const d = await api({ action: "execute_plugin", app: "telegram", pluginAction: "verify", params });
-    setTgBusy(false);
-    setTgOut(JSON.stringify(d, null, 2));
-    if (d?.success !== false && d?.sessionString) {
-      setTgOtp("");
-      setTgPassword("");
-      setTgOtpSent(false);
-      setTgNeeds2FA(false);
-      setTgShowRelink(false);
-      setTgNotice({ kind: "ok", text: "Telegram account linked securely to your NEXUS vault." });
-      toast("Telegram account linked successfully", "ok");
-      void loadPlugins();
-      void loadMcp();
-    } else {
-      const errText = String(d?.error || "OTP verification failed");
-      if (/2fa|password|SESSION_PASSWORD_NEEDED/i.test(errText)) {
-        setTgNeeds2FA(true);
-        setTgNotice({ kind: "info", text: "Two-step verification enabled on this account — enter your Telegram 2FA password below and verify again." });
+    try {
+      const params: Record<string, string> = { phone, otp };
+      if (tgPassword.trim()) params.password = tgPassword.trim();
+      const d = await api({ action: "execute_plugin", app: "telegram", pluginAction: "verify", params });
+      setTgOut(JSON.stringify(d, null, 2));
+      if (d?.success !== false && d?.sessionString) {
+        setTgOtp("");
+        setTgPassword("");
+        setTgOtpSent(false);
+        setTgNeeds2FA(false);
+        setTgShowRelink(false);
+        const syncedCount = Number(d?.syncedContacts || 0);
+        setTgNotice({
+          kind: "ok",
+          text: syncedCount
+            ? `Telegram linked securely! Auto-synced ${syncedCount} friends & chats.`
+            : "Telegram account linked securely to your NEXUS vault."
+        });
+        toast("Telegram account linked successfully", "ok");
+        void loadPlugins();
+        void loadMcp();
+        void loadTgContacts();
+        if (!syncedCount) void syncTgFriends(false);
       } else {
-        setTgNotice({ kind: "err", text: errText });
+        const errText = String(d?.error || "OTP verification failed");
+        const isExpired = d?.code === "OTP_SESSION_EXPIRED" || /session not found|call init first/i.test(errText);
+        if (isExpired) {
+          // Check if an earlier request actually finished linking Telegram (prevents false red error!)
+          const st = await api({ action: "integration_status" }).catch(() => null);
+          const alreadyLinked = Array.isArray(st?.integrations) && st.integrations.some((row: any) => String(row?.app || row?.provider || "").toLowerCase() === "telegram");
+          if (alreadyLinked) {
+            setTgOtp("");
+            setTgPassword("");
+            setTgOtpSent(false);
+            setTgNeeds2FA(false);
+            setTgShowRelink(false);
+            setTgNotice({ kind: "ok", text: "Telegram account is already linked and ready!" });
+            toast("Telegram account linked!", "ok");
+            void loadPlugins();
+            void loadMcp();
+            void syncTgFriends(false);
+            return;
+          }
+          setTgNotice({
+            kind: "err",
+            text: "OTP session expired or bridge restarted. Tap Resend OTP to get a fresh code.",
+            actionLabel: "resend_otp"
+          });
+          toast("OTP session expired — tap Resend OTP", "err");
+        } else if (/2fa|password|SESSION_PASSWORD_NEEDED/i.test(errText)) {
+          setTgNeeds2FA(true);
+          setTgNotice({ kind: "info", text: "Two-step verification enabled on this account — enter your Telegram 2FA password below and verify again." });
+          toast("Enter your Telegram 2FA password", "info");
+        } else {
+          setTgNotice({ kind: "err", text: errText });
+          toast(errText, "err");
+        }
       }
-      toast(errText, "err");
+    } finally {
+      tgSubmitRef.current = false;
+      setTgBusy(false);
     }
   };
 
@@ -528,7 +649,8 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
         type: c?.type || (c?.isGroup ? "group" : c?.isChannel ? "channel" : "chat"),
         unreadCount: Number(c?.unreadCount || c?.unread || 0)
       })));
-      setTgNotice({ kind: "ok", text: list.length ? `Loaded ${list.length} recent chats.` : "Session active — no recent chats returned." });
+      void loadTgContacts();
+      setTgNotice({ kind: "ok", text: list.length ? `Loaded & synced ${list.length} recent chats.` : "Session active — no recent chats returned." });
     } else {
       setTgNotice({ kind: "err", text: d?.error || "Could not load Telegram chats." });
       toast(d?.error || "Failed to load chats", "err");
@@ -544,12 +666,16 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
       setTgUninstallOpen(false);
       setTgProfile(null);
       setTgDialogs([]);
+      setTgContacts([]);
+      setTgContactsSyncedAt(null);
+      setTgFriendQuery("");
+      setTgFriendMatches(null);
       setTgOtp("");
       setTgPassword("");
       setTgOtpSent(false);
       setTgNeeds2FA(false);
       setTgShowRelink(false);
-      setTgNotice({ kind: "info", text: "Telegram disconnected and session removed from NEXUS." });
+      setTgNotice({ kind: "info", text: "Telegram disconnected, session & synced friends removed from NEXUS." });
       toast("Telegram uninstalled from NEXUS", "ok");
       void loadPlugins();
       void loadMcp();
@@ -1265,6 +1391,11 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                 <div className={`nx-tg-notice ${tgNotice.kind}`} role="status">
                   {tgNotice.kind === "ok" ? <CheckCircle2 size={15} /> : tgNotice.kind === "err" ? <ShieldAlert size={15} /> : <ShieldCheck size={15} />}
                   <span>{tgNotice.text}</span>
+                  {tgNotice.actionLabel === "resend_otp" && !tgConnected && (
+                    <button className="nx-btn sm" disabled={tgBusy || !tgPhone.trim()} onClick={() => void tgSendOtp()}>
+                      Resend OTP
+                    </button>
+                  )}
                   <button className="nx-tg-notice-x" onClick={() => setTgNotice(null)} aria-label="Dismiss notice">
                     <X size={13} />
                   </button>
@@ -1428,6 +1559,125 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
               )}
               {tgShowRaw && tgOut && <pre className="nx-pre nx-tg-raw">{tgOut}</pre>}
             </div>
+
+            {/* Synced Friends & Contacts Studio (with Fuzzy Matching + Aliases) */}
+            {tgConnected && (
+              <div className="nx-tg-card">
+                <div className="nx-tg-card-head">
+                  <div className="nx-row-nowrap" style={{ gap: 10 }}>
+                    <div className="nx-tg-logo-ring sm">
+                      <Users size={18} color="#2aabee" />
+                    </div>
+                    <div>
+                      <h4>Synced Friends &amp; Smart Name Match</h4>
+                      <div className="nx-muted" style={{ fontSize: 12 }}>
+                        {tgContacts.length
+                          ? `${tgContacts.length} contacts & chats synced${tgContactsSyncedAt ? ` · ${new Date(tgContactsSyncedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}. Handles typos like “anju” → “Anuj”.`
+                          : "Sync your Telegram friends so NEXUS can match names even with typos or nicknames."}
+                      </div>
+                    </div>
+                  </div>
+                  <button className="nx-btn sm primary" disabled={tgContactsBusy} onClick={() => void syncTgFriends(true)}>
+                    <RefreshCw size={12.5} className={tgContactsBusy ? "nx-spin" : ""} /> {tgContactsBusy ? "Syncing…" : "Sync Friends"}
+                  </button>
+                </div>
+
+                {tgContacts.length > 0 && (
+                  <>
+                    <div className="nx-tg-search-wrap">
+                      <Search size={14} className="nx-tg-search-ico" />
+                      <input
+                        className="nx-input nx-tg-search"
+                        placeholder='Test fuzzy search (e.g. type "anju" to match "Anuj")…'
+                        value={tgFriendQuery}
+                        onChange={(e) => setTgFriendQuery(e.target.value)}
+                      />
+                      {tgFriendQuery && (
+                        <button className="nx-tg-notice-x" onClick={() => { setTgFriendQuery(""); setTgFriendMatches(null); }} aria-label="Clear search">
+                          <X size={13} />
+                        </button>
+                      )}
+                    </div>
+
+                    {tgFriendQuery.trim() && tgFriendMatches && tgFriendMatches.length === 0 && (
+                      <div className="nx-muted" style={{ fontSize: 12 }}>
+                        No close match found for “{tgFriendQuery.trim()}”. Try <strong>Sync Friends</strong> or add a custom nickname below.
+                      </div>
+                    )}
+
+                    <div className="nx-tg-friends-grid">
+                      {(tgFriendQuery.trim() && tgFriendMatches
+                        ? tgFriendMatches.map((m) => ({ ...m.contact, _confidence: m.confidence, _reason: m.reason }))
+                        : tgContacts.slice(0, 12).map((c) => ({ ...c, _confidence: 0, _reason: "" }))
+                      ).map((c: any) => (
+                        <div key={String(c.id)} className="nx-tg-friend-card">
+                          <div className="nx-tg-friend-top">
+                            <div className="nx-tg-avatar sm">{(c.title || "T").slice(0, 1).toUpperCase()}</div>
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                              <div className="nx-tg-friend-name">
+                                <span>{c.title}</span>
+                                {c._confidence > 0 && (
+                                  <span className="nx-tg-match-pill">{c._confidence}%</span>
+                                )}
+                              </div>
+                              <div className="nx-tg-friend-sub">
+                                {[c.username ? `@${c.username}` : c.type, c._reason].filter(Boolean).join(" · ")}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="nx-tg-alias-row">
+                            {(Array.isArray(c.aliases) ? c.aliases : []).map((al: string) => (
+                              <span key={al} className="nx-tg-alias-chip">
+                                {al}
+                                <button type="button" onClick={() => void saveTgAlias(String(c.id), al, true)} aria-label={`Remove alias ${al}`}>
+                                  <X size={10} />
+                                </button>
+                              </span>
+                            ))}
+                            {tgAliasEditId === String(c.id) ? (
+                              <div className="nx-tg-alias-editor">
+                                <input
+                                  autoFocus
+                                  placeholder="nickname…"
+                                  value={tgAliasDraft}
+                                  onChange={(e) => setTgAliasDraft(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter" && tgAliasDraft.trim()) void saveTgAlias(String(c.id), tgAliasDraft.trim(), false);
+                                    if (e.key === "Escape") { setTgAliasEditId(null); setTgAliasDraft(""); }
+                                  }}
+                                />
+                                <button type="button" className="nx-tg-link-btn" onClick={() => tgAliasDraft.trim() && void saveTgAlias(String(c.id), tgAliasDraft.trim(), false)}>Add</button>
+                                <button type="button" className="nx-tg-link-btn" onClick={() => { setTgAliasEditId(null); setTgAliasDraft(""); }}>×</button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                className="nx-tg-alias-add"
+                                onClick={() => { setTgAliasEditId(String(c.id)); setTgAliasDraft(""); }}
+                              >
+                                <Tag size={10.5} /> + Nickname
+                              </button>
+                            )}
+                          </div>
+
+                          {onRunInChat && (
+                            <div className="nx-tg-friend-foot">
+                              <button className="nx-btn sm" onClick={() => onRunInChat(`Telegram pe ${c.title} ke last messages dikhao`)}>
+                                Read
+                              </button>
+                              <button className="nx-btn sm primary" onClick={() => onRunInChat(`Telegram pe ${c.title} ko hi bol do`)}>
+                                <MessageSquare size={12} /> Message
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
 
             {/* Smart Bot Preferences Card */}
             <div className="nx-tg-card">
