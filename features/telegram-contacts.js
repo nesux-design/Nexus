@@ -20,16 +20,16 @@ export function normalizeTelegramPhone(raw) {
   if (!digits) return "";
   if (hasPlus) return `+${digits}`;
   if (digits.length === 10) return `+91${digits}`;
+  if (digits.length === 11 && digits.startsWith("0")) return `+91${digits.slice(1)}`;
   return `+${digits}`;
 }
 
 export function normalizePersonText(raw) {
   return String(raw || "")
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
+    .normalize("NFKC")
     .toLowerCase()
     .replace(/^@+/, "")
-    .replace(/[^a-z0-9\s]+/g, " ")
+    .replace(/[^\p{L}\p{M}\p{N}\s]+/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -561,19 +561,28 @@ export function parseTelegramChatIntent(message, opts = {}) {
     }
   }
 
-  // Send message (English + Hinglish patterns, Unicode/emoji-safe)
+  // Negation guard: NEVER turn "mat bhejo" / "don't send" / "nahi bhejna" into a send_message command!
+  const isNegatedSend =
+    /\b(?:don'?t|do\s+not|never|stop|cancel|avoid)\s+(?:send|text|dm|msg|message)\b/i.test(lower) ||
+    /\b(?:mat|nahi|nhi|na|naa|nakko)\s+(?:bhej\w*|send|bol\w*|likh\w*|msg|message)\b/i.test(lower) ||
+    /\b(?:message|msg|text)\s+(?:mat|nahi|nhi|na)\s+(?:bhej\w*|send|kar\w*)\b/i.test(lower) ||
+    /(?:मत|नहीं|न)\s*(?:भेज|बोल|लिख)/i.test(text);
+
+  if (isNegatedSend) return null;
+
+  // Send message (English + Hinglish + Devanagari patterns, Unicode/emoji-safe)
   const sendPatterns = [
-    // "Telegram pe Anju ko hi bol do" / "tg pe Nihal😈😈 ko message bhejo: kal milte hai"
-    /(?:telegram|tg)\s+(?:pe|par|me|mein)\s+(?:mere\s+friend\s+|my\s+friend\s+)?([^\n]{1,56}?)\s+ko\s+(?:message|msg|text)?\s*(?:bhej(?:o|do|de|na)?|send\s+kar(?:o|do|de)?|bol(?:o|do|de)?|likh(?:o|do|de)?|kah(?:o|do|de)?)?\s*[:\-]?\s*(.+)$/i,
+    // "Telegram pe Anju ko hi bol do" / "tg pe Nihal😈😈 ko message bhejo: kal milte hai" / "Telegram pe निहाल को hello bhejo"
+    /(?:telegram|tg)\s+(?:pe|par|me|mein)\s+(?:mere\s+friend\s+|my\s+friend\s+)?([^\n]{1,56}?)\s+(?:ko|को)\s+(?:message|msg|text)?\s*(?:bhej(?:o|do|de|na)?|send\s+kar(?:o|do|de)?|bol(?:o|do|de)?|likh(?:o|do|de)?|kah(?:o|do|de)?)?\s*[:\-]?\s*(.+)$/i,
     // "Anju ko telegram pe hi bol do"
-    /^(?:mere\s+friend\s+|my\s+friend\s+)?([^\n]{1,56}?)\s+ko\s+(?:telegram|tg)\s+(?:pe|par|me|mein)\s+(?:message|msg|text)?\s*[:\-]?\s*(.+)$/i,
+    /^(?:mere\s+friend\s+|my\s+friend\s+)?([^\n]{1,56}?)\s+(?:ko|को)\s+(?:telegram|tg)\s+(?:pe|par|me|mein)\s+(?:message|msg|text)?\s*[:\-]?\s*(.+)$/i,
     // "message Anju on telegram saying kal milte hai" / "send hi to Anuj on tg"
     /\b(?:send|text|dm|msg|message)\s+(?:a\s+message\s+)?(.+?)\s+(?:to)\s+([^\n]{1,56}?)\s+(?:on|via|in)\s+(?:telegram|tg)\b/i,
     /\b(?:dm|text|msg|message|tell)\s+([^\n]{1,56}?)\s+(?:on|via|in)\s+(?:telegram|tg)\s*(?:saying|that|:|-)?\s*(.+)$/i,
     // "Anju ko message bhejo: hello" (only when Telegram is connected — resolved strictly against synced friends)
     ...(telegramConnected ? [
-      /^(?:mere\s+friend\s+|my\s+friend\s+)?([^\n]{1,48}?)\s+ko\s+(?:message|msg|text)\s+(?:bhej(?:o|do|de|na)?|send\s+kar(?:o|do|de)?)\s*[:\-]?\s*(.+)$/i,
-      /^(?:mere\s+friend\s+|my\s+friend\s+)?([^\n]{1,48}?)\s+ko\s+["'“](.+?)["'”]\s*(?:bhej(?:o|do|de)?|bol(?:o|do|de)?|send\s+kar(?:o|do)?)?$/i
+      /^(?:mere\s+friend\s+|my\s+friend\s+)?([^\n]{1,48}?)\s+(?:ko|को)\s+(?:message|msg|text)\s+(?:bhej(?:o|do|de|na)?|send\s+kar(?:o|do|de)?)\s*[:\-]?\s*(.+)$/i,
+      /^(?:mere\s+friend\s+|my\s+friend\s+)?([^\n]{1,48}?)\s+(?:ko|को)\s+["'“](.+?)["'”]\s*(?:bhej(?:o|do|de)?|bol(?:o|do|de)?|send\s+kar(?:o|do)?)?$/i
     ] : [])
   ];
 
@@ -585,6 +594,8 @@ export function parseTelegramChatIntent(message, opts = {}) {
     const rawBody = isTextFirst ? m[1] : m[2];
     const recipientQuery = cleanRecipientCandidate(rawRec);
     const messageText = cleanMessagePayload(rawBody);
+    // Reject dangling negation words as payload
+    if (/^(?:mat|nahi|nhi|na)$/i.test(messageText)) continue;
     if (recipientQuery && messageText) {
       return { action: "send_message", recipientQuery, text: messageText, explicitTelegram: hasTgWord };
     }

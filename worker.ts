@@ -12104,39 +12104,47 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
     }
 
     case "mcp_custom_list": {
+      if (!auth.userId || auth.userId === "anonymous") return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
       const res = await listCustomMcps(env2, auth.userId);
       return new Response(JSON.stringify(res), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
     }
     case "mcp_custom_add": {
+      if (!auth.userId || auth.userId === "anonymous") return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
       const res = await addCustomMcp(env2, auth.userId, { url: body.url || body.mcpUrl, name: body.name, headers: body.headers, auth: body.auth, logoUrl: body.logoUrl });
       return new Response(JSON.stringify(res), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" }, status: res && res.success ? 200 : 400 });
     }
     case "mcp_custom_credentials": {
+      if (!auth.userId || auth.userId === "anonymous") return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
       const id = body.connectorId || body.id || body.connector;
       const res = await setCustomMcpCredentials(env2, auth.userId, id, body.auth ? { auth: body.auth } : body);
       return new Response(JSON.stringify(res), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" }, status: res && res.success ? 200 : 400 });
     }
     case "mcp_custom_disconnect": {
+      if (!auth.userId || auth.userId === "anonymous") return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
       const id = body.connectorId || body.id || body.connector;
       const res = await disconnectCustomMcp(env2, auth.userId, id);
       return new Response(JSON.stringify(res), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" }, status: res && res.success ? 200 : 400 });
     }
     case "mcp_custom_delete": {
+      if (!auth.userId || auth.userId === "anonymous") return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
       const id = body.connectorId || body.id || body.connector;
       const res = await deleteCustomMcp(env2, auth.userId, id);
       return new Response(JSON.stringify(res), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
     }
     case "mcp_custom_oauth_start": {
+      if (!auth.userId || auth.userId === "anonymous") return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
       const id = body.connectorId || body.id || body.connector;
       const res = await getCustomMcpOAuthStart(env2, auth.userId, id);
       return new Response(JSON.stringify(res), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" }, status: res && res.success ? 200 : 400 });
     }
     case "mcp_custom_tools_list": {
+      if (!auth.userId || auth.userId === "anonymous") return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
       const id = body.connectorId || body.id || body.connector;
       const res = await listCustomMcpTools(env2, auth.userId, id);
       return new Response(JSON.stringify(res), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
     }
     case "mcp_custom_tools_call": {
+      if (!auth.userId || auth.userId === "anonymous") return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
       const id = body.connectorId || body.id || body.connector;
       const name = body.name || body.tool;
       const args = body.arguments || body.params || {};
@@ -12145,6 +12153,7 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
     }
     case "mcp_resources_list":
     case "mcp_custom_resources_list": {
+      if (!auth.userId || auth.userId === "anonymous") return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
       const isCustom = action === "mcp_custom_resources_list" || body.isCustom === true;
       const target = body.connectorId || body.connector || body.id || body.app;
       const res = await listMcpResources(env2, auth.userId, target, { isCustom, cursor: body.cursor || null });
@@ -12152,6 +12161,7 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
     }
     case "mcp_resources_read":
     case "mcp_custom_resources_read": {
+      if (!auth.userId || auth.userId === "anonymous") return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
       const isCustom = action === "mcp_custom_resources_read" || body.isCustom === true;
       const target = body.connectorId || body.connector || body.id || body.app;
       const res = await readMcpResource(env2, auth.userId, target, body.uri, { isCustom });
@@ -12159,6 +12169,7 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
     }
     case "mcp_prompts_list":
     case "mcp_custom_prompts_list": {
+      if (!auth.userId || auth.userId === "anonymous") return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
       const isCustom = action === "mcp_custom_prompts_list" || body.isCustom === true;
       const target = body.connectorId || body.connector || body.id || body.app;
       const res = await listMcpPrompts(env2, auth.userId, target, { isCustom, cursor: body.cursor || null });
@@ -12166,6 +12177,7 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
     }
     case "mcp_prompts_get":
     case "mcp_custom_prompts_get": {
+      if (!auth.userId || auth.userId === "anonymous") return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
       const isCustom = action === "mcp_custom_prompts_get" || body.isCustom === true;
       const target = body.connectorId || body.connector || body.id || body.app;
       const res = await getMcpPrompt(env2, auth.userId, target, body.name || body.prompt, body.arguments || {}, { isCustom });
@@ -12173,6 +12185,7 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
     }
     case "mcp_server_health":
     case "mcp_custom_health": {
+      if (!auth.userId || auth.userId === "anonymous") return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
       const isCustom = action === "mcp_custom_health" || body.isCustom === true;
       const target = body.connectorId || body.connector || body.id || body.app;
       const res = await getMcpServerHealth(env2, auth.userId, target, { isCustom });
@@ -12530,6 +12543,9 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   }
   if (!message || !String(message).trim()) {
     return apiError("EMPTY_MESSAGE", "message is required", 400);
+  }
+  if (String(message).length > 32000) {
+    return apiError("MESSAGE_TOO_LARGE", "Message exceeds 32,000 character limit. Please shorten or attach it as a file.", 413);
   }
   const _msgTrimPre = String(message || "").trim();
   const _isInstantPre = !body.skillId && !body.skill && !body.botId && !/[@/]/.test(_msgTrimPre) && (

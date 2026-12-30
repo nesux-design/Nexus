@@ -7648,3 +7648,48 @@ html[data-theme="light"] .nx-term-console-col {
     flex-direction: column;
   }
 }
+
+/* ── Enhanced Brand Logos (Isometric Cube, Temp Ghost, Agent Computer) ─────── */
+.nx-mark-svg {
+  display: block;
+  flex-shrink: 0;
+  border-radius: 26%;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+  transition: transform 0.18s var(--ease-out), box-shadow 0.18s var(--ease-out);
+}
+.nx-brand:hover .nx-mark-svg {
+  transform: scale(1.04);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.36);
+}
+.nx-temp-btn {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background 0.16s var(--ease-out), color 0.16s var(--ease-out), border-color 0.16s var(--ease-out), box-shadow 0.16s var(--ease-out);
+}
+.nx-temp-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.nx-temp-btn.active {
+  background: color-mix(in srgb, var(--warn, #d99b26) 14%, var(--bg-elevated));
+  border-color: color-mix(in srgb, var(--warn, #d99b26) 45%, transparent);
+  color: var(--warn, #d99b26);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn, #d99b26) 12%, transparent);
+}
+.nx-temp-ghost,
+.nx-agent-comp-icon {
+  display: block;
+  flex-shrink: 0;
+}
+.nx-temp-ghost.active {
+  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--warn, #d99b26) 45%, transparent));
+}

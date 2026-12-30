@@ -9,6 +9,7 @@ import {
 import { api } from "../lib/api";
 import { sharedBrowserShell } from "../lib/terminalBridge";
 import type { ArtifactPayload, QuotaSummary, ToastFn } from "../lib/types";
+import { AgentComputerIcon } from "../components/Icons";
 import { Markdown } from "../components/Markdown";
 
 interface AgentStatus {
@@ -1204,7 +1205,7 @@ export function NexusAgentView({
         <div className="nx-page-header" style={{ flexWrap: "wrap", gap: 10 }}>
           <div>
             <h1 className="nx-page-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <Cpu size={20} color="var(--accent)" /> NEXUS Agent
+              <AgentComputerIcon size={22} className="nx-agent-title-icon" /> NEXUS Agent
               <span className={`nx-badge${isLocked ? "" : " accent"}`}>
                 {status?.isAdmin ? "ADMIN" : (status?.planName || quota?.plan || "FREE PREVIEW").toUpperCase()}
               </span>

@@ -867,7 +867,7 @@ export function extractMarkdownTables(text) {
   const tables = [];
   let i = 0;
   while (i < lines.length - 1) {
-    if (lines[i].includes("|") && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
+    if (lines[i].includes("|") && /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$/.test(lines[i + 1])) {
       const splitRow = (ln) => ln.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
       const headers = splitRow(lines[i]);
       const rows = [];

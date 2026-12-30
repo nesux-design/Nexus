@@ -12,7 +12,7 @@ import type {
   ArtifactPayload, AuthConfig, AuthUser, ChatMessage, NavSection, QuotaSummary, ToastFn
 } from "./lib/types";
 import { deleteServerChat, mergeChatLists, pullServerChats, pushServerChat } from "./lib/sync";
-import { NexusMark } from "./components/Icons";
+import { AgentComputerIcon, NexusMark, TempChatIcon } from "./components/Icons";
 import { AuthScreen } from "./components/AuthScreen";
 import { ArtifactPane } from "./components/ArtifactPane";
 import { WorkspaceDrawer } from "./components/WorkspaceDrawer";
@@ -42,7 +42,7 @@ interface LocalChatRecord {
 
 const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: any }> = [
   { id: "chat", label: "Chat", icon: MessageSquare },
-  { id: "agent", label: "NEXUS Agent", icon: Cpu },
+  { id: "agent", label: "NEXUS Agent", icon: AgentComputerIcon },
   { id: "discover", label: "Discover", icon: Compass },
   { id: "library", label: "Library", icon: FolderOpen },
   { id: "automate", label: "Automate", icon: Bot },
@@ -613,7 +613,7 @@ export function App() {
       <aside className={`nx-sidebar${sidebarOpen ? "" : " collapsed"}`}>
         <div className="nx-sidebar-head">
           <button className="nx-brand" onClick={startNewChat}>
-            <NexusMark size={20} />
+            <NexusMark size={24} />
             <span>NEXUS</span>
             <span className="nx-brand-dot">Apex</span>
           </button>
@@ -894,11 +894,13 @@ export function App() {
             )}
             {section === "chat" && (
               <button
-                className={`nx-chip${temporary ? " warn" : ""}`}
+                className={`nx-temp-btn${temporary ? " active" : ""}`}
                 onClick={() => setTemporary((t) => !t)}
-                title="Temporary chat (skips history & memory)"
+                title={temporary ? "Temporary chat is ON (skips history & memory)" : "Start temporary chat (skips history & memory)"}
+                aria-label="Toggle temporary chat"
+                aria-pressed={temporary}
               >
-                <EyeOff size={12} /> <span className="nx-hide-xs">{temporary ? "Temp ON" : "Temp"}</span>
+                <TempChatIcon size={17} active={temporary} />
               </button>
             )}
             <button

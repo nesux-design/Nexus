@@ -21,6 +21,7 @@ import {
 } from "../lib/terminalBridge";
 import { Markdown } from "../components/Markdown";
 import { ConnectorLogo } from "../components/ConnectorLogo";
+import { AgentComputerIcon, TempChatIcon } from "../components/Icons";
 import {
   ActionCardWidget, ClarifyWidget, ConnectorVisualCard, CouncilGrid, DiffBlock,
   FileDownloadCard, FlashcardsWidget, McpAuthCard, McpConfirmCard, PremiumUpgradeCard, QuizWidget, RealPhotoGrid, SourcesStrip, TelegramActionCard,
@@ -1614,8 +1615,14 @@ export function ChatView({
             <button className={`nx-chip${rag ? " active" : ""}`} onClick={() => setRag((r) => !r)}>
               <Database size={12} /> RAG {rag ? "ON" : "OFF"}
             </button>
-            <button className={`nx-chip${temporary ? " warn" : ""}`} onClick={() => setTemporary(!temporary)}>
-              <EyeOff size={12} /> Temp {temporary ? "ON" : "OFF"}
+            <button
+              className={`nx-temp-btn${temporary ? " active" : ""}`}
+              onClick={() => setTemporary(!temporary)}
+              title={temporary ? "Temporary chat ON (skips history & memory)" : "Temporary chat (skips history & memory)"}
+              aria-label="Toggle temporary chat"
+              aria-pressed={temporary}
+            >
+              <TempChatIcon size={16} active={temporary} />
             </button>
           </div>
 
@@ -2006,7 +2013,11 @@ export function ChatView({
                 </button>
               ))}
             </div>
-            {temporary && <span className="nx-chip warn" style={{ padding: "2px 8px", fontSize: 11 }}>Temp</span>}
+            {temporary && (
+              <span className="nx-chip warn" style={{ padding: "3px 6px", display: "inline-flex", alignItems: "center" }} title="Temporary chat is ON">
+                <TempChatIcon size={13} active />
+              </span>
+            )}
             {rag && <span className="nx-chip active" style={{ padding: "2px 8px", fontSize: 11 }}>RAG</span>}
             {speedMode !== "standard" && (
               <button className="nx-chip active" style={{ padding: "2px 8px", fontSize: 11 }} title="Reset to Standard speed" onClick={() => setSpeedMode("standard")}>
