@@ -1194,6 +1194,7 @@ export function TelegramActionCard({
 
 export function ConnectorVisualCard({ visual }: { visual: ConnectorVisualData }) {
   const [mapOpen, setMapOpen] = useState(false);
+  const [expandedDomains, setExpandedDomains] = useState<Record<string, boolean>>({});
   const logoId = visual.connector.startsWith("custom/") ? `custom:${visual.connector.slice(7)}` : visual.connector;
   const flowNodes = visual.flowNodes || [];
 
@@ -1205,132 +1206,167 @@ export function ConnectorVisualCard({ visual }: { visual: ConnectorVisualData })
   }, [mapOpen]);
 
   return (
-    <div className="nx-cv-wrap">
-      <div className="nx-cv-top">
-        <div className="nx-cv-brand">
-          <ConnectorLogo id={logoId} name={visual.connectorName} size={22} />
-          <span className="nx-cv-brand-name">{visual.connectorName}</span>
-          <Info size={13} className="nx-cv-info" />
-          {visual.totalEntities && visual.totalEntities > 1 && (
-            <span className="nx-cv-count-pill">{visual.totalEntities} items</span>
-          )}
-        </div>
-        <div className="nx-cv-actions">
-          {flowNodes.length >= 2 && (
-            <button type="button" className="nx-cv-btn" onClick={() => setMapOpen(true)}>
-              <Layers size={12.5} /> Full map
-            </button>
-          )}
-          {visual.dashboardUrl && (
-            <a
-              href={visual.dashboardUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="nx-cv-btn solid"
-            >
-              <ExternalLink size={12} /> Open in {visual.connectorName}
-            </a>
-          )}
-        </div>
-      </div>
+    <div className="nx-cv-stack">
+      {visual.cards.map((card, cardIdx) => {
+        const domainsSec = card.sections?.find((s) => s.id === "domains");
+        const triggersSec = card.sections?.find((s) => s.id === "triggers");
+        const rightSec = card.sections?.find((s) => s.id === "bindings" || s.id === "details");
+        const domItems = domainsSec?.items || [];
+        const domExpanded = Boolean(expandedDomains[card.id]);
+        const visibleDoms = domExpanded ? domItems : domItems.slice(0, 1);
+        const hiddenDomCount = domItems.length - 1;
+        const openUrl = card.url || visual.dashboardUrl;
+        const hasTop = Boolean(domainsSec || triggersSec);
 
-      <div className="nx-cv-cards">
-        {visual.cards.map((card) => {
-          const domainsSec = card.sections?.find((s) => s.id === "domains");
-          const triggersSec = card.sections?.find((s) => s.id === "triggers");
-          const rightSec = card.sections?.find((s) => s.id === "bindings" || s.id === "details");
-          return (
-            <div key={card.id} className="nx-cv-card">
-              {(domainsSec || triggersSec) && (
-                <div className="nx-cv-row-top">
-                  {domainsSec && (
-                    <div className="nx-cv-box">
-                      <div className="nx-cv-box-head">
-                        <span>{domainsSec.label}</span>
-                        <span className="nx-cv-box-cnt">{domainsSec.items?.length || 0}</span>
-                      </div>
-                      <div className="nx-cv-pills-col">
-                        {(domainsSec.items || []).map((it, idx) => (
-                          <div key={idx} className="nx-cv-domain-row">
-                            <span className="nx-cv-mono">{it.label}</span>
-                            <span className={`nx-cv-dot ${it.state || "on"}`}>
-                              {it.state === "off" ? "Off" : "On"}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  {triggersSec && (
-                    <div className="nx-cv-box">
-                      <div className="nx-cv-box-head">
-                        <span>{triggersSec.label}</span>
-                        <span className="nx-cv-box-cnt">{triggersSec.rows?.length || 0}</span>
-                      </div>
-                      <div className="nx-cv-kv-list">
-                        {(triggersSec.rows || []).map((r, idx) => (
-                          <div key={idx} className="nx-cv-kv">
-                            <span className="nx-cv-k">{r.key}</span>
-                            <span className="nx-cv-mono">{r.value}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
+        return (
+          <div key={card.id} className="nx-cv-unit">
+            <div className="nx-cv-unit-brand">
+              <ConnectorLogo id={logoId} name={visual.connectorName} size={18} />
+              <span className="nx-cv-brand-name">{visual.connectorName}</span>
+              <Info size={13} className="nx-cv-info" />
+              {cardIdx === 0 && visual.totalEntities && visual.totalEntities > visual.cards.length && (
+                <span className="nx-cv-count-pill">Showing {visual.cards.length} of {visual.totalEntities}</span>
               )}
+            </div>
 
-              <div className={`nx-cv-row-main${rightSec ? " has-right" : ""}`}>
-                <div className="nx-cv-entity-box">
-                  <div className="nx-cv-entity-title">
-                    <span className="nx-cv-entity-glyph" />
-                    <span>{card.title}</span>
-                  </div>
-                  {card.metaDots && card.metaDots.length > 0 && (
-                    <div className="nx-cv-dots">
-                      {card.metaDots.map((d, idx) => (
-                        <span key={idx} className="nx-cv-dot-chip">
-                          {d.label} <i className={`nx-dot ${d.state || "info"}`} /> {d.value}
-                        </span>
-                      ))}
-                    </div>
+            <div className="nx-cv-card">
+              <div className="nx-cv-card-head">
+                <div className="nx-cv-actions">
+                  {flowNodes.length >= 2 && (
+                    <button type="button" className="nx-cv-btn" onClick={() => setMapOpen(true)}>
+                      <Layers size={12.5} /> Full map
+                    </button>
                   )}
-                  {card.subtitle && <div className="nx-cv-entity-sub">{card.subtitle}</div>}
+                  {openUrl && (
+                    <a
+                      href={openUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="nx-cv-btn solid"
+                    >
+                      <ExternalLink size={12} /> Open in {visual.connectorName}
+                    </a>
+                  )}
                 </div>
+              </div>
 
-                {rightSec && (
-                  <>
-                    <span className="nx-cv-arrow" aria-hidden="true">
-                      <ArrowRight size={14} />
-                    </span>
-                    <div className="nx-cv-box">
-                      <div className="nx-cv-box-head">
-                        <span>{rightSec.label}</span>
-                        <span className="nx-cv-box-cnt">{rightSec.rows?.length || 0}</span>
+              <div className="nx-cv-body">
+                {hasTop && (
+                  <div className={`nx-cv-row-top${domainsSec && triggersSec ? " two-col" : ""}`}>
+                    {domainsSec && (
+                      <div className="nx-cv-box nx-cv-top-box">
+                        <div className="nx-cv-box-head">
+                          <span className="nx-cv-box-title">
+                            {domainsSec.label}
+                            <span className="nx-cv-box-cnt">{domItems.length}</span>
+                          </span>
+                          {hiddenDomCount > 0 && (
+                            <button
+                              type="button"
+                              className="nx-cv-more-btn"
+                              onClick={() => setExpandedDomains((m) => ({ ...m, [card.id]: !m[card.id] }))}
+                            >
+                              {domExpanded ? "Less" : `+${hiddenDomCount} ▾`}
+                            </button>
+                          )}
+                        </div>
+                        <div className="nx-cv-pills-col">
+                          {visibleDoms.map((it, idx) => (
+                            <div key={idx} className="nx-cv-domain-row">
+                              <span className="nx-cv-mono" title={it.label}>{it.label}</span>
+                              <span className={`nx-cv-dot ${it.state || "on"}`}>
+                                <i className={`nx-dot ${it.state || "on"}`} />
+                                {it.state === "off" ? "Off" : "On"}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
                       </div>
-                      <div className="nx-cv-kv-list">
-                        {(rightSec.rows || []).map((r, idx) => (
-                          <div key={idx} className="nx-cv-kv">
-                            <span className="nx-cv-k">{r.key}</span>
-                            <span className="nx-cv-mono">
-                              {r.value}
-                              {r.target ? <span className="nx-cv-target"> → {r.target}</span> : null}
-                            </span>
-                          </div>
+                    )}
+                    {triggersSec && (
+                      <div className="nx-cv-box nx-cv-top-box">
+                        <div className="nx-cv-box-head">
+                          <span className="nx-cv-box-title">
+                            {triggersSec.label}
+                            <span className="nx-cv-box-cnt">{triggersSec.rows?.length || 0}</span>
+                          </span>
+                        </div>
+                        <div className="nx-cv-kv-list">
+                          {(triggersSec.rows || []).map((r, idx) => (
+                            <div key={idx} className="nx-cv-kv-2">
+                              <span className="nx-cv-k">{r.key}</span>
+                              <span className="nx-cv-mono">{r.value}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {hasTop && <div className="nx-cv-pipes" aria-hidden="true"><span /><span /></div>}
+
+                <div className={`nx-cv-row-main${rightSec ? " has-right" : ""}`}>
+                  <div className="nx-cv-entity-box">
+                    <div className="nx-cv-entity-title">
+                      <span className="nx-cv-entity-glyph" />
+                      <span title={card.title}>{card.title}</span>
+                    </div>
+                    {card.metaDots && card.metaDots.length > 0 && (
+                      <div className="nx-cv-dots">
+                        {card.metaDots.map((d, idx) => (
+                          <span key={idx} className="nx-cv-dot-chip">
+                            {d.label} <i className={`nx-dot ${d.state || "info"}`} /> {d.value}
+                          </span>
                         ))}
                       </div>
-                    </div>
-                  </>
-                )}
+                    )}
+                    {card.subtitle && <div className="nx-cv-entity-sub">{card.subtitle}</div>}
+                  </div>
+
+                  {rightSec && (
+                    <>
+                      <span className="nx-cv-arrow" aria-hidden="true">
+                        <ArrowRight size={14} />
+                      </span>
+                      <div className="nx-cv-box">
+                        <div className="nx-cv-box-head">
+                          <span className="nx-cv-box-title">
+                            {rightSec.label}
+                            <span className="nx-cv-box-cnt">{rightSec.rows?.length || 0}</span>
+                          </span>
+                        </div>
+                        <div className={rightSec.kind === "binding" ? "nx-cv-bind-grid" : "nx-cv-kv-list"}>
+                          {(rightSec.rows || []).map((r, idx) => (
+                            rightSec.kind === "binding" ? (
+                              <div key={idx} className="nx-cv-bind-row">
+                                <span className="nx-cv-k">{r.key}</span>
+                                <span className="nx-cv-bind-name" title={r.value}>{r.value}</span>
+                                <span className={`nx-cv-bind-target${(r as any).isSecret ? " secret" : ""}`} title={r.target || ""}>
+                                  {r.target ? `→ ${r.target}` : ""}
+                                </span>
+                              </div>
+                            ) : (
+                              <div key={idx} className="nx-cv-kv-2">
+                                <span className="nx-cv-k">{r.key}</span>
+                                <span className="nx-cv-mono" title={r.value}>{r.value}</span>
+                              </div>
+                            )
+                          ))}
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
               </div>
             </div>
-          );
-        })}
-      </div>
+          </div>
+        );
+      })}
 
       {visual.sharedSummary && (
         <div className="nx-cv-shared-bar">
-          <strong>{visual.sharedSummary.label}:</strong> {visual.sharedSummary.items.join(", ")}
+          <strong>{visual.sharedSummary.label}:</strong> {visual.sharedSummary.items.join(" · ")}
         </div>
       )}
 

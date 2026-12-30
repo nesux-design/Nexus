@@ -822,6 +822,17 @@ function TableBlock({
     setTimeout(() => setCopied(false), 1500);
   };
 
+  const renderCellInline = (raw: string, keyPrefix: string) => {
+    const parts = String(raw || "").split(/<br\s*\/?>/i);
+    if (parts.length <= 1) return renderInline(raw || "", keyPrefix, sources);
+    return parts.map((part, pi) => (
+      <React.Fragment key={`${keyPrefix}-br-${pi}`}>
+        {pi > 0 && <br />}
+        {renderInline(part.trim(), `${keyPrefix}-${pi}`, sources)}
+      </React.Fragment>
+    ));
+  };
+
   return (
     <div className="nx-table-card">
       <div className="nx-table-bar">
@@ -836,7 +847,7 @@ function TableBlock({
             <tr>
               {headers.map((h, hi) => (
                 <th key={hi} style={{ textAlign: alignments[hi] || "left" }}>
-                  {renderInline(h, `th${blockIdx}-${hi}`, sources)}
+                  {renderCellInline(h, `th${blockIdx}-${hi}`)}
                 </th>
               ))}
             </tr>
@@ -846,7 +857,7 @@ function TableBlock({
               <tr key={ri}>
                 {headers.map((_, ci) => (
                   <td key={ci} style={{ textAlign: alignments[ci] || "left" }}>
-                    {renderInline(r[ci] || "", `td${blockIdx}-${ri}-${ci}`, sources)}
+                    {renderCellInline(r[ci] || "", `td${blockIdx}-${ri}-${ci}`)}
                   </td>
                 ))}
               </tr>

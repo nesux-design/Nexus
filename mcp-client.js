@@ -598,28 +598,31 @@ export function buildMcpThinkingSteps({ message, connector, tool, result, durati
   return steps;
 }
 
-export function buildMcpAnswerPrompt(userMessage, connector, tool, data) {
+export function buildMcpAnswerPrompt(userMessage, connector, tool, data, opts = {}) {
+  const hasVisualCard = Boolean(opts?.hasVisualCard);
   const norm = data?.normalized || (data?.content ? normalizeMcpResult(data) : null);
   const payload = norm?.text
     ? (norm.structuredContent != null ? `${norm.text}\n\nStructured:\n${JSON.stringify(norm.structuredContent, null, 2)}` : norm.text)
     : (typeof data === "string" ? data : JSON.stringify(data, null, 2));
+  const visualRule = hasVisualCard
+    ? `\n- IMPORTANT: Live interactive architecture/resource cards with exact bindings, domains, routes, triggers, variables, and status badges are ALREADY rendered directly above your reply. Write a crisp, helpful 2–5 sentence summary highlighting what was found, how resources connect to each other, and any shared dependencies (like shared KV/DB/service bindings). Do NOT duplicate all rows into a big Markdown table and do NOT draw ASCII trees.`
+    : `\n- Use clean GitHub Flavored Markdown: \`##\` headings only for multi-section replies, \`-\` bullets for short lists, and compact Markdown tables only when there are 3+ records with simple scalar fields.`;
   return `You are NEXUS, answering from a live remote MCP server (${connector}.${tool}).
 
 User asked: "${userMessage}"
 
-Live MCP tool result (use ONLY facts present here; never invent values, IDs, or URLs):
+Live MCP tool result (use ONLY facts present here; NEVER invent values, IDs, account IDs, domains, bindings, variables, or URLs):
 \`\`\`json
-${String(payload).substring(0, 16000)}
+${String(payload).substring(0, 18000)}
 \`\`\`
 
 Formatting & quality rules:
 - Reply in the exact same language as the user (English, Hindi, or Hinglish).
-- Lead immediately with the direct answer in 1–2 crisp sentences.
-- Use clean GitHub Flavored Markdown: \`##\` headings only for multi-section replies, \`-\` bullets for short lists, and compact Markdown tables whenever there are 3+ records with shared fields (e.g., Workers, repos, records, issues, deployments, DNS entries).
+- Lead immediately with the direct answer in 1–2 crisp sentences.${visualRule}
 - Format identifiers, resource names, and code snippets with backticks or fenced code blocks (\`\`\`lang).
+- NEVER write raw HTML tags like \`<br>\` inside tables or prose, and NEVER draw ASCII/Unicode box-drawing trees (\`├──\`, \`└──\`).
 - Turn URLs into concise clickable Markdown links \`[Title](url)\`.
-- Preserve exact IDs, emails, timestamps, counts, and error details accurately.
-- Never dump raw JSON.
+- Preserve exact IDs, emails, timestamps, counts, and error details accurately. Never dump raw JSON.
 - CRITICAL: The user's account is ALREADY connected via OAuth MCP. NEVER ask the user for an API token, Bearer token, or \`{ACCOUNT_ID}\`, and NEVER output a generic \`fetch()\` / \`curl\` snippet with placeholders telling them to run it themselves.
 - If OAuth authorization is required or the tool returned an error, state clearly in 1–2 sentences what went wrong and the exact real next step (e.g., reconnect in **Connect** or retry with the missing resource name).`;
 }
@@ -821,18 +824,94 @@ export function buildCloudflareExecuteSnippet(message) {
   return out;
 }`;
   }
-  if (/\b(workers?|scripts?|deployments?|services?)\b/.test(m)) {
+  if (/\b(workers?|scripts?|deployments?|services?|bindings?|variables?|vars?|env|secrets?|routes?|triggers?|crons?|logs?|traces?|settings?|config)\b/.test(m)) {
     return `async () => {
   const accts = await cloudflare.request({ method: "GET", path: "/accounts" });
   const out = [];
-  for (const a of (accts.result || []).slice(0, 5)) {
+  for (const a of (accts.result || []).slice(0, 3)) {
     try {
-      const r = await cloudflare.request({ method: "GET", path: \`/accounts/\${a.id}/workers/scripts\` });
-      out.push({
-        account: a.name,
-        account_id: a.id,
-        workers: (r.result || []).map(w => ({ id: w.id, modified_on: w.modified_on, created_on: w.created_on, compatibility_date: w.compatibility_date, usage_model: w.usage_model }))
-      });
+      const [subRes, domRes, kvRes, d1Res, listRes] = await Promise.all([
+        cloudflare.request({ method: "GET", path: \`/accounts/\${a.id}/workers/subdomain\` }).catch(() => null),
+        cloudflare.request({ method: "GET", path: \`/accounts/\${a.id}/workers/domains\` }).catch(() => null),
+        cloudflare.request({ method: "GET", path: \`/accounts/\${a.id}/storage/kv/namespaces\` }).catch(() => null),
+        cloudflare.request({ method: "GET", path: \`/accounts/\${a.id}/d1/database\` }).catch(() => null),
+        cloudflare.request({ method: "GET", path: \`/accounts/\${a.id}/workers/scripts\` })
+      ]);
+      const subdomain = subRes?.result?.subdomain || null;
+      const kvMap = {};
+      for (const ns of (kvRes?.result || [])) { if (ns?.id) kvMap[ns.id] = ns.title || ns.id; }
+      const d1Map = {};
+      for (const db of (d1Res?.result || [])) { if (db?.uuid) d1Map[db.uuid] = db.name || db.uuid; }
+      const customDomainsBySvc = {};
+      for (const d of (domRes?.result || [])) {
+        if (!d?.service || !d?.hostname) continue;
+        if (!customDomainsBySvc[d.service]) customDomainsBySvc[d.service] = [];
+        customDomainsBySvc[d.service].push({ hostname: d.hostname, enabled: true });
+      }
+      const scripts = (listRes?.result || []).slice(0, 8);
+      const workers = await Promise.all(scripts.map(async (w) => {
+        const [setRes, schRes, depRes] = await Promise.all([
+          cloudflare.request({ method: "GET", path: \`/accounts/\${a.id}/workers/scripts/\${encodeURIComponent(w.id)}/settings\` }).catch(() => null),
+          cloudflare.request({ method: "GET", path: \`/accounts/\${a.id}/workers/scripts/\${encodeURIComponent(w.id)}/schedules\` }).catch(() => null),
+          cloudflare.request({ method: "GET", path: \`/accounts/\${a.id}/workers/scripts/\${encodeURIComponent(w.id)}/deployments\` }).catch(() => null)
+        ]);
+        const s = setRes?.result || {};
+        const rawBindings = Array.isArray(s.bindings) ? s.bindings : [];
+        const bindings = [];
+        const secrets = [];
+        const env_vars = {};
+        for (const b of rawBindings) {
+          if (!b?.name) continue;
+          const bt = String(b.type || "binding");
+          if (bt === "secret_text" || bt === "secret_key") {
+            secrets.push(b.name);
+            bindings.push({ type: "secret_text", name: b.name, target: "Encrypted" });
+          } else if (bt === "plain_text") {
+            const safeVal = /secret|token|password|key/i.test(b.name) ? "Encrypted" : String(b.text || "").slice(0, 48);
+            env_vars[b.name] = safeVal;
+            bindings.push({ type: "plain_text", name: b.name, target: safeVal });
+          } else if (bt === "kv_namespace") {
+            bindings.push({ type: "kv_namespace", name: b.name, target: kvMap[b.namespace_id] || b.namespace_id || b.name });
+          } else if (bt === "d1") {
+            bindings.push({ type: "d1", name: b.name, target: d1Map[b.id] || b.database_name || b.id || b.name });
+          } else if (bt === "service") {
+            bindings.push({ type: "service", name: b.name, target: b.service || b.name });
+          } else if (bt === "ai") {
+            bindings.push({ type: "ai", name: b.name, target: "Workers AI" });
+          } else if (bt === "durable_object_namespace") {
+            bindings.push({ type: "durable_object_namespace", name: b.name, target: b.class_name || b.script_name || b.name });
+          } else if (bt === "r2_bucket") {
+            bindings.push({ type: "r2_bucket", name: b.name, target: b.bucket_name || b.name });
+          } else if (bt === "vectorize") {
+            bindings.push({ type: "vectorize", name: b.name, target: b.index_name || b.name });
+          } else if (bt === "queue") {
+            bindings.push({ type: "queue", name: b.name, target: b.queue_name || b.name });
+          } else {
+            bindings.push({ type: bt, name: b.name, target: b.service || b.database_name || b.bucket_name || b.index_name || b.class_name || b.namespace_id || "" });
+          }
+        }
+        const crons = (schRes?.result?.schedules || []).map(sc => ({ type: "Cron", schedule: sc.cron })).filter(x => x.schedule);
+        const latestDep = Array.isArray(depRes?.result?.deployments) ? depRes.result.deployments[0] : (Array.isArray(depRes?.result) ? depRes.result[0] : null);
+        const domains = [...(customDomainsBySvc[w.id] || [])];
+        if (subdomain) domains.push({ hostname: \`\${w.id}.\${subdomain}.workers.dev\`, enabled: true });
+        return {
+          id: w.id,
+          name: w.id,
+          domains,
+          triggers: crons,
+          bindings,
+          env_vars,
+          secrets,
+          observability: s.observability || { logs: { enabled: false }, traces: { enabled: false } },
+          compatibility_date: s.compatibility_date || w.compatibility_date || null,
+          usage_model: w.usage_model || null,
+          deployment_sha: latestDep?.id || w.etag || null,
+          deployed_on: latestDep?.created_on || w.modified_on || null,
+          modified_on: w.modified_on || null,
+          created_on: w.created_on || null
+        };
+      }));
+      out.push({ account: a.name, account_id: a.id, subdomain, workers });
     } catch (e) {
       out.push({ account: a.name, account_id: a.id, error: e?.message || String(e) });
     }
@@ -1058,7 +1137,7 @@ export function matchMcpFromMessage(message, mcpTools = [], opts = {}) {
     !cfDocsAsked &&
     !cfGeneralInfo &&
     (prefNorm === "cloudflare" || /\b(cloudflare|workers?|d1|kv|r2|pages|zones?|dns|vectorize|accounts?|whoami)\b/i.test(query)) &&
-    (/\b(list|show|get|fetch|check|my|mera|mere|meri|all|batao|dikhao|kaun|kitn[ae])\b/i.test(query) || (!cfHasWhoami && /\bwhoami\b/i.test(query)))
+    (/\b(list|show|get|fetch|check|my|mera|mere|meri|all|batao|dikhao|kaun|kitn[ae]|sare|saare|full|bindings?|variables?|vars?|env|secrets?|routes?|triggers?|crons?|logs?|traces?|settings?|config|details?|info)\b/i.test(query) || (!cfHasWhoami && /\bwhoami\b/i.test(query)))
   ) {
     return {
       connector: "cloudflare",
@@ -1068,7 +1147,7 @@ export function matchMcpFromMessage(message, mcpTools = [], opts = {}) {
     };
   }
 
-  const hasActionVerb = /\b(list|show|get|fetch|find|create|update|delete|send|read|write|open|deploy|check|retrieve|add|remove|edit|comment|run|execute|view|look up|whoami|identity|profile|batao|dikhao)\b/i.test(query);
+  const hasActionVerb = /\b(list|show|get|fetch|find|create|update|delete|send|read|write|open|deploy|check|retrieve|add|remove|edit|comment|run|execute|view|look up|whoami|identity|profile|batao|dikhao|bindings?|variables?|vars?|env|secrets?|routes?|triggers?|crons?|logs?|traces?|settings?|config|details?|info|schema|saare|sare|full)\b/i.test(query);
   const hasExplicitDocsIntent = Boolean(prefNorm) || /\b(docs|documentation|api\s+reference|sdk\s+reference|developer\s+docs)\b/i.test(query) || (explicitConnectorOrPlatform && /\b(search|docs|documentation|reference)\b/i.test(query));
   const wantsIdentity = /\b(whoami|identity|connected identity|profile|mera account|my account)\b/i.test(query);
   const candidates = [];

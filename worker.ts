@@ -8436,10 +8436,25 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
       // PHASE_B_DAY35 - stream path MCP force-route parity with non-stream
       try {
         const _explicitMcpRaw = String(options.mcpConnector || "").trim();
-        const _explicitMcpId = _explicitMcpRaw ? _explicitMcpRaw.replace(/^custom:/i, "custom/") : "";
-        const _explicitMcpLabel = String(options.mcpConnectorName || "").trim();
+        let _explicitMcpId = _explicitMcpRaw ? _explicitMcpRaw.replace(/^custom:/i, "custom/") : "";
+        let _explicitMcpLabel = String(options.mcpConnectorName || "").trim();
         const _isAuthVerifyMsg = !_explicitMcpId && !_preIsWebSearchReq && /\b(maine|i(?:'ve| have)?|just|abhi)\s+(?:authorize|authorise|connect)\w*|\b(?:authorize|authorise)\s+(?:kar\s*diya|ho\s*gaya|done|complete\w*)\b|\bcheck\s+(?:connection|mcp\s+status)\b/i.test(_preMsgLower);
-        const _hasRealAccountIntent = Boolean(_explicitMcpId) || /\b(mcp|connector|whoami|identity|(?:my|mera)\s+(?:[a-z0-9._-]+\s+)?account|mere\s+(?:[a-z0-9._-]+\s+)?(?:account|repos?|repositories|workers?|scripts?|sites?|zones?|domains?|dns|records?|buckets?|namespaces?|vectorize|issues?|tasks?|projects?|pages?|designs?|invoices?|deploys?|deployments?|kv|d1|r2|databases?|tables?|channels?|emails?|inbox|drive|calendar|bugs?|errors?)|meri\s+(?:[a-z0-9._-]+\s+)?(?:repos?|repositories|sites?|zones?|domains?|issues?|tasks?|projects?|pages?|designs?|invoices?|tables?|channels?|emails?|drive|calendar)|my\s+(?:[a-z0-9._-]+\s+)?(?:account|repos?|repositories|workers?|scripts?|sites?|zones?|domains?|dns|records?|buckets?|namespaces?|vectorize|issues?|tasks?|projects?|pages?|designs?|invoices?|deploys?|deployments?|kv|d1|r2|databases?|tables?|channels?|emails?|inbox|drive|calendar|bugs?|errors?)|connected|am\s+i\s+connected|is\s+\w+\s+connected|authorize|authorise|access\s+kar|check\s+connection|developer\s+docs|api\s+reference)\b/i.test(_preMsgLower);
+        const _isDetailFollowUp = /\b(bindings?|variables?|vars?|env\s*vars?|secrets?|routes?|triggers?|crons?|logs?|traces?|settings?|configs?|schemas?|webhooks?|endpoints?|metadata|fields?|columns?|permissions?|members?|full\s+info|poori\s+info|puri\s+info|saari\s+info|sari\s+info|zyada\s+info|itana\s+hi|itna\s+hi|aur\s+detail\w*|aur\s+info|aur\s+batao|more\s+detail\w*|deep\s+detail\w*|full\s+config|architecture|full\s+map)\b/i.test(_preMsgLower);
+        let _hasRealAccountIntent = Boolean(_explicitMcpId) || /\b(mcp|connector|whoami|identity|bindings?|variables?|env\s*vars?|routes?|triggers?|crons?|observability|(?:my|mera)\s+(?:[a-z0-9._-]+\s+)?account|mere\s+(?:[a-z0-9._-]+\s+)?(?:account|repos?|repositories|workers?|scripts?|sites?|zones?|domains?|dns|records?|buckets?|namespaces?|vectorize|issues?|tasks?|projects?|pages?|designs?|invoices?|deploys?|deployments?|kv|d1|r2|databases?|tables?|channels?|emails?|inbox|drive|calendar|bugs?|errors?)|meri\s+(?:[a-z0-9._-]+\s+)?(?:repos?|repositories|sites?|zones?|domains?|issues?|tasks?|projects?|pages?|designs?|invoices?|tables?|channels?|emails?|drive|calendar)|my\s+(?:[a-z0-9._-]+\s+)?(?:account|repos?|repositories|workers?|scripts?|sites?|zones?|domains?|dns|records?|buckets?|namespaces?|vectorize|issues?|tasks?|projects?|pages?|designs?|invoices?|deploys?|deployments?|kv|d1|r2|databases?|tables?|channels?|emails?|inbox|drive|calendar|bugs?|errors?)|connected|am\s+i\s+connected|is\s+\w+\s+connected|authorize|authorise|access\s+kar|check\s+connection|developer\s+docs|api\s+reference)\b/i.test(_preMsgLower);
+        // Remember last active connector in this session so follow-ups ("sare bindings variables ke sath do") stay grounded in live MCP data!
+        if (!_explicitMcpId && _isDetailFollowUp && userId && userId !== "anonymous" && sessionId && env2?.KV) {
+          try {
+            const _lastRaw = await env2.KV.get("last_mcp:" + userId + ":" + sessionId);
+            if (_lastRaw) {
+              const _last = JSON.parse(_lastRaw);
+              if (_last?.connector) {
+                _explicitMcpId = String(_last.connector);
+                if (_last.name && !_explicitMcpLabel) _explicitMcpLabel = String(_last.name);
+                _hasRealAccountIntent = true;
+              }
+            }
+          } catch {}
+        }
         const _needsMcpLookup = Boolean(_explicitMcpId) || (!_preSkipRouters && !_preIsPureCode && !_preIsWebSearchReq && (_isAuthVerifyMsg || _hasRealAccountIntent));
         if (_needsMcpLookup && userId && userId !== "anonymous" && typeof loadMcpToolsForUser === "function" && typeof matchMcpFromMessage === "function" && typeof callMcpTool === "function") {
           const _mcpPatterns = [
@@ -8679,12 +8694,31 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
               });
               return;
             }
+            if (userId !== "anonymous" && sessionId && env2?.KV) {
+              try {
+                await env2.KV.put(
+                  "last_mcp:" + userId + ":" + sessionId,
+                  JSON.stringify({ connector: forcedMcp.connector, name: cname, tool: targetTool, ts: Date.now() }),
+                  { expirationTtl: 7200 }
+                );
+              } catch {}
+            }
+            let streamConnectorVisual = null;
+            try {
+              streamConnectorVisual = buildConnectorVisual({
+                connector: forcedMcp.connector,
+                connectorName: cname,
+                tool: targetTool,
+                data: mcpResult?.data !== undefined ? mcpResult.data : mcpResult,
+                userMessage: message
+              });
+            } catch {}
             const answerPrompt = typeof buildMcpAnswerPrompt === "function"
-              ? buildMcpAnswerPrompt(message, forcedMcp.connector, targetTool, mcpResult)
+              ? buildMcpAnswerPrompt(message, forcedMcp.connector, targetTool, mcpResult, { hasVisualCard: Boolean(streamConnectorVisual) })
               : ("User: " + message + "\nMCP " + forcedMcp.connector + "." + targetTool + " data:\n" + JSON.stringify(mcpResult).substring(0, 8000));
             let natural = null;
             try {
-              const aiOut = await callGeminiOrGroq(answerPrompt, [{ role: "user", content: answerPrompt }], { temperature: 0.4, maxTokens: 4096, fast: true, useWebSearch: false });
+              const aiOut = await callGeminiOrGroq(answerPrompt, [{ role: "user", content: answerPrompt }], { temperature: 0.35, maxTokens: 4096, fast: true, useWebSearch: false });
               natural = (aiOut && (aiOut.result || aiOut.text)) || null;
             } catch (e) {
               console.error("stream mcp answer", e && e.message);
@@ -8703,16 +8737,6 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
             const streamMcpSources = (typeof extractMcpSourcesFromResult === "function")
               ? extractMcpSourcesFromResult(mcpResult, 8)
               : [];
-            let streamConnectorVisual = null;
-            try {
-              streamConnectorVisual = buildConnectorVisual({
-                connector: forcedMcp.connector,
-                connectorName: String(forcedMcp.connector_name || forcedMcp.connector || "").replace(/^custom\//i, ""),
-                tool: targetTool,
-                data: mcpResult?.data !== undefined ? mcpResult.data : mcpResult,
-                userMessage: message
-              });
-            } catch {}
             ultra.done(natural, {
               intent: "execute_mcp",
               thinking_steps: steps,
@@ -13136,7 +13160,21 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
       return new Response(JSON.stringify({ response: msg, thinking_steps: steps, intent: "execute_mcp", mcp: { connector, tool: toolName, result: mcpResult }, model: "mcp", presentation: buildPresentationHint(msg, [], null, []), sources: [], relatedQuestions: [], searchPerformed: false, latency: Date.now() - startTime, streamingAvailable: true, conversationId: typeof conversationId !== "undefined" ? conversationId : null, ...buildSchemaV2Meta(auth, _snap.usage) }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
     }
     const combinedData = mcpTrace.length > 1 ? mcpTrace.map((t) => ({ connector: t.connector, tool: t.tool, success: t.success, data: t.result?.data !== undefined ? t.result.data : t.result })) : (mcpResult.data !== undefined ? mcpResult.data : mcpResult);
-    const answerPrompt = typeof buildMcpAnswerPrompt === "function" ? buildMcpAnswerPrompt(message, connector, mcpTrace.length > 1 ? mcpTrace.map((t) => t.tool).join(" → ") : toolName, combinedData) : ("User: " + message + "\nMCP: " + JSON.stringify(combinedData).substring(0, 12000));
+    const niceConnName = MCP_GATEWAY_CONNECTORS?.[connector]?.shortName || MCP_GATEWAY_CONNECTORS?.[connector]?.name?.replace(/\s*(API\s*)?MCP$/i, "") || String(connector || "").replace(/^custom\//i, "");
+    if (auth.userId && auth.userId !== "anonymous" && sessionId && env2?.KV) {
+      try {
+        await env2.KV.put(
+          "last_mcp:" + auth.userId + ":" + sessionId,
+          JSON.stringify({ connector, name: niceConnName, tool: toolName, ts: Date.now() }),
+          { expirationTtl: 7200 }
+        );
+      } catch {}
+    }
+    let connectorVisual = null;
+    try {
+      connectorVisual = buildConnectorVisual({ connector, connectorName: niceConnName, tool: toolName, data: combinedData, userMessage: message });
+    } catch {}
+    const answerPrompt = typeof buildMcpAnswerPrompt === "function" ? buildMcpAnswerPrompt(message, connector, mcpTrace.length > 1 ? mcpTrace.map((t) => t.tool).join(" → ") : toolName, combinedData, { hasVisualCard: Boolean(connectorVisual) }) : ("User: " + message + "\nMCP: " + JSON.stringify(combinedData).substring(0, 12000));
     let natural = null;
     try {
       const aiOut = await callGeminiOrGroq(answerPrompt, [{ role: "user", content: answerPrompt }], { temperature: 0.3, maxTokens: 2500, useWebSearch: false });
@@ -13146,10 +13184,6 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     await addMessage(env2, ip, auth.userId, sessionId, message, natural, false);
     const _snap = await getUsageSnapshot2026(env2, auth.userId);
     const mcpSources = (typeof extractMcpSourcesFromResult === "function") ? extractMcpSourcesFromResult({ data: combinedData }, 8) : [];
-    let connectorVisual = null;
-    try {
-      connectorVisual = buildConnectorVisual({ connector, connectorName: String(connector || "").replace(/^custom\//i, ""), tool: toolName, data: combinedData, userMessage: message });
-    } catch {}
     return new Response(JSON.stringify({ response: natural, thinking_steps: steps, intent: "execute_mcp", mcp: { connector, tool: toolName, result: mcpResult, steps: mcpTrace.length }, ...(connectorVisual ? { connectorVisual } : {}), model: "mcp+llm", presentation: buildPresentationHint(natural, mcpSources, null, []), sources: mcpSources, relatedQuestions: [], searchPerformed: false, latency: Date.now() - startTime, streamingAvailable: true, conversationId: typeof conversationId !== "undefined" ? conversationId : null, ...buildSchemaV2Meta(auth, _snap.usage) }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   }
   const chatIsDiscovery = (thinking.action === "general_chat" || thinking.action === "web_search") && isCapabilityDiscoveryQuestion(message);

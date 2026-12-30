@@ -262,6 +262,8 @@ function detectPrimaryArtifact(content: string): ArtifactPayload | null {
     const code = m[2] || "";
     const lines = code.split("\n").length;
     const isRich = lang === "html" || lang === "svg" || lang === "jsx" || lang === "tsx";
+    const isPlainTree = (!lang || lang === "text" || lang === "txt" || lang === "plaintext" || lang === "ascii") && (lines < 32 || /[├└│]/.test(code));
+    if (isPlainTree) continue;
     if ((isRich && lines >= 8) || lines >= 16) {
       if (!best || code.length > best.code.length) {
         best = { lang, code };
