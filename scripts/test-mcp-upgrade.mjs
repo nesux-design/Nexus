@@ -7,7 +7,9 @@ import {
   MCP_GATEWAY_CONNECTORS,
   normalizeMcpResult,
   buildMcpAnswerPrompt,
+  matchMcpFromMessage,
   listMcpTools,
+  loadMcpToolsForUser,
   callMcpTool,
   listMcpResources,
   listMcpPrompts,
@@ -181,6 +183,60 @@ test("every catalog MCP connector loads tools through its correctly scoped gatew
     seen,
     Object.keys(MCP_GATEWAY_CONNECTORS).map((id) => `/gateway/${encodeURIComponent(id)}/tools`)
   );
+});
+
+test("connected custom MCP tools are discovered for chat and retain their connector identity", async () => {
+  const seen = [];
+  const env = {
+    NEXUS_INTERNAL_AUTH_SECRET: "test-secret",
+    NEXUS_MCP_SERVER: {
+      async fetch(url) {
+        const path = new URL(url).pathname;
+        seen.push(path);
+        if (path === "/connectors") {
+          return Response.json({ connectors: [{ id: "github", connected: true }] });
+        }
+        if (path === "/custom-mcp") {
+          return Response.json({
+            connectors: [{
+              id: "firecrawl-123",
+              name: "Firecrawl",
+              url: "https://mcp.firecrawl.dev/mcp",
+              authMode: "api_key",
+              connected: true
+            }]
+          });
+        }
+        if (path === "/gateway/custom/firecrawl-123/tools") {
+          return Response.json({
+            tools: [{
+              name: "firecrawl_scrape",
+              description: "Crawl or scrape a website and extract its page content.",
+              inputSchema: { type: "object", properties: { url: { type: "string" } }, required: ["url"] }
+            }]
+          });
+        }
+        if (path === "/gateway/github/tools") {
+          return Response.json({ tools: [{ name: "search_repositories", description: "Search repositories" }] });
+        }
+        return new Response("Not found", { status: 404 });
+      }
+    }
+  };
+
+  const pack = await loadMcpToolsForUser(env, "u1", { limit: 2, message: "crawl this website" });
+  assert.deepEqual(pack.connectors, ["custom/firecrawl-123", "github"]);
+  const firecrawlTool = pack.tools.find((tool) => tool.connector === "custom/firecrawl-123");
+  assert.equal(firecrawlTool?.connectorName, "Firecrawl");
+  const firecrawlDecl = pack.decls.find((decl) => pack.nameMap[decl.name]?.connector === "custom/firecrawl-123");
+  assert.deepEqual(pack.nameMap[firecrawlDecl?.name], {
+    connector: "custom/firecrawl-123",
+    tool: "firecrawl_scrape"
+  });
+  const matched = matchMcpFromMessage("Use Firecrawl to scrape this URL", pack.tools);
+  assert.equal(matched?.connector, "custom/firecrawl-123");
+  assert.equal(matched?.name, "firecrawl_scrape");
+  assert.ok(seen.includes("/gateway/custom/firecrawl-123/tools"));
 });
 
 test("every built-in MCP connector has a bundled first-party logo", async () => {

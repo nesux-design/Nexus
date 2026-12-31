@@ -4,7 +4,7 @@ import {
   Eye, EyeOff, FileText, KeyRound, Lock, MessageSquare, Phone, Play, Plug, Plus,
   RefreshCw, Search, ShieldAlert, ShieldCheck, Sparkles, Tag, Trash2, Unplug, User, Users, Wrench, X, Zap
 } from "lucide-react";
-import { api } from "../lib/api";
+import { api, copyText } from "../lib/api";
 import { requestConfirm } from "../lib/confirm";
 import type { ToastFn } from "../lib/types";
 import { ConnectorLogo } from "../components/ConnectorLogo";
@@ -28,6 +28,71 @@ const CATEGORIES = [
   { id: "crm", label: "CRM & Billing" },
   { id: "search", label: "Search & AI" },
   { id: "automation", label: "Automation" }
+];
+
+interface McpPreset {
+  name: string;
+  endpoint: string | null;
+  packageName?: string;
+  packageCommand?: string | null;
+  secret?: string;
+  authType?: "api_key";
+  header?: string;
+  description: string;
+}
+
+const MCP_PRESETS: McpPreset[] = [
+  {
+    name: "Perplexity",
+    endpoint: null,
+    packageName: "@perplexity-ai/mcp-server",
+    packageCommand: "npx -y @perplexity-ai/mcp-server",
+    secret: "PERPLEXITY_API_KEY",
+    description: "Live web search and citation-backed research. Official package setup; remote/OAuth endpoint is not assumed."
+  },
+  {
+    name: "Firecrawl",
+    endpoint: "https://mcp.firecrawl.dev/v2/mcp",
+    authType: "api_key",
+    header: "Authorization",
+    secret: "FIRECRAWL_API_KEY",
+    description: "Crawl, scrape, map, and extract structured web content."
+  },
+  {
+    name: "Playwright",
+    endpoint: null,
+    packageName: "@playwright/mcp",
+    packageCommand: "npx -y @playwright/mcp@latest",
+    description: "Browser navigation, snapshots, clicks, forms, and visual testing."
+  },
+  {
+    name: "Chrome DevTools",
+    endpoint: null,
+    packageName: "chrome-devtools-mcp",
+    packageCommand: "npx -y chrome-devtools-mcp@latest",
+    description: "Inspect performance, console, DOM, network, and browser runtime state."
+  },
+  {
+    name: "shadcn/ui",
+    endpoint: null,
+    packageName: "shadcn",
+    packageCommand: "npx shadcn@latest mcp init",
+    description: "Install and compose registry-backed shadcn UI components."
+  },
+  {
+    name: "21st.dev",
+    endpoint: null,
+    packageName: "21st-dev",
+    packageCommand: null,
+    description: "Designer-quality React components. Paste a verified HTTPS MCP endpoint if your provider exposes one."
+  },
+  {
+    name: "Higgsfield",
+    endpoint: null,
+    packageName: "higgsfield",
+    packageCommand: null,
+    description: "AI image and video workflows. Paste a verified HTTPS MCP endpoint or provide the provider package bridge."
+  }
 ];
 
 const BUILTIN_SHORT: Record<string, string> = {
@@ -59,6 +124,7 @@ const BUILTIN_SHORT: Record<string, string> = {
   youcom: "You.com",
   tinyfish: "TinyFish",
   tinyfishApi: "TinyFish API",
+  firecrawl: "Firecrawl",
   twitter: "X (Twitter)",
   zoom: "Zoom",
   salesforce: "Salesforce",
@@ -1156,6 +1222,67 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
 
         {tab === "custom" && (
           <div className="nx-col" style={{ gap: 16 }}>
+            <div className="nx-panel" style={{ gap: 12 }}>
+              <div className="nx-row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+                <div>
+                  <h3 style={{ margin: 0, display: "flex", alignItems: "center", gap: 7 }}>
+                    <Sparkles size={15} color="var(--accent)" /> Popular MCP Presets
+                  </h3>
+                  <div className="nx-muted" style={{ fontSize: 12, marginTop: 4 }}>
+                    Remote presets fill the secure HTTPS form. Package presets copy the official local MCP command for a Claude-style MCP bridge.
+                  </div>
+                </div>
+              </div>
+              <div className="nx-grid-3">
+                {MCP_PRESETS.map((preset) => (
+                  <div className="nx-item-card" key={preset.name}>
+                    <div className="nx-row" style={{ justifyContent: "space-between", gap: 8 }}>
+                      <strong style={{ fontSize: 13 }}>{preset.name}</strong>
+                      {preset.endpoint ? (
+                        <button
+                          className="nx-btn sm"
+                          onClick={() => {
+                            setCName(preset.name);
+                            setCUrl(preset.endpoint || "");
+                            setCAuthType(preset.authType === "api_key" ? "api_key" : "auto");
+                            setCAuthHeader(preset.header || "X-API-Key");
+                            setCAuthVal("");
+                            toast(`${preset.name} endpoint added to the form`, "ok");
+                          }}
+                        >
+                          <Plus size={12} /> Use
+                        </button>
+                      ) : preset.packageCommand ? (
+                        <button
+                          className="nx-btn sm"
+                          onClick={async () => {
+                            await copyText(preset.packageCommand || "");
+                            toast(`${preset.name} MCP command copied`, "ok");
+                          }}
+                        >
+                          Copy command
+                        </button>
+                      ) : (
+                        <button
+                          className="nx-btn sm"
+                          onClick={() => {
+                            setCName(preset.name);
+                            setCUrl("");
+                            setCAuthType("none");
+                            toast(`Enter ${preset.name}'s verified remote MCP URL`, "info");
+                          }}
+                        >
+                          Configure
+                        </button>
+                      )}
+                    </div>
+                    <div className="nx-muted" style={{ fontSize: 12, lineHeight: 1.42, marginTop: 7 }}>{preset.description}</div>
+                    {preset.secret && <div className="nx-badge" style={{ marginTop: 8 }}>{preset.secret}</div>}
+                  </div>
+                ))}
+              </div>
+            </div>
+
             <div className="nx-panel" style={{ gap: 10 }}>
               <div className="nx-row-nowrap" style={{ gap: 8 }}>
                 <Zap size={15} color="var(--accent)" />
