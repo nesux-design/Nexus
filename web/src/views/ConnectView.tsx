@@ -43,10 +43,12 @@ interface McpPreset {
 const MCP_PRESETS: McpPreset[] = [
   {
     name: "Perplexity",
-    endpoint: null,
+    endpoint: "https://api.perplexity.ai/mcp",
     secret: "PERPLEXITY_API_KEY",
-    description: "Official local MCP package. Cloudflare remote authorization is unavailable until a hosted endpoint is verified.",
-    available: "local"
+    authType: "api_key",
+    header: "Authorization",
+    description: "Official hosted Streamable HTTP MCP for search, citations, page context, research and reasoning.",
+    available: "remote"
   },
   {
     name: "Firecrawl",
@@ -77,9 +79,11 @@ const MCP_PRESETS: McpPreset[] = [
   },
   {
     name: "21st.dev",
-    endpoint: null,
-    description: "Designer-quality React components. No public OAuth or remote MCP endpoint is assumed.",
-    available: "verify"
+    endpoint: "https://21st.dev/api/mcp",
+    description: "Official UI MCP for component discovery, design canvases, taste, publishing and UI checks.",
+    authType: "api_key",
+    header: "x-api-key",
+    available: "remote"
   },
   {
     name: "Higgsfield",
@@ -119,6 +123,8 @@ const BUILTIN_SHORT: Record<string, string> = {
   tinyfish: "TinyFish",
   tinyfishApi: "TinyFish API",
   firecrawl: "Firecrawl",
+  perplexity: "Perplexity",
+  twentyFirst: "21st.dev",
   twitter: "X (Twitter)",
   zoom: "Zoom",
   salesforce: "Salesforce",
@@ -390,7 +396,7 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
   const [addingCustom, setAddingCustom] = useState(false);
 
   // Custom MCP edit-credentials modal
-  const [credEdit, setCredEdit] = useState<{ id: string; name: string } | null>(null);
+  const [credEdit, setCredEdit] = useState<{ id: string; name: string; kind?: "custom" | "builtin" } | null>(null);
   // Friendly OAuth setup guidance modal (replaces raw oauth_start_failed toasts)
   const [setupModal, setSetupModal] = useState<{ name: string; reason: string; hint?: string } | null>(null);
   const [credType, setCredType] = useState<"bearer" | "api_key" | "header">("bearer");
@@ -971,6 +977,18 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
 
   const saveCredEdit = async () => {
     if (!credEdit || !credVal.trim()) return toast("Enter token or API key", "err");
+    if (credEdit.kind === "builtin") {
+      const d = await api({ action: "mcp_connector_credentials", id: credEdit.id, apiKey: credVal.trim() });
+      if (d?.success !== false) {
+        toast(`Connected ${credEdit.name}`, "ok");
+        setCredEdit(null);
+        setCredVal("");
+        void loadMcp();
+      } else {
+        toast(d?.error || "Failed to save credentials", "err");
+      }
+      return;
+    }
     const auth = credType === "bearer"
       ? { type: "bearer", token: credVal.trim() }
       : credType === "api_key"
@@ -1203,13 +1221,40 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                           </button>
                         ) : (
                           <>
-                            <button
-                              className="nx-btn sm primary"
-                              disabled={busyId === id}
-                              onClick={() => void startMcpOAuth(c)}
-                            >
-                              <ExternalLink size={12} /> {busyId === id ? "Opening…" : "Connect"}
-                            </button>
+                            {id === "twentyFirst" && (
+                              <button
+                                className="nx-btn sm"
+                                onClick={() => {
+                                  setCredEdit({ id, name, kind: "builtin" });
+                                  setCredType("api_key");
+                                  setCredHeader("x-api-key");
+                                  setCredVal("");
+                                }}
+                              >
+                                <KeyRound size={12} /> Add API Key
+                              </button>
+                            )}
+                            {c.auth === "api-key" ? (
+                              <button
+                                className="nx-btn sm primary"
+                                onClick={() => {
+                                  setCredEdit({ id, name, kind: "builtin" });
+                                  setCredType("api_key");
+                                  setCredHeader(c.id === "perplexity" ? "Authorization" : (c.id === "firecrawl" ? "Authorization" : "X-API-Key"));
+                                  setCredVal("");
+                                }}
+                              >
+                                <KeyRound size={12} /> Add API Key
+                              </button>
+                            ) : (
+                              <button
+                                className="nx-btn sm primary"
+                                disabled={busyId === id}
+                                onClick={() => void startMcpOAuth(c)}
+                              >
+                                <ExternalLink size={12} /> {busyId === id ? "Opening…" : "Connect"}
+                              </button>
+                            )}
                             <button className="nx-btn sm" onClick={() => void openToolsModal(id, name, false)}>
                               <Wrench size={12} /> Inspect
                             </button>

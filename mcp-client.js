@@ -1306,6 +1306,19 @@ export async function addCustomMcp(env, userId, { url, mcpUrl, name, headers, au
   return { success: true, ...(r.data || {}) };
 }
 
+export async function setMcpConnectorCredentials(env, userId, connectorId, apiKey) {
+  const id = String(connectorId || "").trim();
+  const key = String(apiKey || "").trim();
+  if (!id) return { success: false, error: "connectorId required" };
+  if (!key) return { success: false, error: "apiKey required" };
+  const r = await mcpGatewayFetch(env, userId, `/connectors/${encodeURIComponent(id)}/credentials`, {
+    method: "POST",
+    body: { apiKey: key }
+  });
+  if (!r.ok) return { success: false, error: r.error || r.data?.error || "credentials failed", status: r.status, data: r.data };
+  return { success: true, connectorId: id, hasCredentials: true, ...(r.data || {}) };
+}
+
 export async function setCustomMcpCredentials(env, userId, connectorId, credentials = {}) {
   const id = String(connectorId || "").trim();
   if (!id) return { success: false, error: "connectorId required" };

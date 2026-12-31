@@ -75,6 +75,8 @@ const EXTRA_SVG_LOGOS: Record<string, { bg: string; svg: string }> = {
 };
 
 const ALIAS_MAP: Record<string, string> = {
+  twentyfirst: "21stdev",
+  twentyfirstdev: "21stdev",
   perplexityai: "perplexity",
   perplexity: "perplexity",
   firecrawl: "firecrawl",

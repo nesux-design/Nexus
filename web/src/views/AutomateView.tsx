@@ -184,6 +184,7 @@ export function AutomateView({
   const [skOut, setSkOut] = useState<{ name: string; text: string } | null>(null);
   const [skErr, setSkErr] = useState<string | null>(null);
   const [skImportBusy, setSkImportBusy] = useState(false);
+  const [skSearch, setSkSearch] = useState("");
 
   // Specialist Agents (8 built-in)
   const [agents, setAgents] = useState<SpecialistAgent[]>([]);
@@ -573,6 +574,15 @@ export function AutomateView({
                   </h3>
                   <div className="nx-muted" style={{ fontSize: 12, marginTop: 4 }}>100 reusable Claude-style slash skills, namespaced for NEXUS.</div>
                 </div>
+                <div className="nx-row" style={{ gap: 6 }}>
+                  <input
+                    className="nx-input"
+                    style={{ width: 160, height: 32 }}
+                    value={skSearch}
+                    onChange={(event) => setSkSearch(event.target.value)}
+                    placeholder="Search library…"
+                    aria-label="Search skill library"
+                  />
                 <label className="nx-btn sm" style={{ cursor: skImportBusy ? "wait" : "pointer", opacity: skImportBusy ? 0.7 : 1 }}>
                   <Upload size={12} /> {skImportBusy ? "Importing…" : "Import Skills"}
                   <input
@@ -588,13 +598,19 @@ export function AutomateView({
                   />
                 </label>
               </div>
+              </div>
               <div className="nx-muted" style={{ fontSize: 11.5 }}>Supports SKILL.md, Markdown, text, JSON, JSON bundles, and ZIP archives up to 20 MB. ZIP imports up to 100 skill files.</div>
               <div className="nx-grid-3" style={{ maxHeight: 360, overflowY: "auto", paddingRight: 4 }}>
-                {SKILL_LIBRARY.map((skill) => (
+                {SKILL_LIBRARY.filter((skill) =>
+                  !skSearch.trim() ||
+                  `${skill.name} ${skill.description} ${skill.slashCommand}`.toLowerCase().includes(skSearch.trim().toLowerCase())
+                ).map((skill) => (
                   <div className="nx-item-card" key={skill.slashCommand}>
                     <div className="nx-row" style={{ justifyContent: "space-between", gap: 8 }}>
                       <div style={{ minWidth: 0 }}>
-                        <strong style={{ fontSize: 13 }}>{skill.name}</strong>
+                        <strong style={{ fontSize: 13, display: "flex", alignItems: "center", gap: 6 }}>
+                          <Sparkles size={12} color="var(--accent)" /> {skill.name}
+                        </strong>
                         <div className="nx-muted" style={{ fontSize: 11.5, marginTop: 3 }}>/{skill.slashCommand}</div>
                       </div>
                       <button
@@ -615,14 +631,31 @@ export function AutomateView({
             <div className="nx-panel">
               <div className="nx-row" style={{ justifyContent: "space-between" }}>
                 <h3>Saved Skills ({skills.length})</h3>
-                <button className="nx-btn sm" onClick={() => void loadSkills()}><RefreshCw size={12} /> Refresh</button>
+                <div className="nx-row" style={{ gap: 6 }}>
+                  <input
+                    className="nx-input"
+                    style={{ width: 180, height: 32 }}
+                    value={skSearch}
+                    onChange={(event) => setSkSearch(event.target.value)}
+                    placeholder="Search skills…"
+                    aria-label="Search saved skills"
+                  />
+                  <button className="nx-btn sm" onClick={() => void loadSkills()}><RefreshCw size={12} /> Refresh</button>
+                </div>
               </div>
               {skills.length > 0 ? (
                 <div className="nx-grid-2">
-                  {skills.map((s) => (
+                  {skills.filter((skill) =>
+                    !skSearch.trim() ||
+                    `${skill.name || ""} ${skill.description || ""} ${skill.slashCommand || ""}`
+                      .toLowerCase()
+                      .includes(skSearch.trim().toLowerCase())
+                  ).map((s) => (
                     <div className="nx-item-card" key={s.id}>
                       <div className="nx-row" style={{ justifyContent: "space-between" }}>
-                        <strong>{s.name}</strong>
+                        <strong style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                          <Sparkles size={12} color="var(--accent)" /> {s.name}
+                        </strong>
                         <div className="nx-row" style={{ gap: 4 }}>
                           {onRunInChat && (
                             <button className="nx-chip active" onClick={() => onRunInChat(`/${(s.slashCommand || s.id).replace(/^\//, "")} `)} title="Use this skill in Chat">

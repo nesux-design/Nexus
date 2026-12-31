@@ -174,6 +174,7 @@ import {
   listCustomMcpTools,
   callCustomMcpTool,
   setCustomMcpCredentials,
+  setMcpConnectorCredentials,
   disconnectMcpConnector,
   disconnectCustomMcp,
   getMcpConnectorStatus,
@@ -12369,6 +12370,12 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
     case "mcp_custom_add": {
       if (!auth.userId || auth.userId === "anonymous") return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
       const res = await addCustomMcp(env2, auth.userId, { url: body.url || body.mcpUrl, name: body.name, headers: body.headers, auth: body.auth, logoUrl: body.logoUrl });
+      return new Response(JSON.stringify(res), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" }, status: res && res.success ? 200 : 400 });
+    }
+    case "mcp_connector_credentials": {
+      if (!auth.userId || auth.userId === "anonymous") return apiError("USER_REQUIRED", "Valid X-User-ID required", 401);
+      const id = body.connectorId || body.id || body.connector;
+      const res = await setMcpConnectorCredentials(env2, auth.userId, id, body.apiKey || body.value || body.credential);
       return new Response(JSON.stringify(res), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" }, status: res && res.success ? 200 : 400 });
     }
     case "mcp_custom_credentials": {
