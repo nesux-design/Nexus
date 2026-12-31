@@ -1146,6 +1146,8 @@ export function App() {
                 pendingPrompt={pendingPrompt}
                 clearPendingPrompt={() => setPendingPrompt(null)}
                 onOpenConnect={() => navigate("connect")}
+                onOpenAuth={() => setShowAuthModal(true)}
+                isAuthenticated={Boolean(authUser)}
                 onOpenPlans={() => { setSettingsInitTab("plans"); navigate("settings"); }}
                 mcpRefresh={mcpRefresh}
                 onWorkspaceChanged={() => setWsRefresh((n) => n + 1)}

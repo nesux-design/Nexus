@@ -30,69 +30,6 @@ const CATEGORIES = [
   { id: "automation", label: "Automation" }
 ];
 
-interface McpPreset {
-  name: string;
-  endpoint: string | null;
-  secret?: string;
-  authType?: "api_key";
-  header?: string;
-  description: string;
-  available?: "remote" | "local" | "verify";
-}
-
-const MCP_PRESETS: McpPreset[] = [
-  {
-    name: "Perplexity",
-    endpoint: "https://api.perplexity.ai/mcp",
-    secret: "PERPLEXITY_API_KEY",
-    authType: "api_key",
-    header: "Authorization",
-    description: "Official hosted Streamable HTTP MCP for search, citations, page context, research and reasoning.",
-    available: "remote"
-  },
-  {
-    name: "Firecrawl",
-    endpoint: "https://mcp.firecrawl.dev/v2/mcp",
-    authType: "api_key",
-    header: "Authorization",
-    secret: "FIRECRAWL_API_KEY",
-    description: "Crawl, scrape, map, and extract structured web content.",
-    available: "remote"
-  },
-  {
-    name: "Playwright",
-    endpoint: null,
-    description: "Official browser automation package. Use a verified Streamable HTTP bridge for remote Cloudflare access.",
-    available: "local"
-  },
-  {
-    name: "Chrome DevTools",
-    endpoint: null,
-    description: "Official Chrome debugging package. Use a verified remote bridge before connecting.",
-    available: "local"
-  },
-  {
-    name: "shadcn/ui",
-    endpoint: null,
-    description: "Official component registry integration. Use a verified remote MCP endpoint or HTTPS bridge.",
-    available: "local"
-  },
-  {
-    name: "21st.dev",
-    endpoint: "https://21st.dev/api/mcp",
-    description: "Official UI MCP for component discovery, design canvases, taste, publishing and UI checks.",
-    authType: "api_key",
-    header: "x-api-key",
-    available: "remote"
-  },
-  {
-    name: "Higgsfield",
-    endpoint: null,
-    description: "AI image and video workflows. No public OAuth or remote MCP endpoint is assumed.",
-    available: "verify"
-  }
-];
-
 const BUILTIN_SHORT: Record<string, string> = {
   cloudflare: "Cloudflare",
   vercel: "Vercel",
@@ -778,16 +715,6 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
   const startMcpOAuth = async (c: any) => {
     const id = c.id || c.name;
     const nm = cleanName(c);
-    if (id === "firecrawl" || nm === "Firecrawl") {
-      setCName("Firecrawl");
-      setCUrl("https://mcp.firecrawl.dev/v2/mcp");
-      setCAuthType("api_key");
-      setCAuthHeader("Authorization");
-      setCAuthVal("");
-      setTab("custom");
-      toast("Enter your Firecrawl API key in Custom MCP to authorize", "ok");
-      return;
-    }
     if (c.configured === false || c.providerApprovedOnly) {
       setSetupModal({
         name: nm,
@@ -1221,13 +1148,13 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                           </button>
                         ) : (
                           <>
-                            {id === "twentyFirst" && (
+                            {(id === "twentyFirst" || id === "firecrawl") && (
                               <button
                                 className="nx-btn sm"
                                 onClick={() => {
                                   setCredEdit({ id, name, kind: "builtin" });
                                   setCredType("api_key");
-                                  setCredHeader("x-api-key");
+                                  setCredHeader(id === "twentyFirst" ? "x-api-key" : "Authorization");
                                   setCredVal("");
                                 }}
                               >
@@ -1271,58 +1198,6 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
 
         {tab === "custom" && (
           <div className="nx-col" style={{ gap: 16 }}>
-            <div className="nx-panel" style={{ gap: 12 }}>
-              <div className="nx-row" style={{ justifyContent: "space-between", alignItems: "center" }}>
-                <div>
-                  <h3 style={{ margin: 0, display: "flex", alignItems: "center", gap: 7 }}>
-                    <Sparkles size={15} color="var(--accent)" /> Popular MCP Presets
-                  </h3>
-                  <div className="nx-muted" style={{ fontSize: 12, marginTop: 4 }}>
-                    Remote presets fill the secure HTTPS form and ask for provider authorization. Local/stdout MCP packages require a verified remote bridge and are not falsely advertised as hosted connectors.
-                  </div>
-                </div>
-              </div>
-              <div className="nx-grid-3">
-                {MCP_PRESETS.map((preset) => (
-                  <div className="nx-item-card" key={preset.name}>
-                    <div className="nx-row" style={{ justifyContent: "space-between", gap: 8 }}>
-                      <strong style={{ fontSize: 13 }}>{preset.name}</strong>
-                      {preset.endpoint ? (
-                        <button
-                          className="nx-btn sm"
-                          onClick={() => {
-                            setCName(preset.name);
-                            setCUrl(preset.endpoint || "");
-                            setCAuthType(preset.authType === "api_key" ? "api_key" : "auto");
-                            setCAuthHeader(preset.header || "X-API-Key");
-                            setCAuthVal("");
-                            toast(`${preset.name} endpoint added to the form`, "ok");
-                          }}
-                        >
-                          <Plus size={12} /> Use
-                        </button>
-                      ) : (
-                        <button
-                          className="nx-btn sm"
-                          disabled
-                          onClick={() => {
-                            setCName(preset.name);
-                            setCUrl("");
-                            setCAuthType("none");
-                            toast(`Enter ${preset.name}'s verified remote MCP URL`, "info");
-                          }}
-                        >
-                          {preset.available === "verify" ? "Endpoint Needed" : "Local Package"}
-                        </button>
-                      )}
-                    </div>
-                    <div className="nx-muted" style={{ fontSize: 12, lineHeight: 1.42, marginTop: 7 }}>{preset.description}</div>
-                    {preset.secret && <div className="nx-badge" style={{ marginTop: 8 }}>{preset.secret}</div>}
-                  </div>
-                ))}
-              </div>
-            </div>
-
             <div className="nx-panel" style={{ gap: 10 }}>
               <div className="nx-row-nowrap" style={{ gap: 8 }}>
                 <Zap size={15} color="var(--accent)" />

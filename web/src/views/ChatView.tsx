@@ -50,6 +50,8 @@ interface Props {
   pendingPrompt: string | null;
   clearPendingPrompt: () => void;
   onOpenConnect?: () => void;
+  onOpenAuth?: () => void;
+  isAuthenticated?: boolean;
   mcpRefresh?: number;
   onOpenPlans?: () => void;
   onWorkspaceChanged?: () => void;
@@ -337,7 +339,8 @@ export function ChatView({
   messages, setMessages, sessionId, conversationId, setConversationId,
   temporary, setTemporary, projectId, onClearProject, onSendToStudio,
   prefs, onOpenArtifact, onChatSaved, quota = null, onRefreshQuota,
-  pendingPrompt, clearPendingPrompt, onOpenConnect, onOpenPlans, mcpRefresh = 0, onWorkspaceChanged, onBranchChat, onTelemetry, toast
+  pendingPrompt, clearPendingPrompt, onOpenConnect, onOpenAuth, isAuthenticated = false,
+  onOpenPlans, mcpRefresh = 0, onWorkspaceChanged, onBranchChat, onTelemetry, toast
 }: Props) {
   const [input, setInput] = useState("");
   const [mode, setMode] = useState<ChatMode>(prefs.defaultMode || "chat");
@@ -383,6 +386,7 @@ export function ChatView({
   const [dragOver, setDragOver] = useState(false);
   const [showScrollPill, setShowScrollPill] = useState(false);
   const [attachment, setAttachment] = useState<PendingAttachment | null>(null);
+  const [loginRequiredOpen, setLoginRequiredOpen] = useState(false);
   const [ragBusy, setRagBusy] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -765,6 +769,10 @@ export function ChatView({
 
   const sendMessage = async (rawText?: string, forceMode?: ChatMode) => {
     const activeAttachment = !rawText ? attachment : null;
+    if (activeAttachment && !isAuthenticated) {
+      setLoginRequiredOpen(true);
+      return;
+    }
     const rawInput = (rawText ?? input).trim();
     if (/^\/compact$/i.test(rawInput)) {
       if (!rawText) setInput("");
@@ -1400,6 +1408,10 @@ export function ChatView({
 
   const handleAttach = async (file?: File) => {
     if (!file) return;
+    if (!isAuthenticated) {
+      setLoginRequiredOpen(true);
+      return;
+    }
     try {
       const isImage = file.type.startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(file.name);
       if (isImage) {
@@ -2003,7 +2015,10 @@ export function ChatView({
         <div className="nx-composer-bar">
           <div className="nx-composer-tools">
             <input ref={fileRef} type="file" hidden accept="image/*,.txt,.md,.csv,.json,.js,.ts,.tsx,.jsx,.py,.html,.css,.sql,.xml,.yaml,.yml,.go,.rs,.java,.pdf" onChange={(e) => { void handleAttach(e.target.files?.[0]); e.target.value = ""; }} />
-            <button className="nx-plus-btn" title="Attach image or file" onClick={() => fileRef.current?.click()}>
+            <button className="nx-plus-btn" title="Attach image or file" onClick={() => {
+              if (!isAuthenticated) setLoginRequiredOpen(true);
+              else fileRef.current?.click();
+            }}>
               <Plus size={16} />
             </button>
             <button
@@ -2130,6 +2145,35 @@ export function ChatView({
           </div>
         </div>
       </div>
+      {loginRequiredOpen && (
+        <div
+          className="nx-modal-bg"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="nx-chat-login-title"
+          onClick={() => setLoginRequiredOpen(false)}
+        >
+          <div className="nx-modal" style={{ maxWidth: 420, gap: 16 }} onClick={(e) => e.stopPropagation()}>
+            <div className="nx-row-nowrap" style={{ justifyContent: "space-between", alignItems: "center" }}>
+              <div className="nx-row-nowrap" style={{ gap: 9, alignItems: "center" }}>
+                <span className="nx-icon-btn" style={{ color: "var(--accent)" }}><Lock size={17} /></span>
+                <strong id="nx-chat-login-title">Sign in to add files</strong>
+              </div>
+              <button type="button" className="nx-icon-btn" aria-label="Close" onClick={() => setLoginRequiredOpen(false)}><X size={15} /></button>
+            </div>
+            <p className="nx-muted" style={{ margin: 0, lineHeight: 1.55 }}>
+              You can keep chatting with text as a guest. Sign in to securely upload photos, PDFs, and other files for analysis.
+            </p>
+            <div className="nx-row" style={{ justifyContent: "flex-end", gap: 8 }}>
+              <button type="button" className="nx-btn sm" onClick={() => setLoginRequiredOpen(false)}>Continue with text</button>
+              <button type="button" className="nx-btn sm primary" onClick={() => {
+                setLoginRequiredOpen(false);
+                onOpenAuth?.();
+              }}>Sign in</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 

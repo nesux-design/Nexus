@@ -2091,6 +2091,9 @@ export function NexusAgentView({
   ━━━━━━━━━━━━━━━━━━━━━━`}
               <div className="nx-cli-banner-sub">NEXUS Agent CLI v1.0.0 · AGENT mode · /help · /login · /run</div>
             </pre>
+            <div className="nx-auth-alert subtle">
+              After installing, run <code>nexus</code> and use <code>/login</code>. Agent execution requires an eligible paid plan; local shell commands always ask for confirmation.
+            </div>
             <div className="nx-col" style={{ gap: 6 }}>
               <span className="nx-muted" style={{ fontSize: 11.8 }}>Android Termux / Linux / macOS (one-line install):</span>
               <div className="nx-cli-cmd">

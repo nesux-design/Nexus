@@ -11347,6 +11347,9 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
     case "code_help":
       return await handleCodeHelpAction(env2, auth, body);
     case "file_analysis":
+      if (!["nexus_session", "supabase_jwt"].includes(auth?.method)) {
+        return apiError("LOGIN_REQUIRED", "Sign in to upload and analyze files. Text-only chat remains available to guests.", 401);
+      }
       return await handleFileAnalysisAction(env2, auth, body);
     case "qr_generate":
       return await handleQRAction(body);
@@ -11803,6 +11806,9 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       return await handleProjectAddDoc(env2, auth, body);
     // #2 True Document/PDF RAG
     case "rag_index":
+      if (!["nexus_session", "supabase_jwt"].includes(auth?.method)) {
+        return apiError("LOGIN_REQUIRED", "Sign in to upload and index files. Text-only chat remains available to guests.", 401);
+      }
       return await handleRagIndex(env2, auth, body);
     case "rag_search":
       return await handleRagSearch(env2, auth, body);
@@ -12805,6 +12811,9 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
       }
       image = btoa(binary);
     }
+  }
+  if ((image || body.image || body.telegramAttachment || body.fileBase64) && !["nexus_session", "supabase_jwt"].includes(auth?.method)) {
+    return apiError("LOGIN_REQUIRED", "Sign in to upload and analyze files. Text-only chat remains available to guests.", 401);
   }
   if (!message || !String(message).trim()) {
     return apiError("EMPTY_MESSAGE", "message is required", 400);

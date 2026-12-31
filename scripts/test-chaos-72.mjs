@@ -280,6 +280,11 @@ test("Chaos Sandbox Guard & CLI: blocks negated/connector hijacks and emits vali
   assert.ok(cli.includes("╭────────────────╮"));
   assert.ok(cli.includes("██    ██"));
   assert.ok(cli.includes("https://nexus-a1.apikeyakhilka.workers.dev/api"));
+  assert.ok(cli.includes('action: "auth_login"'));
+  assert.ok(cli.includes('action: "nexus_agent_status"'));
+  assert.ok(cli.includes('action: "nexus_agent_run"'));
+  assert.ok(cli.includes('input === "/mcp list"'));
+  assert.ok(cli.includes("Run this shell command locally? [y/N]"));
   const sh = renderNexusInstallSh("https://nexus-a1.apikeyakhilka.workers.dev");
   assert.ok(sh.includes("/cli/nexus.mjs"));
   assert.ok(sh.includes("╭────────────────╮"));
