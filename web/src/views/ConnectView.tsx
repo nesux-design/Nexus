@@ -1032,7 +1032,9 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                             <div className="nx-app-card-desc">{c.description || "Ready for live actions in chat"}</div>
                           </div>
                           <span className="nx-status-tag ok">
-                            <CheckCircle2 size={11} /> {c.connectionSource === "api_key" ? "API Ready" : "Connected"}
+                            {c.refreshPending
+                              ? <><RefreshCw size={11} className="nx-spin" /> Refreshing token…</>
+                              : <><CheckCircle2 size={11} /> {c.connectionSource === "api_key" ? "API Ready" : "Connected"}</>}
                           </span>
                         </div>
                         <div className="nx-app-card-foot">
@@ -1083,7 +1085,11 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                           <div className="nx-app-card-desc">{c.description || c.note || "Connect to use in chat"}</div>
                         </div>
                         {isConnected ? (
-                          <span className="nx-status-tag ok"><span className="nx-conn-dot" /> Live</span>
+                          <span className="nx-status-tag ok">
+                            {c.refreshPending
+                              ? <><RefreshCw size={11} className="nx-spin" /> Refreshing token…</>
+                              : <><span className="nx-conn-dot" /> Live</>}
+                          </span>
                         ) : isBridge ? (
                           <span className="nx-status-tag warn">Login Req</span>
                         ) : isApprovedOnly ? (

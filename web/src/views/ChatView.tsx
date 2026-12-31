@@ -318,6 +318,20 @@ const QUICK_TOOL_META: Record<QuickToolKind, { label: string; placeholder: strin
   qr: { label: "QR Code", placeholder: "Paste a URL, UPI link, Wi-Fi string, or text for your QR code…", prefix: "Create a QR code for ", Icon: QrCode },
   cards: { label: "Flashcards", placeholder: "Enter a topic or chapter to generate interactive flashcards…", prefix: "Create flashcards for ", Icon: BookOpen }
 };
+const CONNECTOR_COMPOSER_HINTS: Record<string, string> = {
+  cloudflare: "inspect Workers, deployments, DNS, or account settings",
+  github: "search repositories, inspect issues, or manage pull requests",
+  googleDrive: "find files, read documents, or search Drive",
+  googleCalendar: "check events, find availability, or manage your calendar",
+  gmail: "find emails, summarize a thread, or draft a reply",
+  notion: "search pages, summarize workspace notes, or update a page",
+  linear: "find issues, review project status, or update a ticket",
+  slack: "search messages, summarize a channel, or draft a reply",
+  telegram: "message a contact, send an attachment, or read recent chats",
+  figma: "inspect files, search designs, or review a project",
+  vercel: "inspect deployments, projects, or build status",
+  netlify: "inspect sites, deployments, or build status"
+};
 
 export function ChatView({
   messages, setMessages, sessionId, conversationId, setConversationId,
@@ -1928,11 +1942,15 @@ export function ChatView({
             editingMsgId
               ? "Edit your message to replace this turn and re-generate…"
               : attachment?.kind === "image"
-                ? `Ask anything about ${attachment.name}…`
+                ? selectedApp?.id === "telegram"
+                  ? `Send ${attachment.name} to a Telegram contact, or ask me to analyze it…`
+                  : `Ask anything about ${attachment.name}…`
                 : attachment?.kind === "file"
-                  ? `Ask a question or summarize ${attachment.name}…`
+                  ? selectedApp?.id === "telegram"
+                    ? `Send ${attachment.name} to a Telegram contact, or ask me to analyze it…`
+                    : `Ask a question or summarize ${attachment.name}…`
                   : selectedApp
-                    ? `Ask ${selectedApp.name} to run an action or inspect live data…`
+                    ? `Ask ${selectedApp.name} to ${CONNECTOR_COMPOSER_HINTS[selectedApp.id] || "inspect connected data or run an available action"}…`
                     : selectedQuickTool
                       ? QUICK_TOOL_META[selectedQuickTool].placeholder
                       : mode !== "chat"
