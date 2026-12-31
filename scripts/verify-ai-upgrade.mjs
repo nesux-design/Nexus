@@ -71,6 +71,9 @@ assert.match(memory, /async deleteChatFromSupabase\(conversationId\)[\s\S]*?user
 
 const contextBuilder = section("async function buildContext(", "async function getSession(");
 assert.match(contextBuilder, /smartContextWindow\(session\.messages,\s*Math\.min\(MAX_MSGS,\s*80\)\)/, "Context selection should preserve chronological ordering.");
+assert.match(contextBuilder, /options\.includeSessionHistory !== false/, "Chat callers should be able to isolate stored conversation history.");
+assert.match(contextBuilder, /selectExplicitMemoryVectorHits/, "General semantic memory recall must exclude old chat transcripts.");
+assert.match(worker, /buildContext\(env2,\s*ip,\s*auth\.userId,\s*sessionId,\s*message,\s*undefined,\s*\{\s*includeSessionHistory:\s*false,\s*includeSessionArtifacts:\s*false\s*\}\)/, "Chat context must use thread history instead of the device-wide session transcript.");
 
 const mcpResolver = section("async function metaThinking2026(", "async function sendPremiumAlert2026");
 assert.match(mcpResolver, /mcpPack\.nameMap\?\.\[resolved\.mcpTool\]/, "MCP calls should resolve sanitized function names through the per-request catalog map.");

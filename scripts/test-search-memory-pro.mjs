@@ -20,6 +20,7 @@ import {
   mergeOrUpdateMemory,
   extractNaturalFactCandidates,
   rankMemoriesForQuery,
+  selectExplicitMemoryVectorHits,
   checkSensitiveMemory
 } from "../features/claude-memory-skills.js";
 
@@ -197,6 +198,7 @@ test("mergeOrUpdateMemory updates same-slot facts in-place with history", () => 
 test("extractNaturalFactCandidates skips questions and captures Hinglish/English facts", () => {
   assert.equal(extractNaturalFactCandidates("Where do I live?").length, 0);
   assert.equal(extractNaturalFactCandidates("Mere papa ka naam kya hai?").length, 0);
+  assert.equal(extractNaturalFactCandidates("Class 10 ka 2027-28 version wale books NCERT ne release kar diye hai kya?").length, 0);
   const c1 = extractNaturalFactCandidates("Remember that I am building NEXUS AI on Cloudflare Workers.");
   assert.equal(c1.length, 1);
   assert.equal(c1[0].source, "explicit");
@@ -217,6 +219,27 @@ test("rankMemoriesForQuery prioritizes pinned, semantic Vectorize hits, lexical 
   assert.equal(ranked[0].id, "m3", "Pinned memory stays first");
   assert.equal(ranked[1].id, "m2", "Semantic + lexical match ranks above unrelated memory");
   assert.equal(rankMemoriesForQuery(memories, { enabled: false }, "kotlin", [], 10).length, 0);
+});
+
+test("memory retrieval excludes unrelated facts and chat transcripts from ordinary context", () => {
+  const memories = [
+    { id: "profile", fact: "My name is Akhil", category: "profile", slotKey: "profile:name", pinned: false },
+    { id: "class", fact: "I study in class 9", category: "profile", slotKey: "profile:class", pinned: false },
+    { id: "unrelated", fact: "I prefer morning workouts", category: "preference", pinned: false }
+  ];
+  const ranked = rankMemoriesForQuery(memories, { enabled: true }, "To English ke chapters name batana is new wale book ke", [], 20);
+  assert.equal(ranked.some((m) => m.id === "class"), false, "A user's class should not be treated as the requested textbook class");
+  assert.equal(ranked.some((m) => m.id === "unrelated"), false, "Unrelated preferences must not be injected for a textbook question");
+
+  const hits = selectExplicitMemoryVectorHits([
+    { score: 0.94, metadata: { userId: "u1", kind: "chat_turn", type: "chat", text: "Class 9 Kaveri chapter titles", response: "Old answer" } },
+    { score: 0.91, metadata: { userId: "u1", kind: "memory", type: "explicit_memory", text: "User prefers Hinglish", memoryId: "m1" } },
+    { score: 0.99, metadata: { userId: "u2", kind: "memory", type: "explicit_memory", text: "Other user's fact" } },
+    { score: 0.25, metadata: { userId: "u1", kind: "memory", type: "explicit_memory", text: "Low confidence fact" } },
+    { score: 0.99, metadata: { userId: "u1", kind: "rag_doc", type: "explicit_memory", text: "Document chunk" } }
+  ], "u1");
+  assert.deepEqual(hits.map((hit) => hit.metadata.memoryId), ["m1"]);
+  assert.deepEqual(selectExplicitMemoryVectorHits([], "anonymous"), []);
 });
 
 test("checkSensitiveMemory blocks credentials & API keys", () => {

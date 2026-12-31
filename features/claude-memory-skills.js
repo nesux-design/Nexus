@@ -283,7 +283,7 @@ export function extractNaturalFactCandidates(message) {
   return out;
 }
 
-const CORE_SLOTS = new Set(["profile:name", "profile:city", "profile:role", "pref:reply_language", "profile:class"]);
+const CORE_SLOTS = new Set(["profile:name", "profile:city", "profile:role", "pref:reply_language"]);
 
 /** Hybrid ranking for active memories: pinned + Vectorize semantic + lexical + core slots + recency. */
 export function rankMemoriesForQuery(rawMemories, settings, query = "", vectorHits = [], cap = 24) {
@@ -308,17 +308,25 @@ export function rankMemoriesForQuery(rawMemories, settings, query = "", vectorHi
     const factStr = String(m.fact || "");
     const slot = m.slotKey || extractMemorySlot(factStr);
     let score = 0;
+    let vectorScore = 0;
+    let lexical = 0;
     if (m.pinned) score += 3.5;
     if (slot && CORE_SLOTS.has(slot)) score += 1.25;
-    if (m.id && vecById.has(String(m.id))) score += 2.6 * vecById.get(String(m.id));
+    if (m.id && vecById.has(String(m.id))) {
+      vectorScore = vecById.get(String(m.id));
+      score += 2.6 * vectorScore;
+    }
     else if (vecTexts.length) {
       const fLow = factStr.toLowerCase().slice(0, 60);
       const hit = vecTexts.find((vt) => vt.text.includes(fLow) || fLow.includes(vt.text.slice(0, 40)));
-      if (hit) score += 2.0 * hit.score;
+      if (hit) {
+        vectorScore = hit.score;
+        score += 2.0 * hit.score;
+      }
     }
     if (q) {
-      const lex = lexicalScore(q, `${factStr} ${m.category || ""}`);
-      if (lex > 0) score += Math.min(lex * 0.8, 3.0);
+      lexical = lexicalScore(q, `${factStr} ${m.category || ""}`);
+      if (lexical > 0) score += Math.min(lexical * 0.8, 3.0);
     }
     const ts = Date.parse(m.updatedAt || m.savedAt || "") || 0;
     if (ts > 0) {
@@ -326,11 +334,33 @@ export function rankMemoriesForQuery(rawMemories, settings, query = "", vectorHi
       score += Math.max(0, 0.65 * (1 - ageDays / 45));
     }
     if (m.source === "explicit") score += 0.35;
-    return { m, score, idx };
+    return { m, score, idx, vectorScore, lexical };
   });
 
   scored.sort((a, b) => (b.m.pinned ? 1 : 0) - (a.m.pinned ? 1 : 0) || b.score - a.score || b.idx - a.idx);
-  return scored.slice(0, cap).map((s) => s.m);
+  const relevant = q
+    ? scored.filter(({ m, vectorScore, lexical }) => {
+      const slot = m.slotKey || extractMemorySlot(m.fact || "");
+      return !!m.pinned || CORE_SLOTS.has(slot) || vectorScore >= 0.55 || lexical >= 0.42;
+    })
+    : scored;
+  return relevant.slice(0, cap).map((s) => s.m);
+}
+
+/** Generic chat context may recall durable user facts, never prior chat transcripts. */
+export function selectExplicitMemoryVectorHits(matches, userId, minScore = 0.38) {
+  if (!userId || userId === "anonymous" || !Array.isArray(matches)) return [];
+  return matches.filter((match) => {
+    const metadata = match?.metadata;
+    const score = Number(match?.score);
+    return metadata?.userId === userId
+      && metadata?.kind === "memory"
+      && metadata?.type === "explicit_memory"
+      && typeof metadata?.text === "string"
+      && metadata.text.trim().length > 0
+      && Number.isFinite(score)
+      && score >= minScore;
+  });
 }
 
 /** Non-blocking background LLM micro-extractor (runs inside ctx.waitUntil). */
