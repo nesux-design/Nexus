@@ -467,26 +467,32 @@ Rules:
   } catch (e) {
     return jsonRes({ success: false, error: e?.message || "Planner failed" }, 502, corsHeaders);
   }
-  if (!parsed || typeof parsed !== "object") {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || typeof parsed.done !== "boolean") {
     return jsonRes({
-      success: true,
-      done: true,
-      thought: "Completed",
-      command: null,
-      risk: "safe",
-      riskReason: "",
-      needsApproval: false,
-      blocked: false,
-      message: rawText && rawText.length >= 12
-        ? rawText.slice(0, 6000)
-        : (history.length
-          ? `Ran ${history.length} command(s). Last exit code: ${history[history.length - 1]?.exitCode ?? 0}.`
-          : "Could not plan a sandbox command for that request. Try phrasing a direct shell/Python task or run it in the Terminal tab."),
+      success: false,
+      code: "TERMINAL_PLAN_INVALID",
+      error: "Terminal planner returned an invalid plan. No command was executed.",
       schemaVersion: 2
-    }, 200, corsHeaders);
+    }, 502, corsHeaders);
   }
-  const done = Boolean(parsed.done) || !parsed.command;
+  const done = parsed.done;
   const command = done ? null : String(parsed.command || "").trim();
+  if (!done && !command) {
+    return jsonRes({
+      success: false,
+      code: "TERMINAL_PLAN_INVALID",
+      error: "Terminal planner did not provide a command or a completion state. No command was executed.",
+      schemaVersion: 2
+    }, 502, corsHeaders);
+  }
+  if (command && command.length > 20000) {
+    return jsonRes({
+      success: false,
+      code: "TERMINAL_PLAN_INVALID",
+      error: "Terminal planner command exceeds the 20000 character limit. No command was executed.",
+      schemaVersion: 2
+    }, 502, corsHeaders);
+  }
   const cls = command ? classifyTerminalCommand(command) : { risk: "safe", reason: "" };
   return jsonRes({
     success: true,

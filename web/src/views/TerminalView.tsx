@@ -63,7 +63,8 @@ interface CloudInfo {
 const KNOWN_CMDS = [
   "ls", "cd", "pwd", "cat", "head", "tail", "grep", "find", "wc", "sort", "uniq",
   "echo", "touch", "mkdir", "rm", "cp", "mv", "sed", "awk", "jq", "tree", "env",
-  "clear", "help", "history", "python3", "python", "pip", "node", "sqlite3", "curl", "whoami", "date"
+  "clear", "help", "history", "python3", "python", "pip", "node", "sqlite3", "curl",
+  "bash", "git", "npm", "pnpm", "pytest", "ffmpeg", "gcc", "rg", "fd", "whoami", "date"
 ];
 
 const STARTER_CHIPS = [
@@ -95,6 +96,7 @@ export function TerminalView({ sessionId, toast }: Props) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const cmdInputRef = useRef<HTMLInputElement | null>(null);
   const abortRef = useRef(false);
+  const runtimeChosenRef = useRef(false);
 
   const [runtime, setRuntime] = useState<"browser" | "cloud">("browser");
   const [cloudInfo, setCloudInfo] = useState<CloudInfo>({ configured: false, host: null, hasToken: false });
@@ -119,6 +121,7 @@ export function TerminalView({ sessionId, toast }: Props) {
   const [showFiles, setShowFiles] = useState(() => window.innerWidth > 980);
   const [ideTab, setIdeTab] = useState<"files" | "editor" | "preview">("files");
   const [files, setFiles] = useState<FsEntry[]>([]);
+  const [filesError, setFilesError] = useState<string | null>(null);
   const [editingFile, setEditingFile] = useState<{ path: string; content: string } | null>(null);
   const [previewPath, setPreviewPath] = useState<string>("");
   const [previewHtml, setPreviewHtml] = useState<string>("");
@@ -148,6 +151,7 @@ export function TerminalView({ sessionId, toast }: Props) {
       await sharedBrowserShell.init();
       const entries = sharedBrowserShell.fs.listWorkspaceEntries("/workspace");
       setFiles(entries);
+      setFilesError(null);
       if (!previewPath) {
         const htmlFile = entries.find((e) => e.type === "file" && /\.html?$/i.test(e.path));
         if (htmlFile) {
@@ -161,14 +165,26 @@ export function TerminalView({ sessionId, toast }: Props) {
     }
     try {
       const d = await api({ action: "terminal_files", op: "list", sessionId });
-      if (d?.success && Array.isArray(d.files)) setFiles(d.files);
-    } catch {}
+      if (!d?.success || !Array.isArray(d.files)) {
+        setFilesError(d?.error || "Could not load workspace files.");
+        return;
+      }
+      setFiles(d.files);
+      setFilesError(null);
+    } catch (error) {
+      setFilesError(error instanceof Error ? error.message : String(error));
+    }
   }, [previewPath, runtime, sessionId]);
 
   const loadStatus = useCallback(async () => {
     try {
       const d = await api({ action: "terminal_status" });
-      if (d?.cloudRuntime) setCloudInfo(d.cloudRuntime);
+      if (d?.cloudRuntime) {
+        setCloudInfo(d.cloudRuntime);
+        if (d.cloudRuntime.configured && d.cloudRuntime.hasToken && !runtimeChosenRef.current) {
+          setRuntime("cloud");
+        }
+      }
     } catch {}
   }, []);
 
@@ -288,6 +304,9 @@ export function TerminalView({ sessionId, toast }: Props) {
     setRunning(true);
     try {
       await executeSingleCommand(cmd);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      appendLog({ id: uid("l"), kind: "error", command: cmd, cwd, stderr: message, exitCode: 1, runtime });
     } finally {
       setRunning(false);
     }
@@ -300,6 +319,9 @@ export function TerminalView({ sessionId, toast }: Props) {
     setRunning(true);
     const history = initialHistory.slice();
     const maxSteps = 8;
+    let completionNote: string | null = null;
+    let shouldSummarize = false;
+    let waitingForApproval = false;
     setAgentTrace({ goal: cleanGoal, step: history.length + 1, maxSteps });
     if (initialHistory.length === 0) {
       appendLog({ id: uid("l"), kind: "agent", text: cleanGoal, runtime });
@@ -308,7 +330,8 @@ export function TerminalView({ sessionId, toast }: Props) {
     try {
       for (let step = history.length + 1; step <= maxSteps; step++) {
         if (abortRef.current) {
-          appendLog({ id: uid("l"), kind: "info", text: "Execution stopped by user." });
+          completionNote = "The user stopped the agent. The task may be incomplete.";
+          shouldSummarize = true;
           break;
         }
         setAgentStep(`Planning step ${step}/${maxSteps}…`);
@@ -330,7 +353,8 @@ export function TerminalView({ sessionId, toast }: Props) {
           setAgentTrace((prev) => prev ? { ...prev, lastThought: plan.thought } : prev);
         }
         if (plan.done || !plan.command) {
-          appendLog({ id: uid("l"), kind: "agent", text: plan.message || "Completed.", thought: plan.thought });
+          completionNote = "The planner reported completion. Summarize only what is supported by executed command output; do not infer success.";
+          shouldSummarize = true;
           break;
         }
         if (plan.thought) {
@@ -338,9 +362,12 @@ export function TerminalView({ sessionId, toast }: Props) {
         }
         if (plan.blocked) {
           appendLog({ id: uid("l"), kind: "error", command: plan.command, stderr: `Blocked: ${plan.riskReason}` });
+          completionNote = `The next command was blocked: ${plan.riskReason || "safety policy"}. The task may be incomplete.`;
+          shouldSummarize = true;
           break;
         }
         if (plan.needsApproval) {
+          waitingForApproval = true;
           setApproval({
             command: plan.command,
             reason: plan.riskReason || "Confirmation required",
@@ -353,7 +380,13 @@ export function TerminalView({ sessionId, toast }: Props) {
         setAgentStep(`Executing step ${step}/${maxSteps}: ${plan.command.slice(0, 44)}…`);
         const res = await executeSingleCommand(plan.command, { stepNum: step, maxSteps });
         history.push({ command: plan.command, stdout: res.stdout, stderr: res.stderr, exitCode: res.exitCode });
+        if (res.blocked) {
+          completionNote = `Execution stopped because a command was blocked: ${res.reason || "safety policy"}. The task may be incomplete.`;
+          shouldSummarize = true;
+          break;
+        }
         if (res.needsApproval) {
+          waitingForApproval = true;
           setApproval({
             command: plan.command,
             reason: res.reason || "Confirmation required",
@@ -364,6 +397,36 @@ export function TerminalView({ sessionId, toast }: Props) {
           break;
         }
       }
+      if (!waitingForApproval && !shouldSummarize && history.length >= maxSteps) {
+        completionNote = `The agent reached its ${maxSteps}-step limit. Task completion is not confirmed.`;
+        shouldSummarize = true;
+      }
+      if (shouldSummarize && !waitingForApproval) {
+        setAgentStep("Summarizing verified command output…");
+        const summary = await api({
+          action: "terminal_plan",
+          goal: cleanGoal,
+          runtime,
+          summarize: true,
+          executionNote: completionNote,
+          history
+        });
+        const fallback = `Agent stopped after ${history.length} command${history.length === 1 ? "" : "s"}. Task completion is not confirmed.`;
+        const summaryText = summary?.success && typeof summary.message === "string" && summary.message.trim()
+          ? summary.message
+          : `${fallback}${summary?.error ? `\n${summary.error}` : ""}`;
+        const taskUnconfirmed = Boolean(completionNote && /may be incomplete|not confirmed/i.test(completionNote));
+        appendLog({
+          id: uid("l"),
+          kind: "agent",
+          text: taskUnconfirmed && !/completion not confirmed/i.test(summaryText)
+            ? `Task completion not confirmed. ${summaryText}`
+            : summaryText
+        });
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      appendLog({ id: uid("l"), kind: "error", stderr: `Terminal agent stopped: ${message}` });
     } finally {
       setAgentStep(null);
       setAgentTrace(null);
@@ -538,18 +601,23 @@ export function TerminalView({ sessionId, toast }: Props) {
       {/* Top Runtime + Session Toolbar */}
       <div className="nx-term-bar">
         <div className="nx-term-bar-left">
+          <div className="nx-term-title">
+            <span className="nx-term-title-icon"><TerminalSquare size={15} /></span>
+            <span><strong>Workspace</strong><small>Terminal</small></span>
+          </div>
           <div className="nx-term-seg" role="tablist" aria-label="Terminal runtime">
             <button
               className={`nx-term-seg-btn${runtime === "browser" ? " active" : ""}`}
-              onClick={() => setRuntime("browser")}
+              onClick={() => { runtimeChosenRef.current = true; setRuntime("browser"); }}
             >
               <Laptop size={13} /> Local Sandbox
             </button>
             <button
               className={`nx-term-seg-btn${runtime === "cloud" ? " active" : ""}`}
               onClick={() => {
+                runtimeChosenRef.current = true;
                 setRuntime("cloud");
-                if (!cloudInfo.configured) setShowCloudModal(true);
+                if (!cloudInfo.configured || !cloudInfo.hasToken) setShowCloudModal(true);
               }}
             >
               <Cloud size={13} /> Cloud Linux
@@ -560,6 +628,12 @@ export function TerminalView({ sessionId, toast }: Props) {
         </div>
 
         <div className="nx-term-bar-right">
+          <span className={`nx-term-runtime-status${runtime === "cloud" && cloudInfo.configured && cloudInfo.hasToken ? " ready" : ""}`}>
+            <span />
+            {runtime === "cloud" && cloudInfo.configured && cloudInfo.hasToken
+              ? `Linux · ${cloudInfo.host}`
+              : runtime === "cloud" ? "Runner setup needed" : "Browser sandbox"}
+          </span>
           <button className="nx-chip" onClick={() => handlePreviewFile()} title="Open Live HTML Preview">
             <Eye size={12} /> <span className="nx-hide-xs">Preview</span>
           </button>
@@ -640,8 +714,8 @@ export function TerminalView({ sessionId, toast }: Props) {
           disabled={running}
         />
         {running ? (
-          <button type="button" className="nx-btn sm danger" onClick={() => { abortRef.current = true; setAgentStep("Stopping…"); }}>
-            <Square size={12} /> Stop
+          <button type="button" className="nx-btn sm danger" onClick={() => { abortRef.current = true; setAgentStep("Stopping after the current command…"); }}>
+            <Square size={12} /> Stop after command
           </button>
         ) : (
           <button type="submit" className="nx-btn sm primary" disabled={!agentGoal.trim()}>
@@ -862,6 +936,7 @@ export function TerminalView({ sessionId, toast }: Props) {
                     </button>
                   </div>
                 </div>
+                {filesError && <div className="nx-term-files-error" role="status">{filesError}</div>}
                 <div className="nx-term-file-list">
                   {files.length === 0 && <div className="nx-muted" style={{ padding: 12, fontSize: 12 }}>Empty workspace</div>}
                   {files.map((f) => (

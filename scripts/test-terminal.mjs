@@ -124,6 +124,23 @@ test("handleTerminalPlan classifies AI-proposed commands and flags dangerous one
   assert.equal(data.needsApproval, true);
 });
 
+test("handleTerminalPlan rejects malformed or incomplete plans instead of reporting completion", async () => {
+  for (const plannerOutput of [
+    "I could not produce a command.",
+    '{"done": false, "thought": "Working", "command": null}'
+  ]) {
+    const res = await handleTerminalPlan(
+      { goal: "Create a file", runtime: "browser" },
+      async () => plannerOutput
+    );
+    const data = await res.json();
+    assert.equal(res.status, 502);
+    assert.equal(data.success, false);
+    assert.equal(data.code, "TERMINAL_PLAN_INVALID");
+    assert.match(data.error, /No command was executed/);
+  }
+});
+
 test("handleTerminalPlan summarizes real command output and exit codes", async () => {
   let capturedPrompt = "";
   const res = await handleTerminalPlan(

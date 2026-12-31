@@ -4728,6 +4728,7 @@ async function callGeminiOrGroq(prompt, messages, options) {
         topP: 0.95,
         topK: 40
       };
+      if (config.jsonMode) genCfg.responseMimeType = "application/json";
       if (config.fast || (requestedMax > 0 && requestedMax <= 2048)) {
         genCfg.thinkingConfig = { thinkingBudget: 0 };
       }
@@ -4763,6 +4764,7 @@ async function callGeminiOrGroq(prompt, messages, options) {
         max_tokens: Math.min(config.maxTokens || CONFIG.MAX_TOKENS_GROQ, CONFIG.MAX_TOKENS_GROQ),
         top_p: 0.95
       };
+      if (config.jsonMode) body.response_format = { type: "json_object" };
       if (enableWebSearch) {
         body.tools = [{ type: "browser_search" }];
         body.tool_choice = "auto";
@@ -11480,7 +11482,7 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
     case "terminal_plan":
       return await handleTerminalPlan(
         body,
-        (p) => callGeminiOrGroq(p, [{ role: "user", content: p }], { temperature: 0.15, maxTokens: 1600, fast: true, useWebSearch: false }),
+        (p) => callGeminiOrGroq(p, [{ role: "user", content: p }], { temperature: 0.15, maxTokens: 1600, fast: true, useWebSearch: false, jsonMode: true }),
         CORS_HEADERS
       );
     case "skill_save":
