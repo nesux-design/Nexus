@@ -51,6 +51,13 @@ const REAL_LOGOS: Record<string, { bg: string; src: string }> = {
 };
 
 const EXTRA_SVG_LOGOS: Record<string, { bg: string; svg: string }> = {
+  perplexity: { bg: "#191919", svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="5" fill="#191919"/><path fill="none" stroke="#fff" stroke-width="1.5" d="M12 3.5 18 7v10l-6 3.5L6 17V7l6-3.5Zm0 0v17M6 7l12 10M18 7 6 17"/></svg>' },
+  firecrawl: { bg: "#FF5A1F", svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="5" fill="#FF5A1F"/><path fill="#fff" d="M13.1 3.2c.4 3.2-1.7 4.5-3.1 6.2-1.2 1.4-1.8 3.1-1.2 5.2-1.3-1-2.1-2.4-2.1-4.2-2.2 2.5-2.4 6.4.6 8.4 3.5 2.4 8.9.8 9.8-3.3 1.1-4.8-2.6-7.1-4-12.3Zm-.8 15.6c-1.8.3-3.2-.8-3.2-2.4 0-1.1.6-2.1 1.5-3 .1 1.4.7 2.2 1.6 2.8.8.5 1.6.1 1.9-.7.5 1.6-.2 2.9-1.8 3.3Z"/></svg>' },
+  playwright: { bg: "#2D8CFF", svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="5" fill="#0D2137"/><path fill="#45D3FF" d="M4 7.5A2.5 2.5 0 0 1 6.5 5h11A2.5 2.5 0 0 1 20 7.5v9a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5v-9Z"/><path fill="#fff" d="m9.2 15 1.7-6.7 5.8 3.3L9.2 15Z"/><circle cx="16.8" cy="16.3" r="2.1" fill="#EACB4B"/></svg>' },
+  googlechrome: { bg: "#FFFFFF", svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#fff"/><path fill="#EA4335" d="M12 2a10 10 0 0 1 8.7 5H12l-5 8.7A10 10 0 0 1 12 2Z"/><path fill="#FBBC05" d="M7 15.7 2.3 7.5A10 10 0 0 0 12 22l5-8.7H7Z"/><path fill="#34A853" d="M17 13.3 12 22a10 10 0 0 0 8.7-15H12l5 6.3Z"/><circle cx="12" cy="12" r="4.2" fill="#fff"/><circle cx="12" cy="12" r="3.2" fill="#4285F4"/></svg>' },
+  shadcnui: { bg: "#09090B", svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="5" fill="#09090B"/><path fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" d="m5 16 11-11M10 19l9-9"/></svg>' },
+  "21stdev": { bg: "#111827", svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="5" fill="#111827"/><path fill="#fff" d="M5 16.5 12 4l7 12.5-7 3.5-7-3.5Zm7-8.7-3.5 6.2L12 15l3.5-1-3.5-6.2Z"/></svg>' },
+  higgsfield: { bg: "#6D28D9", svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="5" fill="#6D28D9"/><path fill="#fff" d="M12 3.5 20 8v8l-8 4.5L4 16V8l8-4.5Zm0 3.2L7.1 9.5v5l4.9 2.8 4.9-2.8v-5L12 6.7Z"/></svg>' },
   linkedin: { bg: "#0A66C2", svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#fff" d="M6.94 8.5H3.56V19.5h3.38V8.5ZM5.25 3.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm15.19 9.75c0-3.32-1.77-4.87-4.14-4.87a3.57 3.57 0 0 0-3.22 1.77V8.5H9.71c.04 1 0 11 0 11h3.37v-6.14c0-.33.02-.66.12-.9a1.85 1.85 0 0 1 1.74-1.24c1.23 0 1.72.93 1.72 2.3v5.98h3.38v-6.25Z"/></svg>' },
   youtube: { bg: "#FF0000", svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#fff" d="M9.8 15.5V8.5l6.2 3.5-6.2 3.5Z"/></svg>' },
   google: { bg: "#FFFFFF", svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#EA4335" d="M12 10.2v3.9h5.4c-.2 1.3-1.6 3.9-5.4 3.9A6 6 0 1 1 12 6a5.3 5.3 0 0 1 3.7 1.4l2.7-2.6A9.3 9.3 0 0 0 12 2.5a9.5 9.5 0 1 0 0 19c5.5 0 9.1-3.9 9.1-9.3 0-.6-.1-1.1-.2-1.6H12Z"/></svg>' },
@@ -68,6 +75,20 @@ const EXTRA_SVG_LOGOS: Record<string, { bg: string; svg: string }> = {
 };
 
 const ALIAS_MAP: Record<string, string> = {
+  perplexityai: "perplexity",
+  perplexity: "perplexity",
+  firecrawl: "firecrawl",
+  firecrawlmcp: "firecrawl",
+  playwright: "playwright",
+  playwrightmcp: "playwright",
+  chrome: "googlechrome",
+  chromedevtools: "googlechrome",
+  chromedeveloperTools: "googlechrome",
+  shadcn: "shadcnui",
+  shadcnui: "shadcnui",
+  "21stdev": "21stdev",
+  "21st": "21stdev",
+  higgsfield: "higgsfield",
   gdrive: "googleDrive",
   googledrive: "googleDrive",
   drive: "googleDrive",
@@ -105,6 +126,13 @@ const ALIAS_MAP: Record<string, string> = {
 };
 
 const HOST_MATCHERS: Array<[RegExp, string]> = [
+  [/perplexity\.ai/i, "perplexity"],
+  [/firecrawl\.dev/i, "firecrawl"],
+  [/playwright\.dev/i, "playwright"],
+  [/chrome|devtools/i, "googlechrome"],
+  [/shadcn/i, "shadcnui"],
+  [/21st\.dev/i, "21stdev"],
+  [/higgsfield/i, "higgsfield"],
   [/github\.com|githubcopilot\.com/i, "github"],
   [/gitlab\.com/i, "gitlab"],
   [/notion\.so|notion\.com/i, "notion"],

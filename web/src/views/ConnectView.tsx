@@ -4,7 +4,7 @@ import {
   Eye, EyeOff, FileText, KeyRound, Lock, MessageSquare, Phone, Play, Plug, Plus,
   RefreshCw, Search, ShieldAlert, ShieldCheck, Sparkles, Tag, Trash2, Unplug, User, Users, Wrench, X, Zap
 } from "lucide-react";
-import { api, copyText } from "../lib/api";
+import { api } from "../lib/api";
 import { requestConfirm } from "../lib/confirm";
 import type { ToastFn } from "../lib/types";
 import { ConnectorLogo } from "../components/ConnectorLogo";
@@ -33,22 +33,20 @@ const CATEGORIES = [
 interface McpPreset {
   name: string;
   endpoint: string | null;
-  packageName?: string;
-  packageCommand?: string | null;
   secret?: string;
   authType?: "api_key";
   header?: string;
   description: string;
+  available?: "remote" | "local" | "verify";
 }
 
 const MCP_PRESETS: McpPreset[] = [
   {
     name: "Perplexity",
     endpoint: null,
-    packageName: "@perplexity-ai/mcp-server",
-    packageCommand: "npx -y @perplexity-ai/mcp-server",
     secret: "PERPLEXITY_API_KEY",
-    description: "Live web search and citation-backed research. Official package setup; remote/OAuth endpoint is not assumed."
+    description: "Official local MCP package. Cloudflare remote authorization is unavailable until a hosted endpoint is verified.",
+    available: "local"
   },
   {
     name: "Firecrawl",
@@ -56,42 +54,38 @@ const MCP_PRESETS: McpPreset[] = [
     authType: "api_key",
     header: "Authorization",
     secret: "FIRECRAWL_API_KEY",
-    description: "Crawl, scrape, map, and extract structured web content."
+    description: "Crawl, scrape, map, and extract structured web content.",
+    available: "remote"
   },
   {
     name: "Playwright",
     endpoint: null,
-    packageName: "@playwright/mcp",
-    packageCommand: "npx -y @playwright/mcp@latest",
-    description: "Browser navigation, snapshots, clicks, forms, and visual testing."
+    description: "Official browser automation package. Use a verified Streamable HTTP bridge for remote Cloudflare access.",
+    available: "local"
   },
   {
     name: "Chrome DevTools",
     endpoint: null,
-    packageName: "chrome-devtools-mcp",
-    packageCommand: "npx -y chrome-devtools-mcp@latest",
-    description: "Inspect performance, console, DOM, network, and browser runtime state."
+    description: "Official Chrome debugging package. Use a verified remote bridge before connecting.",
+    available: "local"
   },
   {
     name: "shadcn/ui",
     endpoint: null,
-    packageName: "shadcn",
-    packageCommand: "npx shadcn@latest mcp init",
-    description: "Install and compose registry-backed shadcn UI components."
+    description: "Official component registry integration. Use a verified remote MCP endpoint or HTTPS bridge.",
+    available: "local"
   },
   {
     name: "21st.dev",
     endpoint: null,
-    packageName: "21st-dev",
-    packageCommand: null,
-    description: "Designer-quality React components. Paste a verified HTTPS MCP endpoint if your provider exposes one."
+    description: "Designer-quality React components. No public OAuth or remote MCP endpoint is assumed.",
+    available: "verify"
   },
   {
     name: "Higgsfield",
     endpoint: null,
-    packageName: "higgsfield",
-    packageCommand: null,
-    description: "AI image and video workflows. Paste a verified HTTPS MCP endpoint or provide the provider package bridge."
+    description: "AI image and video workflows. No public OAuth or remote MCP endpoint is assumed.",
+    available: "verify"
   }
 ];
 
@@ -778,6 +772,16 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
   const startMcpOAuth = async (c: any) => {
     const id = c.id || c.name;
     const nm = cleanName(c);
+    if (id === "firecrawl" || nm === "Firecrawl") {
+      setCName("Firecrawl");
+      setCUrl("https://mcp.firecrawl.dev/v2/mcp");
+      setCAuthType("api_key");
+      setCAuthHeader("Authorization");
+      setCAuthVal("");
+      setTab("custom");
+      toast("Enter your Firecrawl API key in Custom MCP to authorize", "ok");
+      return;
+    }
     if (c.configured === false || c.providerApprovedOnly) {
       setSetupModal({
         name: nm,
@@ -1229,7 +1233,7 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                     <Sparkles size={15} color="var(--accent)" /> Popular MCP Presets
                   </h3>
                   <div className="nx-muted" style={{ fontSize: 12, marginTop: 4 }}>
-                    Remote presets fill the secure HTTPS form. Package presets copy the official local MCP command for a Claude-style MCP bridge.
+                    Remote presets fill the secure HTTPS form and ask for provider authorization. Local/stdout MCP packages require a verified remote bridge and are not falsely advertised as hosted connectors.
                   </div>
                 </div>
               </div>
@@ -1252,19 +1256,10 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                         >
                           <Plus size={12} /> Use
                         </button>
-                      ) : preset.packageCommand ? (
-                        <button
-                          className="nx-btn sm"
-                          onClick={async () => {
-                            await copyText(preset.packageCommand || "");
-                            toast(`${preset.name} MCP command copied`, "ok");
-                          }}
-                        >
-                          Copy command
-                        </button>
                       ) : (
                         <button
                           className="nx-btn sm"
+                          disabled
                           onClick={() => {
                             setCName(preset.name);
                             setCUrl("");
@@ -1272,7 +1267,7 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                             toast(`Enter ${preset.name}'s verified remote MCP URL`, "info");
                           }}
                         >
-                          Configure
+                          {preset.available === "verify" ? "Endpoint Needed" : "Local Package"}
                         </button>
                       )}
                     </div>
