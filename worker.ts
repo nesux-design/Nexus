@@ -8564,7 +8564,12 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
             }
           } catch {}
         }
-        const _needsMcpLookup = Boolean(_explicitMcpId) || (!_preSkipRouters && !_preIsPureCode && !_preIsWebSearchReq && (_isAuthVerifyMsg || _hasRealAccountIntent));
+        const _hasCustomMcpIntent = /\b(firecrawl|playwright|browserless|chrome\s+devtools?|mcp)\b/i.test(_preMsgLower) ||
+          /\b(?:open|read|fetch|crawl|scrape|extract|browse)\b.{0,48}\b(?:url|website|web\s?page|page|site)\b/i.test(_preMsgLower);
+        const _hasRemotePageAction = /\b(?:open|read|fetch|crawl|scrape|extract|browse)\b.{0,48}\b(?:url|website|web\s?page|page|site)\b/i.test(_preMsgLower);
+        const _needsMcpLookup = Boolean(_explicitMcpId) || (!_preSkipRouters && !_preIsPureCode && (
+          _hasCustomMcpIntent || (!_preIsWebSearchReq && (_isAuthVerifyMsg || _hasRealAccountIntent))
+        ));
         if (_needsMcpLookup && userId && userId !== "anonymous" && typeof loadMcpToolsForUser === "function" && typeof matchMcpFromMessage === "function" && typeof callMcpTool === "function") {
           const _mcpPatterns = [
             ["cloudflare", /\bcloudflare\b/i], ["github", /\bgithub\b/i], ["vercel", /\bvercel\b/i],
@@ -8630,7 +8635,7 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
           const _streamIsResearch = !_explicitMcpId && (options.deepResearch === true || _preIsWebSearchReq || /\b(vs\.?|versus|compare|comparison|difference between|deep research|research report|explain|what is|how does|tutorial|guide|pros and cons|pricing|fees)\b/i.test(_streamMcpMsg));
           const _streamWantsCaps = _namedIds.length > 0 && (Boolean(_explicitMcpId) || /\b(mcp|connector)\b/i.test(_streamMcpMsg)) && /\b(kya\s+kya|what\s+can\s+you\s+do|which\s+tools|available\s+tools|list\s+tools|capabilities|features|se\s+kya)\b/i.test(_streamMcpMsg);
           const _streamHasAccountIntent = Boolean(_explicitMcpId) || _streamWantsCaps || _hasRealAccountIntent;
-          const _streamAllowMcpProbe = Boolean(_explicitMcpId) || (!_preIsWebSearchReq && (!_streamIsResearch || _streamWantsCaps || /\b(whoami|my account|mera account|am i connected|is \w+ connected|check connection)\b/i.test(_streamMcpMsg)) && _streamHasAccountIntent);
+          const _streamAllowMcpProbe = Boolean(_explicitMcpId || _hasCustomMcpIntent) || (!_preIsWebSearchReq && (!_streamIsResearch || _streamWantsCaps || /\b(whoami|my account|mera account|am i connected|is \w+ connected|check connection)\b/i.test(_streamMcpMsg)) && _streamHasAccountIntent);
 
           let mcpTools = [];
           let streamForcedConnector = null;
@@ -8671,7 +8676,7 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
           }
 
           if (!streamForcedConnector && _streamAllowMcpProbe && !mcpTools.length) {
-            const mcpPack = await loadMcpToolsForUser(env2, userId, { limit: 12 });
+            const mcpPack = await loadMcpToolsForUser(env2, userId, { limit: 12, message });
             mcpTools = (mcpPack && mcpPack.tools) || [];
             if (typeof ensureMcpToolsForMessage === "function") {
               mcpTools = await ensureMcpToolsForMessage(env2, userId, message, mcpTools);
@@ -8714,9 +8719,23 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
             return;
           }
 
-          const forcedMcp = _streamAllowMcpProbe
+          let forcedMcp = _streamAllowMcpProbe
             ? matchMcpFromMessage(message, mcpTools, _explicitMcpId ? { preferredConnector: _explicitMcpId } : {})
             : null;
+          if (!forcedMcp && _hasRemotePageAction && mcpTools.length && typeof resolveToolIntent === "function") {
+            try {
+              const { decls, nameMap } = mcpToolsToGeminiDeclarations(mcpTools);
+              const openAiTools = mcpToolsToOpenAITools(mcpTools);
+              const decision = await resolveToolIntent(message, sessionContext, false, null, [], decls, openAiTools);
+              const target = decision?.mcpTool ? nameMap[decision.mcpTool] : null;
+              if (decision?.action === "execute_mcp" && target) {
+                const descriptor = mcpTools.find((tool) => tool.connector === target.connector && tool.name === target.tool);
+                forcedMcp = descriptor || { ...target };
+              }
+            } catch (e) {
+              console.error("remote-page MCP intent resolution", e?.message || e);
+            }
+          }
           if (forcedMcp && forcedMcp.connector && forcedMcp.name) {
             const cname = _niceName(forcedMcp.connector);
             let targetTool = forcedMcp.name;
@@ -10909,7 +10928,7 @@ async function metaThinking2026(env2, userMessage, sessionContext, hasLastImage,
   let connected_tools = [];
   try {
     const _mtLower = String(userMessage || "").toLowerCase();
-    const _mtHasApp = /\b(gmail|email|inbox|mail|calendar|meeting|drive|sheets|docs|spotify|music|song|track|playlist|playing|slack|discord|channel|guild|server|twitter|tweet|linkedin|post|notion|github|repo|issue|pr|figma|canva|dropbox|asana|linear|hubspot|zoom|twitch|airtable|telegram|whatsapp|cloudflare|workers?|vercel|netlify|supabase|stripe|sentry|atlassian|jira|mcp|connector|plugin|integration|whoami|my account|mera account|connected|authorize)\b/i.test(_mtLower);
+    const _mtHasApp = /\b(gmail|email|inbox|mail|calendar|meeting|drive|sheets|docs|spotify|music|song|track|playlist|playing|slack|discord|channel|guild|server|twitter|tweet|linkedin|post|notion|github|repo|issue|pr|figma|canva|dropbox|asana|linear|hubspot|zoom|twitch|airtable|telegram|whatsapp|cloudflare|workers?|vercel|netlify|supabase|stripe|sentry|atlassian|jira|mcp|connector|plugin|integration|whoami|my account|mera account|connected|authorize|firecrawl|playwright|browserless|scrape|crawl|webpage|website)\b/i.test(_mtLower);
     if (_mtHasApp && userId && typeof getPluginToolsForUser === "function") {
       connected_tools = await getPluginToolsForUser(env2, userId, listIntegrations);
     }
@@ -10919,7 +10938,7 @@ async function metaThinking2026(env2, userMessage, sessionContext, hasLastImage,
   let mcpPack = { tools: [], decls: [], notes: [], oauthNeeded: [] };
   try {
     if (_mtHasApp && userId && typeof loadMcpToolsForUser === "function") {
-      mcpPack = await loadMcpToolsForUser(env2, userId, { limit: 10 });
+      mcpPack = await loadMcpToolsForUser(env2, userId, { limit: 10, message: userMessage });
     }
   } catch (e) {
     console.error("mcp tools load", e && e.message);

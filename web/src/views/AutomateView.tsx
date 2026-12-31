@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import {
-  Bell, Bot, Check, Clock, Download, MessageSquare, Pause, Play, Plus, RefreshCw,
-  ShieldAlert, Sparkles, Trash2, Users, Workflow, X
+  Bell, Bot, Check, Clock, Download, Library, MessageSquare, Pause, Play, Plus, RefreshCw,
+  ShieldAlert, Sparkles, Trash2, Upload, Users, Workflow, X
 } from "lucide-react";
+import { strFromU8, unzipSync } from "fflate";
 import { api, downloadTextFile } from "../lib/api";
 import { requestConfirm } from "../lib/confirm";
 import type { ToastFn } from "../lib/types";
@@ -44,6 +45,115 @@ function formatIST(ts?: number, iso?: string): string {
   }
 }
 
+const SKILL_LIBRARY = [
+    ["Code Review", "Review diffs for correctness, security, performance, and maintainability.", "code-review"],
+    ["Test Generation", "Generate focused tests that cover behavior and edge cases.", "test-generation"],
+    ["Debugging", "Diagnose failures systematically with reproducible evidence.", "debugging"],
+    ["Refactoring", "Improve code structure without changing behavior.", "refactoring"],
+    ["API Design", "Design clear, stable, secure REST and RPC APIs.", "api-design"],
+    ["Release Notes", "Turn changes into concise release documentation.", "release-notes"],
+    ["Documentation", "Write accurate documentation with examples and constraints.", "documentation"],
+    ["Type Safety", "Improve static typing and eliminate unsafe casts.", "type-safety"],
+    ["Performance Audit", "Find bottlenecks and propose measurable optimizations.", "performance-audit"],
+    ["Security Review", "Audit for exploitable flaws and propose precise mitigations.", "security-review"],
+    ["Web Research", "Research a topic from authoritative sources and cite evidence.", "web-research"],
+    ["Source Verification", "Cross-check claims across independent sources.", "source-verification"],
+    ["Market Scan", "Analyze a market, competitors, trends, and risks.", "market-scan"],
+    ["Trend Analysis", "Separate signal from noise in recent developments.", "trend-analysis"],
+    ["Fact Checking", "Verify factual claims and distinguish confidence levels.", "fact-checking"],
+    ["News Briefing", "Create a concise daily briefing with source links.", "news-briefing"],
+    ["Citation Builder", "Produce consistent, accurate citations.", "citation-builder"],
+    ["Literature Review", "Synthesize sources into themes and open questions.", "literature-review"],
+    ["Competitive Intel", "Build a grounded competitor and positioning analysis.", "competitive-intel"],
+    ["Research Plan", "Plan an efficient research strategy and stop criteria.", "research-plan"],
+    ["Product Spec", "Write an implementation-ready product specification.", "product-spec"],
+    ["PRD Writer", "Create objectives, requirements, scope, and success metrics.", "prd-writer"],
+    ["User Stories", "Convert requirements into complete acceptance criteria.", "user-stories"],
+    ["Roadmap Planning", "Prioritize work with dependencies and measurable outcomes.", "roadmap-planning"],
+    ["Sprint Planning", "Turn a backlog into a balanced executable sprint.", "sprint-planning"],
+    ["Stakeholder Update", "Summarize progress, risks, decisions, and next steps.", "stakeholder-update"],
+    ["Decision Memo", "Present options, tradeoffs, and a recommendation.", "decision-memo"],
+    ["Project Retro", "Run a blameless review and identify durable improvements.", "project-retro"],
+    ["Risk Register", "Identify, score, own, and mitigate project risks.", "risk-register"],
+    ["Launch Checklist", "Create a complete launch readiness checklist.", "launch-checklist"],
+    ["SQL Analyst", "Inspect schemas and produce correct, efficient SQL.", "sql-analyst"],
+    ["Data Cleaning", "Profile, validate, and clean structured datasets.", "data-cleaning"],
+    ["Dashboard Builder", "Define metrics, visual hierarchy, and data validation.", "dashboard-builder"],
+    ["Experiment Analysis", "Analyze experiments with uncertainty and confounders.", "experiment-analysis"],
+    ["CSV Reporter", "Transform tabular data into an accurate report.", "csv-reporter"],
+    ["Schema Migration", "Plan safe migrations with rollback and verification.", "schema-migration"],
+    ["Query Optimization", "Diagnose slow queries and improve execution plans.", "query-optimization"],
+    ["Data Modeling", "Design normalized, scalable domain models.", "data-modeling"],
+    ["Metric Definition", "Define event, formula, segmentation, and edge cases.", "metric-definition"],
+    ["Anomaly Detection", "Identify anomalies and distinguish data issues.", "anomaly-detection"],
+    ["UI Copy", "Write concise, accessible interface copy.", "ui-copy"],
+    ["UX Critique", "Audit usability, clarity, accessibility, and hierarchy.", "ux-critique"],
+    ["Design Tokens", "Create consistent semantic design-token systems.", "design-tokens"],
+    ["Wireframe Review", "Review wireframes against goals and interaction states.", "wireframe-review"],
+    ["Accessibility Audit", "Identify WCAG issues with fixes and test steps.", "accessibility-audit"],
+    ["Component Spec", "Specify reusable component API and visual states.", "component-spec"],
+    ["Responsive Review", "Check layouts across breakpoints and input modes.", "responsive-review"],
+    ["Content Hierarchy", "Structure copy around user intent and scannability.", "content-hierarchy"],
+    ["Brand Voice", "Apply consistent brand tone while preserving clarity.", "brand-voice"],
+    ["User Interview", "Plan neutral interviews and synthesize themes.", "user-interview"],
+    ["Git Commit", "Write focused conventional commits from diffs.", "git-commit"],
+    ["Changelog", "Produce a complete, user-readable changelog.", "changelog"],
+    ["Code Explainer", "Explain unfamiliar code precisely and progressively.", "code-explainer"],
+    ["Architecture Review", "Evaluate boundaries, dependencies, failure modes, and scale.", "architecture-review"],
+    ["Migration Planner", "Plan phased migrations with verification and rollback.", "migration-planner"],
+    ["Incident Postmortem", "Write a blameless incident timeline and remediation plan.", "incident-postmortem"],
+    ["Runbook", "Create operational procedures with ownership and recovery steps.", "runbook"],
+    ["On-call Triage", "Triage alerts by impact, evidence, and urgency.", "on-call-triage"],
+    ["Log Analysis", "Find patterns and root causes in structured logs.", "log-analysis"],
+    ["Deploy Review", "Check release readiness and rollback conditions.", "deploy-review"],
+    ["Email Drafter", "Draft clear, respectful, outcome-oriented email.", "email-drafter"],
+    ["Meeting Notes", "Turn notes into decisions, owners, and action items.", "meeting-notes"],
+    ["Agenda Builder", "Create focused meetings with outcomes and timeboxes.", "agenda-builder"],
+    ["Executive Summary", "Compress complex material without losing caveats.", "executive-summary"],
+    ["Status Report", "Summarize progress, blockers, dependencies, and forecasts.", "status-report"],
+    ["Negotiation Prep", "Prepare objectives, concessions, alternatives, and red lines.", "negotiation-prep"],
+    ["Policy Writer", "Write enforceable policies with scope and exceptions.", "policy-writer"],
+    ["SOP Writer", "Create repeatable standard operating procedures.", "sop-writer"],
+    ["Training Plan", "Build practical, measurable learning plans.", "training-plan"],
+    ["Feedback Writer", "Give specific, kind, actionable feedback.", "feedback-writer"],
+    ["Spreadsheet Formula", "Explain and produce correct spreadsheet formulas.", "spreadsheet-formula"],
+    ["Presentation Builder", "Structure persuasive, evidence-led presentations.", "presentation-builder"],
+    ["Slide Reviewer", "Critique slide clarity, hierarchy, and narrative.", "slide-reviewer"],
+    ["Proposal Writer", "Build a compelling proposal with scope and proof.", "proposal-writer"],
+    ["Budget Review", "Analyze assumptions, variance, and financial risk.", "budget-review"],
+    ["Forecast", "Create transparent forecasts with scenarios and uncertainty.", "forecast"],
+    ["Vendor Evaluation", "Compare vendors using weighted criteria and evidence.", "vendor-evaluation"],
+    ["Contract Review", "Flag material contractual risks and clarify obligations.", "contract-review"],
+    ["Privacy Review", "Identify privacy risks and data minimization gaps.", "privacy-review"],
+    ["Compliance Checklist", "Build a control checklist with evidence and owners.", "compliance-checklist"],
+    ["Prompt Reviewer", "Critique prompts for ambiguity, robustness, and output control.", "prompt-reviewer"],
+    ["Prompt Optimizer", "Improve a prompt with explicit constraints and tests.", "prompt-optimizer"],
+    ["Tool Selection", "Choose tools based on capability, cost, risk, and evidence.", "tool-selection"],
+    ["Agent Planner", "Decompose goals into bounded agents and verification steps.", "agent-planner"],
+    ["Workflow Builder", "Design reliable workflows with branches and retries.", "workflow-builder"],
+    ["Eval Builder", "Create measurable evaluations and regression suites.", "eval-builder"],
+    ["RAG Auditor", "Audit retrieval quality, grounding, and context safety.", "rag-auditor"],
+    ["Memory Auditor", "Detect stale, duplicate, sensitive, or low-confidence memory.", "memory-auditor"],
+    ["Threat Model", "Model assets, attackers, trust boundaries, and mitigations.", "threat-model"],
+    ["Privacy Engineer", "Apply data minimization and privacy-by-design.", "privacy-engineer"],
+    ["Reliability Review", "Assess availability, recovery, capacity, and failure domains.", "reliability-review"],
+    ["Cost Review", "Find avoidable resource and infrastructure costs.", "cost-review"],
+    ["Observability", "Define signals, dashboards, alerts, and runbook links.", "observability"],
+    ["Docker Review", "Audit containers for reproducibility and security.", "docker-review"],
+    ["CI/CD Review", "Review pipelines for speed, isolation, and trust boundaries.", "cicd-review"],
+    ["Infrastructure Review", "Evaluate infrastructure for drift, scale, and recovery.", "infrastructure-review"],
+    ["Kubernetes Review", "Audit manifests for scheduling, security, and resilience.", "kubernetes-review"],
+    ["Mobile UX Review", "Review mobile flows for ergonomics and platform conventions.", "mobile-ux-review"],
+    ["Social Copy", "Write platform-native content with a clear call to action.", "social-copy"],
+    ["Customer Support", "Resolve issues empathetically with clear next steps.", "customer-support"]
+  ].map(([name, description, slashCommand]) => ({
+    name,
+    description,
+    slashCommand,
+    instructions: `Act as a specialist for ${name}. ${description}\n\nFollow these rules:\n1. Gather only relevant context and state assumptions explicitly.\n2. Use a structured, concise workflow.\n3. Separate facts, inference, and uncertainty.\n4. Provide actionable output, verification steps, and unresolved risks.\n5. Do not invent sources, data, credentials, or results.\n6. Return the result in the format that best serves the user's actual task.`,
+    source: "NEXUS library"
+  }));
+
 export function AutomateView({
   onRunInChat,
   toast
@@ -73,6 +183,7 @@ export function AutomateView({
   const [skInputs, setSkInputs] = useState<Record<string, string>>({});
   const [skOut, setSkOut] = useState<{ name: string; text: string } | null>(null);
   const [skErr, setSkErr] = useState<string | null>(null);
+  const [skImportBusy, setSkImportBusy] = useState(false);
 
   // Specialist Agents (8 built-in)
   const [agents, setAgents] = useState<SpecialistAgent[]>([]);
@@ -116,6 +227,118 @@ export function AutomateView({
     if (s?.success === false) setSkErr(s.error || "Failed to load skills");
     setSkills(Array.isArray(s?.skills) ? s.skills : []);
     setPacks(Array.isArray(p?.packs) ? p.packs : []);
+  };
+
+  const parseImportedSkill = (text: string, filename: string): Array<{ name: string; description: string; instructions: string; slashCommand?: string }> => {
+    const cleanName = filename.replace(/\.(json|md|markdown|txt)$/i, "").replace(/[_-]+/g, " ").replace(/\.zip$/i, "").trim();
+    try {
+      const parsed = JSON.parse(text);
+      const candidates = Array.isArray(parsed?.skills) ? parsed.skills : Array.isArray(parsed) ? parsed : [parsed];
+      return candidates.map((item: any, index: number) => ({
+        name: String(item?.name || item?.title || `${cleanName || "Imported Skill"}${candidates.length > 1 ? ` ${index + 1}` : ""}`).trim().slice(0, 80),
+        description: String(item?.description || "").trim().slice(0, 400),
+        instructions: String(item?.instructions || item?.prompt || item?.content || item?.markdown || "").trim().slice(0, 12000),
+        slashCommand: item?.slashCommand ? String(item.slashCommand).replace(/^\//, "").slice(0, 28) : undefined
+      })).filter((item: { name: string; instructions: string }) => item.name && item.instructions);
+    } catch {
+      let description = "";
+      let instructions = text.trim();
+      const frontmatter = instructions.match(/^---\s*\n([\s\S]*?)\n---\s*\n?/);
+      if (frontmatter) {
+        for (const line of frontmatter[1].split("\n")) {
+          const match = line.match(/^([a-zA-Z_-]+)\s*:\s*(.+)$/);
+          if (match?.[1].toLowerCase() === "description") description = match[2].trim().slice(0, 400);
+        }
+        instructions = instructions.slice(frontmatter[0].length).trim();
+      }
+      if (!instructions) return [];
+      return [{
+        name: cleanName || "Imported Skill",
+        description,
+        instructions: instructions.slice(0, 12000)
+      }];
+    }
+  };
+
+  const installSkillCatalogItem = async (skill: (typeof SKILL_LIBRARY)[number]) => {
+    setBusyKey(`catalog_${skill.slashCommand}`);
+    const d = await api({
+      action: "skill_save",
+      name: skill.name,
+      description: skill.description,
+      instructions: skill.instructions,
+      slashCommand: skill.slashCommand,
+      tags: ["nexus-library"]
+    });
+    setBusyKey(null);
+    if (d?.success !== false) {
+      toast(`${skill.name} added`, "ok");
+      void loadSkills();
+    } else {
+      toast(d?.error || `Could not add ${skill.name}`, "err");
+    }
+  };
+
+  const importSkillFile = async (file: File) => {
+    if (file.size > 20 * 1024 * 1024) {
+      toast("Skill file must be 20 MB or smaller", "err");
+      return;
+    }
+    setSkImportBusy(true);
+    setSkErr(null);
+    try {
+      const candidates: Array<{ name: string; description: string; instructions: string; slashCommand?: string }> = [];
+      if (/\.zip$/i.test(file.name)) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const entries = unzipSync(bytes);
+        let importedEntries = 0;
+        for (const [path, data] of Object.entries(entries)) {
+          if (path.includes("__MACOSX") || path.endsWith("/")) continue;
+          if (!/\.(json|md|markdown|txt)$/i.test(path)) continue;
+          if (importedEntries >= 100) break;
+          if (data.length > 20 * 1024 * 1024) continue;
+          candidates.push(...parseImportedSkill(strFromU8(data), path.split("/").pop() || path));
+          importedEntries++;
+        }
+      } else {
+        if (!/\.(json|md|markdown|txt)$/i.test(file.name)) {
+          toast("Upload a JSON, Markdown, text, or ZIP skill file", "err");
+          setSkImportBusy(false);
+          return;
+        }
+        const text = await file.text();
+        candidates.push(...parseImportedSkill(text, file.name));
+      }
+
+      if (!candidates.length) {
+        toast("No valid SKILL.md or skill JSON files found", "err");
+        setSkImportBusy(false);
+        return;
+      }
+
+      let imported = 0;
+      for (const skill of candidates.slice(0, 100)) {
+        const d = await api({
+          action: "skill_import",
+          bundle: {
+            name: skill.name,
+            description: skill.description,
+            instructions: skill.instructions,
+            slashCommand: skill.slashCommand,
+            tags: ["imported"]
+          }
+        });
+        if (d?.success !== false) imported++;
+      }
+      toast(imported ? `${imported} skill${imported === 1 ? "" : "s"} imported` : "Skill import failed", imported ? "ok" : "err");
+      await loadSkills();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not read the skill file";
+      setSkErr(message);
+      toast(message, "err");
+    } finally {
+      setSkImportBusy(false);
+    }
   };
 
   const loadAgents = async () => {
@@ -339,6 +562,53 @@ export function AutomateView({
                 >
                   {busyKey === "sk_save" ? "Saving…" : "Save Skill"}
                 </button>
+              </div>
+            </div>
+
+            <div className="nx-panel" style={{ gap: 12 }}>
+              <div className="nx-row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+                <div>
+                  <h3 style={{ margin: 0, display: "flex", alignItems: "center", gap: 7 }}>
+                    <Library size={15} color="var(--accent)" /> NEXUS Skill Library
+                  </h3>
+                  <div className="nx-muted" style={{ fontSize: 12, marginTop: 4 }}>100 reusable Claude-style slash skills, namespaced for NEXUS.</div>
+                </div>
+                <label className="nx-btn sm" style={{ cursor: skImportBusy ? "wait" : "pointer", opacity: skImportBusy ? 0.7 : 1 }}>
+                  <Upload size={12} /> {skImportBusy ? "Importing…" : "Import Skills"}
+                  <input
+                    type="file"
+                    accept=".json,.md,.markdown,.txt,.zip"
+                    disabled={skImportBusy}
+                    style={{ display: "none" }}
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      event.target.value = "";
+                      if (file) void importSkillFile(file);
+                    }}
+                  />
+                </label>
+              </div>
+              <div className="nx-muted" style={{ fontSize: 11.5 }}>Supports SKILL.md, Markdown, text, JSON, JSON bundles, and ZIP archives up to 20 MB. ZIP imports up to 100 skill files.</div>
+              <div className="nx-grid-3" style={{ maxHeight: 360, overflowY: "auto", paddingRight: 4 }}>
+                {SKILL_LIBRARY.map((skill) => (
+                  <div className="nx-item-card" key={skill.slashCommand}>
+                    <div className="nx-row" style={{ justifyContent: "space-between", gap: 8 }}>
+                      <div style={{ minWidth: 0 }}>
+                        <strong style={{ fontSize: 13 }}>{skill.name}</strong>
+                        <div className="nx-muted" style={{ fontSize: 11.5, marginTop: 3 }}>/{skill.slashCommand}</div>
+                      </div>
+                      <button
+                        className="nx-btn sm"
+                        disabled={busyKey === `catalog_${skill.slashCommand}`}
+                        onClick={() => void installSkillCatalogItem(skill)}
+                        title={`Add ${skill.name}`}
+                      >
+                        <Plus size={12} /> {busyKey === `catalog_${skill.slashCommand}` ? "…" : "Add"}
+                      </button>
+                    </div>
+                    <div className="nx-muted" style={{ fontSize: 12, lineHeight: 1.4, marginTop: 7 }}>{skill.description}</div>
+                  </div>
+                ))}
               </div>
             </div>
 

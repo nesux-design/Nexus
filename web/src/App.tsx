@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Bot, Check, CheckSquare, Compass, Cpu, Download, EyeOff, FolderOpen, Headphones, LogIn, LogOut, MessageSquare,
-  Moon, MoreHorizontal, PanelLeft, Pencil, Pin, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Sun, TerminalSquare, Trash2, UserCheck, Wrench, X
+  Moon, MoreHorizontal, PanelLeft, Pencil, Pin, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Sun, TerminalSquare, Trash2, UserCheck, Users, Wrench, X
 } from "lucide-react";
 import { api, downloadTextFile, loadCredentials, loadLocalChats, saveLocalChats, uid } from "./lib/api";
 import {
@@ -18,6 +18,7 @@ import { ArtifactPane } from "./components/ArtifactPane";
 import { WorkspaceDrawer } from "./components/WorkspaceDrawer";
 import { CommandPalette } from "./components/CommandPalette";
 import { ConfirmDialog, type ConfirmState } from "./components/ConfirmDialog";
+import { GroupChatView, type GroupChatRecord } from "./components/GroupChatView";
 import { ChatView } from "./views/ChatView";
 import { NexusAgentView } from "./views/NexusAgentView";
 import { DiscoverView } from "./views/DiscoverView";
@@ -144,6 +145,12 @@ export function App() {
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [pendingInvite, setPendingInvite] = useState<any | null>(null);
   const [joiningInvite, setJoiningInvite] = useState(false);
+  const [groupChats, setGroupChats] = useState<GroupChatRecord[]>([]);
+  const [activeGroupChat, setActiveGroupChat] = useState<GroupChatRecord | null>(null);
+  const [newGroupOpen, setNewGroupOpen] = useState(false);
+  const [newGroupName, setNewGroupName] = useState("");
+  const [newGroupInstructions, setNewGroupInstructions] = useState("");
+  const [creatingGroup, setCreatingGroup] = useState(false);
 
   useEffect(() => {
     try {
@@ -218,6 +225,56 @@ export function App() {
     } catch {}
     setSyncingChats(false);
   }, []);
+
+  const refreshGroupChats = useCallback(async () => {
+    const userId = authUserRef.current?.id;
+    if (!userId) {
+      setGroupChats([]);
+      return [];
+    }
+    const shared = await api({ action: "project_shared_list" });
+    if (shared?.success === false || !Array.isArray(shared?.projects)) {
+      console.error("Could not load group chats", shared?.error || "invalid group list response");
+      return [];
+    }
+    const records = await Promise.all(shared.projects.map(async (project: any) => {
+      const result = await api({ action: "group_thread_list", projectId: project.id });
+      if (result?.success === false || !Array.isArray(result?.threads)) {
+        console.error("Could not load group threads", project.id, result?.error || "invalid thread list response");
+        return [];
+      }
+      const threads = result.threads;
+      if (!threads.length) {
+        return [{
+          projectId: project.id,
+          projectName: project.name || "Group chat",
+          role: project.role || "viewer",
+          memberCount: Number(project.memberCount || 1),
+          threadId: null,
+          threadTitle: "Start a conversation"
+        } satisfies GroupChatRecord];
+      }
+      return threads.map((thread: any) => ({
+        projectId: project.id,
+        projectName: project.name || "Group chat",
+        role: project.role || "viewer",
+        memberCount: Number(project.memberCount || 1),
+        threadId: thread.id,
+        threadTitle: thread.title || "Group chat"
+      } satisfies GroupChatRecord));
+    }));
+    const groups = records.flat();
+    setGroupChats(groups);
+    return groups;
+  }, []);
+
+  useEffect(() => {
+    if (authUser?.id) void refreshGroupChats();
+    else {
+      setGroupChats([]);
+      setActiveGroupChat(null);
+    }
+  }, [authUser?.id, refreshGroupChats]);
 
   const syncServerPrefs = useCallback(async () => {
     try {
@@ -354,6 +411,7 @@ export function App() {
   }, []);
 
   const startNewChat = useCallback(() => {
+    setActiveGroupChat(null);
     setActiveLocalId(uid("c"));
     setMessages([]);
     setConversationId(null);
@@ -463,12 +521,75 @@ export function App() {
   }, [activeLocalId, chatScope]);
 
   const openChat = (c: LocalChatRecord) => {
+    setActiveGroupChat(null);
     setActiveLocalId(c.id);
     setConversationId(c.convId);
     setMessages(c.messages || []);
     setTemporary(false);
     setSection("chat");
     if (window.innerWidth <= 900) setSidebarOpen(false);
+  };
+
+  const openGroupChat = (group: GroupChatRecord) => {
+    setActiveGroupChat(group);
+    setTemporary(false);
+    setSection("chat");
+    if (window.innerWidth <= 900) setSidebarOpen(false);
+  };
+
+  const createGroupChat = async () => {
+    const name = newGroupName.trim();
+    if (!name || creatingGroup) return;
+    if (!authUser) {
+      setNewGroupOpen(false);
+      setShowAuthModal(true);
+      return;
+    }
+    setCreatingGroup(true);
+    const projectResult = await api({
+      action: "project_create",
+      name,
+      description: "Shared group conversation",
+      instructions: newGroupInstructions.trim()
+    });
+    const project = projectResult?.project;
+    if (projectResult?.success === false || !project?.id) {
+      setCreatingGroup(false);
+      toast(projectResult?.error || "Could not create the group", "err");
+      return;
+    }
+    setNewGroupOpen(false);
+    setNewGroupName("");
+    setNewGroupInstructions("");
+    const threadResult = await api({
+      action: "group_thread_create",
+      projectId: project.id,
+      title: "General"
+    });
+    setCreatingGroup(false);
+    if (threadResult?.success === false || !threadResult?.thread?.id) {
+      toast(threadResult?.error || "Group created, but its chat could not be started", "err");
+      void refreshGroupChats();
+      return;
+    }
+    const group: GroupChatRecord = {
+      projectId: project.id,
+      projectName: project.name || name,
+      role: "owner",
+      memberCount: 1,
+      threadId: threadResult.thread.id,
+      threadTitle: threadResult.thread.title || "General"
+    };
+    setGroupChats((current) => [group, ...current.filter((item) =>
+      item.projectId !== group.projectId || item.threadId !== group.threadId
+    )]);
+    setActiveGroupChat(group);
+    setTemporary(false);
+    setSection("chat");
+    setNewGroupOpen(false);
+    setNewGroupName("");
+    setNewGroupInstructions("");
+    toast("Group chat created", "ok");
   };
 
   const enterSelectMode = (initialId?: string) => {
@@ -588,6 +709,7 @@ export function App() {
   };
 
   const runInChat = (prompt: string) => {
+    setActiveGroupChat(null);
     setSection("chat");
     setPendingPrompt(prompt);
     if (window.innerWidth <= 900) setSidebarOpen(false);
@@ -809,6 +931,58 @@ export function App() {
               )}
             </div>
           )}
+
+          <div className="nx-nav-group nx-group-chat-list">
+            <div className="nx-nav-label nx-group-chat-list-head">
+              <span>Group chats ({groupChats.length})</span>
+              <button
+                type="button"
+                className="nx-icon-btn"
+                title="Create group chat"
+                aria-label="Create group chat"
+                onClick={() => {
+                  if (!authUser) {
+                    setShowAuthModal(true);
+                    return;
+                  }
+                  setNewGroupOpen(true);
+                }}
+              >
+                <Plus size={13} />
+              </button>
+            </div>
+            {groupChats.slice(0, 20).map((group) => {
+              const isActive = section === "chat" &&
+                activeGroupChat?.projectId === group.projectId &&
+                activeGroupChat?.threadId === group.threadId;
+              return (
+                <button
+                  type="button"
+                  className={`nx-group-chat-row${isActive ? " active" : ""}`}
+                  key={`${group.projectId}:${group.threadId || "empty"}`}
+                  onClick={() => openGroupChat(group)}
+                >
+                  <Users size={13} />
+                  <span className="nx-group-chat-row-label">
+                    <strong>{group.projectName}</strong>
+                    <small>{group.threadTitle}</small>
+                  </span>
+                </button>
+              );
+            })}
+            {!groupChats.length && (
+              <button
+                type="button"
+                className="nx-group-chat-empty-link"
+                onClick={() => {
+                  if (!authUser) setShowAuthModal(true);
+                  else setNewGroupOpen(true);
+                }}
+              >
+                Start a shared conversation
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="nx-sidebar-foot">
@@ -886,7 +1060,11 @@ export function App() {
                 <PanelLeft size={17} />
               </button>
             )}
-            <span className="nx-view-title">{TITLES[section]}</span>
+            <span className="nx-view-title">
+              {section === "chat" && activeGroupChat
+                ? `${activeGroupChat.projectName} · ${activeGroupChat.threadTitle}`
+                : TITLES[section]}
+            </span>
             {section === "chat" && temporary && (
               <span className="nx-badge warn">Incognito</span>
             )}
@@ -937,7 +1115,19 @@ export function App() {
               className="nx-view-enter"
               style={{ display: section === "chat" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0 }}
             >
-              <ChatView
+              {activeGroupChat ? (
+                <GroupChatView
+                  group={activeGroupChat}
+                  toast={toast}
+                  onThreadCreated={(group) => {
+                    setActiveGroupChat(group);
+                    setGroupChats((current) => current.map((item) =>
+                      item.projectId === group.projectId && !item.threadId ? group : item
+                    ));
+                    void refreshGroupChats();
+                  }}
+                />
+              ) : <ChatView
                 messages={messages}
                 setMessages={setMessages}
                 sessionId={activeLocalId}
@@ -969,7 +1159,7 @@ export function App() {
                 }}
                 onTelemetry={setTelemetry}
                 toast={toast}
-              />
+              />}
             </div>
             {section !== "chat" && (
               <div key={section} className="nx-view-enter">
@@ -1090,6 +1280,47 @@ export function App() {
         style={{ display: "none" }}
       />
 
+      {newGroupOpen && (
+        <div className="nx-confirm-backdrop" onClick={() => setNewGroupOpen(false)} role="presentation">
+          <form
+            className="nx-confirm-card"
+            onClick={(event) => event.stopPropagation()}
+            onSubmit={(event) => { event.preventDefault(); void createGroupChat(); }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Create group chat"
+          >
+            <strong style={{ fontSize: 15 }}>Create a group chat</strong>
+            <div className="nx-muted" style={{ fontSize: 13, lineHeight: 1.45 }}>
+              Invite people into one shared conversation. Messages and the group&apos;s AI context are shared with its members.
+            </div>
+            <input
+              className="nx-input"
+              autoFocus
+              value={newGroupName}
+              onChange={(event) => setNewGroupName(event.target.value)}
+              placeholder="Group name"
+              maxLength={80}
+              required
+            />
+            <textarea
+              className="nx-textarea"
+              value={newGroupInstructions}
+              onChange={(event) => setNewGroupInstructions(event.target.value)}
+              placeholder="Optional shared context or instructions for NEXUS"
+              maxLength={2000}
+              rows={3}
+            />
+            <div className="nx-row" style={{ justifyContent: "flex-end", gap: 8 }}>
+              <button type="button" className="nx-btn sm" disabled={creatingGroup} onClick={() => setNewGroupOpen(false)}>Cancel</button>
+              <button type="submit" className="nx-btn sm primary" disabled={creatingGroup || !newGroupName.trim()}>
+                {creatingGroup ? "Creating…" : "Create group"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {renameTarget && (
         <div className="nx-confirm-backdrop" onClick={() => setRenameTarget(null)} role="dialog" aria-label="Rename chat">
           <div className="nx-confirm-card" onClick={(e) => e.stopPropagation()}>
@@ -1203,7 +1434,10 @@ export function App() {
                         if (d && d.success !== false) {
                           setPendingInvite(null);
                           toast(`Joined ${d.projectName || pendingInvite.projectName}!`, "ok");
-                          navigate("library");
+                          const groups = await refreshGroupChats();
+                          const joinedGroup = groups.find((group) => group.projectId === d.projectId && group.threadId);
+                          if (joinedGroup) setActiveGroupChat(joinedGroup);
+                          navigate("chat");
                         } else {
                           toast(d?.error || "Could not join group", "err");
                         }

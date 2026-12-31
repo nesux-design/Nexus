@@ -515,7 +515,7 @@ export function mcpToolsToOpenAITools(mcpTools) {
   }));
 }
 
-export async function loadMcpToolsForUser(env, userId, { connectors = null, limit = 6 } = {}) {
+export async function loadMcpToolsForUser(env, userId, { connectors = null, limit = 6, message = "" } = {}) {
   if (!(env?.NEXUS_INTERNAL_AUTH_SECRET || env?.NEXUS_AUTH_SECRET || env?.MCP_AUTH_SECRET || env?.NEXUS_HMAC_SECRET) || !userId) {
     return { tools: [], nameMap: {}, connectors: [], notes: ["MCP secret or userId missing"] };
   }
@@ -524,18 +524,50 @@ export async function loadMcpToolsForUser(env, userId, { connectors = null, limi
     list = await listMcpConnectors(env, userId);
   }
   const priority = ["cloudflare", "github", "supabase", "vercel", "netlify", "airtable", "atlassian", "sentry"];
-  const ids = (list || [])
+  const listedIds = (list || [])
     .map((c) => (typeof c === "string" ? c : c.id))
     .filter(Boolean)
     .sort((a, b) => {
       const ia = priority.indexOf(a);
       const ib = priority.indexOf(b);
       return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
-    })
-    .slice(0, limit);
+    });
+  const builtInIds = listedIds.filter((id) => !String(id).startsWith("custom/"));
 
   const tools = [];
   const notes = [];
+  let customIds = listedIds.filter((id) => String(id).startsWith("custom/")).slice(0, Math.max(0, limit));
+  const customNames = new Map();
+
+  if (!connectors || !connectors.length) {
+    try {
+      const customRes = await listCustomMcps(env, userId);
+      if (customRes?.success === false) notes.push(`custom MCPs: ${customRes.error || "list failed"}`);
+      const query = String(message || "").toLowerCase();
+      const customServers = (customRes?.connectors || [])
+        .filter((item) => item?.id && (item.connected || item.authMode === "none"))
+        .sort((a, b) => {
+          const matches = (item) => {
+            const name = String(item.name || "").toLowerCase();
+            const host = (() => {
+              try { return new URL(item.url).hostname.toLowerCase(); } catch { return ""; }
+            })();
+            return Number(Boolean(query && (query.includes(name) || (host && query.includes(host)))));
+          };
+          return matches(b) - matches(a);
+        });
+      const selectedCustom = customServers.slice(0, Math.min(3, Math.max(0, limit)));
+      customIds = selectedCustom.map((item) => `custom/${item.id}`);
+      for (const item of selectedCustom) customNames.set(`custom/${item.id}`, item.name || item.id);
+    } catch (e) {
+      notes.push(`custom MCPs: ${e?.message || e}`);
+    }
+  }
+
+  const ids = [
+    ...customIds,
+    ...builtInIds.filter((id) => !String(id).startsWith("custom/")).slice(0, Math.max(0, limit - customIds.length))
+  ];
 
   await Promise.all(
     ids.map(async (id) => {
@@ -549,9 +581,11 @@ export async function loadMcpToolsForUser(env, userId, { connectors = null, limi
           notes.push(`${id}: ${res.error || "failed"}`);
           return;
         }
-        for (const tool of res.tools || []) {
+        const availableTools = String(id).startsWith("custom/") ? (res.tools || []).slice(0, 20) : (res.tools || []);
+        for (const tool of availableTools) {
           tools.push({
             connector: id,
+            ...(customNames.has(id) ? { connectorName: customNames.get(id) } : {}),
             name: tool.name,
             description: tool.description || tool.name,
             inputSchema: tool.inputSchema || tool.input_schema
@@ -1154,7 +1188,7 @@ export function matchMcpFromMessage(message, mcpTools = [], opts = {}) {
     };
   }
 
-  const hasActionVerb = /\b(list|show|get|fetch|find|create|update|delete|send|read|write|open|deploy|check|retrieve|add|remove|edit|comment|run|execute|view|look up|whoami|identity|profile|batao|dikhao|bindings?|variables?|vars?|env|secrets?|routes?|triggers?|crons?|logs?|traces?|settings?|config|details?|info|schema|saare|sare|full)\b/i.test(query);
+  const hasActionVerb = /\b(list|show|get|fetch|find|create|update|delete|send|read|write|open|deploy|check|retrieve|add|remove|edit|comment|run|execute|view|look up|whoami|identity|profile|batao|dikhao|crawl|scrape|browse|extract|bindings?|variables?|vars?|env|secrets?|routes?|triggers?|crons?|logs?|traces?|settings?|config|details?|info|schema|saare|sare|full)\b/i.test(query);
   const hasExplicitDocsIntent = Boolean(prefNorm) || /\b(docs|documentation|api\s+reference|sdk\s+reference|developer\s+docs)\b/i.test(query) || (explicitConnectorOrPlatform && /\b(search|docs|documentation|reference)\b/i.test(query));
   const wantsIdentity = /\b(whoami|identity|connected identity|profile|mera account|my account)\b/i.test(query);
   const candidates = [];
@@ -1167,7 +1201,8 @@ export function matchMcpFromMessage(message, mcpTools = [], opts = {}) {
     const name = String(tool.name);
     const nameL = name.toLowerCase();
     const normalizedName = nameL.replace(/[_-]+/g, " ").replace(/[^a-z0-9 ]/g, " ").trim();
-    const normalizedConnector = connector.toLowerCase().replace(/[_-]+/g, " ").replace(/[^a-z0-9 ]/g, " ").trim();
+    const connectorLabel = String(tool.connectorName || connector);
+    const normalizedConnector = connectorLabel.toLowerCase().replace(/[_-]+/g, " ").replace(/[^a-z0-9 ]/g, " ").trim();
     const connectorToken = normalizedConnector.split(/\s+/)[0] || "";
     const connectorMentioned = (prefNorm && normId(connector) === prefNorm)
       || (normalizedConnector && (" " + query + " ").includes(" " + normalizedConnector + " "))
