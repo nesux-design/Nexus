@@ -15951,6 +15951,16 @@ var worker_default = {
     const url = new URL(request.url);
     const path = url.pathname;
     const pathname = url.pathname;
+    // Google Search Console HTML-file ownership verification (public root route).
+    if (path === "/googleea64704374a6266c.html" && request.method === "GET") {
+      return new Response("google-site-verification: googleea64704374a6266c.html", {
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Cache-Control": "public, max-age=3600",
+          "X-Content-Type-Options": "nosniff"
+        }
+      });
+    }
     const ip = request.headers.get("CF-Connecting-IP") || "unknown";
     if (path === "/health")
       return await handleHealthAction(env2);
