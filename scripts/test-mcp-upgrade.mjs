@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   buildMcpHeaders,
   classifyMcpToolRisk,
+  canAutoContinueMcpToolChain,
   normalizeMcpResult,
   buildMcpAnswerPrompt,
   listMcpTools,
@@ -29,6 +30,55 @@ test("mcp-client classifies risk annotations & heuristics accurately", () => {
   assert.equal(classifyMcpToolRisk({ name: "remove_repo" }), "destructive");
   assert.equal(classifyMcpToolRisk({ name: "list_sites" }), "read");
   assert.equal(classifyMcpToolRisk({ name: "create_ticket" }), "write");
+});
+
+test("mcp follow-up chaining is bounded, non-repeating, and read-only", () => {
+  const seenCalls = new Set(["cloudflare:list_zones:{}"]);
+  const result = { success: true };
+  const base = {
+    result,
+    seenCalls,
+    completedSteps: 1,
+    maxSteps: 3
+  };
+  assert.equal(canAutoContinueMcpToolChain({
+    ...base,
+    tool: { connector: "cloudflare", name: "list_dns_records", risk: "read" },
+    callKey: "cloudflare:list_dns_records:{}"
+  }), true);
+  assert.equal(canAutoContinueMcpToolChain({
+    ...base,
+    tool: { connector: "github", name: "create_issue", risk: "write" },
+    callKey: "github:create_issue:{}"
+  }), false);
+  assert.equal(canAutoContinueMcpToolChain({
+    ...base,
+    tool: { connector: "github", name: "delete_issue", risk: "destructive" },
+    callKey: "github:delete_issue:{}"
+  }), false);
+  assert.equal(canAutoContinueMcpToolChain({
+    ...base,
+    tool: { connector: "cloudflare", name: "list_zones", risk: "read" },
+    callKey: "cloudflare:list_zones:{}"
+  }), false);
+  assert.equal(canAutoContinueMcpToolChain({
+    ...base,
+    tool: { connector: "cloudflare", name: "list_dns_records", risk: "read" },
+    callKey: "cloudflare:list_dns_records:{}",
+    completedSteps: 3
+  }), false);
+  assert.equal(canAutoContinueMcpToolChain({
+    ...base,
+    tool: { connector: "cloudflare", name: "list_dns_records", risk: "read" },
+    callKey: "cloudflare:list_dns_records:{}",
+    result: { success: true, oauth_required: true }
+  }), false);
+  assert.equal(canAutoContinueMcpToolChain({
+    ...base,
+    tool: { connector: "cloudflare", name: "list_dns_records", risk: "read" },
+    callKey: "cloudflare:list_dns_records:{}",
+    result: { success: false }
+  }), false);
 });
 
 test("mcp-client normalizes rich results and avoids raw JSON dumps in prompt", () => {

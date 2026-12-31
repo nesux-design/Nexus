@@ -182,7 +182,8 @@ import {
   listMcpPrompts,
   getMcpPrompt,
   getMcpServerHealth,
-  classifyMcpToolRisk
+  classifyMcpToolRisk,
+  canAutoContinueMcpToolChain
 } from "./mcp-client.js";
 import {
   handleBotSave,
@@ -8626,7 +8627,10 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
                 toolArgs = planned.arguments;
               }
             }
-            const toolRisk = typeof classifyMcpToolRisk === "function" ? classifyMcpToolRisk({ ...forcedMcp, name: targetTool }) : "write";
+            const selectedMcpTool = mcpTools.find((tool) =>
+              tool && tool.connector === forcedMcp.connector && tool.name === targetTool
+            ) || { connector: forcedMcp.connector, name: targetTool };
+            const toolRisk = typeof classifyMcpToolRisk === "function" ? classifyMcpToolRisk(selectedMcpTool) : "write";
             if (toolRisk === "destructive" && options.confirmMcp !== true && body.confirmMcp !== true) {
               ultra.thinking("Confirmation required · " + cname + " · " + targetTool);
               const confirmMsg = `**${cname}** tool \`${targetTool}\` is marked as **destructive** and can delete or permanently alter data. Confirm to run it.`;
@@ -8650,6 +8654,10 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
             ultra.thinking("Running " + cname + " · " + targetTool);
             const _mcpT0 = Date.now();
             let mcpResult = { success: false, error: "call failed" };
+            const streamMcpTrace = [];
+            const seenStreamMcpCalls = new Set();
+            const initialCallKey = `${forcedMcp.connector}:${targetTool}:${JSON.stringify(toolArgs)}`;
+            seenStreamMcpCalls.add(initialCallKey);
             try {
               mcpResult = await callMcpTool(env2, userId, forcedMcp.connector, targetTool, toolArgs);
             } catch (e) {
@@ -8668,6 +8676,7 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
               if (repaired && repaired.tool && repaired.arguments && (repaired.tool !== targetTool || JSON.stringify(repaired.arguments) !== JSON.stringify(toolArgs))) {
                 targetTool = repaired.tool;
                 toolArgs = repaired.arguments;
+                seenStreamMcpCalls.add(`${forcedMcp.connector}:${targetTool}:${JSON.stringify(toolArgs)}`);
                 ultra.thinking("Retrying " + cname + " · " + targetTool);
                 try {
                   mcpResult = await callMcpTool(env2, userId, forcedMcp.connector, targetTool, toolArgs);
@@ -8676,22 +8685,116 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
                 }
               }
             }
+            streamMcpTrace.push({
+              connector: forcedMcp.connector,
+              tool: targetTool,
+              args: toolArgs,
+              success: !!(mcpResult && mcpResult.success !== false),
+              result: mcpResult
+            });
+            const followUpSteps = [];
+            let streamMcpConnector = forcedMcp.connector;
+            let blockedFollowUp = null;
+            if (mcpResult && mcpResult.success !== false && !mcpResult.oauth_required && typeof resolveToolIntent === "function") {
+              const { decls: streamLoopDecls, nameMap: streamLoopNameMap } = typeof mcpToolsToGeminiDeclarations === "function"
+                ? mcpToolsToGeminiDeclarations(mcpTools)
+                : { decls: [], nameMap: {} };
+              const streamLoopOpenAI = typeof mcpToolsToOpenAITools === "function" ? mcpToolsToOpenAITools(mcpTools) : [];
+              for (let stepIdx = 1; stepIdx < 3 && streamLoopDecls.length; stepIdx++) {
+                try {
+                  const obsSummary = streamMcpTrace.map((t, i) =>
+                    `Step ${i + 1} (${t.connector}.${t.tool}): ${JSON.stringify(t.result?.data ?? t.result).substring(0, 2500)}`
+                  ).join("\n\n");
+                  const nextDecision = await resolveToolIntent(
+                    message + "\n\n[Completed tool results — use another tool only if additional live data is strictly required; otherwise stop]:\n" + obsSummary,
+                    sessionContext, false, null, [], streamLoopDecls, streamLoopOpenAI
+                  );
+                  if (nextDecision?.action !== "execute_mcp" || !nextDecision.mcpTool) break;
+                  const mapped = streamLoopNameMap[nextDecision.mcpTool];
+                  const nextConnector = mapped?.connector || nextDecision.args?.connector;
+                  const nextTool = mapped?.tool || nextDecision.args?.tool;
+                  if (!nextConnector || !nextTool) break;
+                  const nextDescriptor = mcpTools.find((tool) =>
+                    tool && tool.connector === nextConnector && tool.name === nextTool
+                  );
+                  const nextArgs = { ...(nextDecision.args || {}) };
+                  delete nextArgs.connector;
+                  delete nextArgs.app;
+                  delete nextArgs.tool;
+                  delete nextArgs.action;
+                  delete nextArgs.name;
+                  if (typeof hasMissingRequiredMcpArgs === "function" && hasMissingRequiredMcpArgs(nextArgs, nextDescriptor?.inputSchema)) {
+                    if (typeof buildMcpArgsViaLLM !== "function") break;
+                    const repaired = await buildMcpArgsViaLLM(
+                      message, nextConnector, mcpTools, runMcpPlanner,
+                      nextDescriptor || { connector: nextConnector, name: nextTool },
+                      "Missing required arguments for the selected follow-up tool"
+                    );
+                    if (!repaired || repaired.tool !== nextTool || !repaired.arguments) break;
+                    for (const key of Object.keys(nextArgs)) delete nextArgs[key];
+                    Object.assign(nextArgs, repaired.arguments);
+                  }
+                  const nextCallKey = `${nextConnector}:${nextTool}:${JSON.stringify(nextArgs)}`;
+                  const nextRisk = typeof classifyMcpToolRisk === "function"
+                    ? classifyMcpToolRisk(nextDescriptor || { connector: nextConnector, name: nextTool })
+                    : "write";
+                  if (nextRisk !== "read") {
+                    blockedFollowUp = { connector: nextConnector, tool: nextTool, risk: nextRisk };
+                    break;
+                  }
+                  if (!canAutoContinueMcpToolChain({
+                    tool: nextDescriptor || { connector: nextConnector, name: nextTool },
+                    result: mcpResult,
+                    callKey: nextCallKey,
+                    seenCalls: seenStreamMcpCalls,
+                    completedSteps: streamMcpTrace.length,
+                    maxSteps: 3
+                  })) break;
+                  seenStreamMcpCalls.add(nextCallKey);
+                  ultra.thinking("Checking " + _niceName(nextConnector) + " · " + nextTool);
+                  try {
+                    mcpResult = await callMcpTool(env2, userId, nextConnector, nextTool, nextArgs);
+                  } catch (e) {
+                    mcpResult = { success: false, error: e && e.message ? e.message : String(e) };
+                  }
+                  streamMcpConnector = nextConnector;
+                  targetTool = nextTool;
+                  streamMcpTrace.push({
+                    connector: nextConnector,
+                    tool: nextTool,
+                    args: nextArgs,
+                    success: !!(mcpResult && mcpResult.success !== false),
+                    result: mcpResult
+                  });
+                  if (mcpResult?.oauth_required || mcpResult?.success === false) break;
+                  followUpSteps.push(...(typeof buildMcpThinkingSteps === "function"
+                    ? buildMcpThinkingSteps({ message, connector: nextConnector, tool: nextTool, result: mcpResult })
+                    : []));
+                } catch (followUpErr) {
+                  console.error("stream mcp follow-up", followUpErr && followUpErr.message);
+                  break;
+                }
+              }
+            }
             const _mcpMs = Date.now() - _mcpT0;
             const _argsPreview = Object.keys(toolArgs || {}).length ? JSON.stringify(toolArgs).slice(0, 120) : "";
-            const steps = typeof buildMcpThinkingSteps === "function"
-              ? buildMcpThinkingSteps({ message, connector: forcedMcp.connector, tool: targetTool, result: mcpResult, durationMs: _mcpMs, argsPreview: _argsPreview })
-              : [];
+            const steps = [
+              ...(typeof buildMcpThinkingSteps === "function"
+                ? (buildMcpThinkingSteps({ message, connector: forcedMcp.connector, tool: streamMcpTrace[0]?.tool || targetTool, result: streamMcpTrace[0]?.result, durationMs: _mcpMs, argsPreview: _argsPreview }) || [])
+                : []),
+              ...followUpSteps
+            ];
             if (mcpResult && mcpResult.oauth_required) {
-              const authUrl = await resolveMcpAuthorizeUrl(env2, userId, forcedMcp.connector, mcpResult);
+              const authUrl = await resolveMcpAuthorizeUrl(env2, userId, streamMcpConnector, mcpResult);
               const msg = authUrl
-                ? (`Connect **${cname}** to continue.`)
-                : (`Please reconnect **${cname}** from the **Connect** page.`);
+                ? (`Connect **${_niceName(streamMcpConnector)}** to continue.`)
+                : (`Please reconnect **${_niceName(streamMcpConnector)}** from the **Connect** page.`);
               ultra.chunk(msg);
               if (userId !== "anonymous") await addMessage(env2, ip, userId, sessionId, message, msg, false);
               ultra.done(msg, {
                 intent: "execute_mcp",
                 thinking_steps: steps,
-                mcp: { connector: forcedMcp.connector, connector_name: cname, tool: targetTool, oauth_required: true, authorize_url: authUrl },
+                mcp: { connector: streamMcpConnector, connector_name: _niceName(streamMcpConnector), tool: targetTool, oauth_required: true, authorize_url: authUrl },
                 model: "mcp"
               });
               return;
@@ -8700,7 +8803,7 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
               try {
                 await env2.KV.put(
                   "last_mcp:" + userId + ":" + sessionId,
-                  JSON.stringify({ connector: forcedMcp.connector, name: cname, tool: targetTool, ts: Date.now() }),
+                  JSON.stringify({ connector: streamMcpConnector, name: _niceName(streamMcpConnector), tool: targetTool, ts: Date.now() }),
                   { expirationTtl: 7200 }
                 );
               } catch {}
@@ -8708,16 +8811,35 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
             let streamConnectorVisual = null;
             try {
               streamConnectorVisual = buildConnectorVisual({
-                connector: forcedMcp.connector,
-                connectorName: cname,
+                connector: streamMcpConnector,
+                connectorName: _niceName(streamMcpConnector),
                 tool: targetTool,
-                data: mcpResult?.data !== undefined ? mcpResult.data : mcpResult,
+                data: streamMcpTrace.length > 1
+                  ? streamMcpTrace.map((trace) => ({ connector: trace.connector, tool: trace.tool, success: trace.success, data: trace.result?.data !== undefined ? trace.result.data : trace.result }))
+                  : (mcpResult?.data !== undefined ? mcpResult.data : mcpResult),
                 userMessage: message
               });
             } catch {}
+            const combinedMcpData = streamMcpTrace.length > 1
+              ? streamMcpTrace.map((trace) => ({
+                connector: trace.connector,
+                tool: trace.tool,
+                success: trace.success,
+                data: trace.result?.data !== undefined ? trace.result.data : trace.result
+              }))
+              : (mcpResult?.data !== undefined ? mcpResult.data : mcpResult);
+            const mcpAnswerMessage = blockedFollowUp
+              ? `${message}\n\n[Safety: the next suggested tool ${blockedFollowUp.connector}.${blockedFollowUp.tool} was not run because it is a ${blockedFollowUp.risk} action. Tell the user it needs explicit confirmation.]`
+              : message;
             const answerPrompt = typeof buildMcpAnswerPrompt === "function"
-              ? buildMcpAnswerPrompt(message, forcedMcp.connector, targetTool, mcpResult, { hasVisualCard: Boolean(streamConnectorVisual) })
-              : ("User: " + message + "\nMCP " + forcedMcp.connector + "." + targetTool + " data:\n" + JSON.stringify(mcpResult).substring(0, 8000));
+              ? buildMcpAnswerPrompt(
+                mcpAnswerMessage,
+                streamMcpConnector,
+                streamMcpTrace.map((trace) => trace.tool).join(" → "),
+                combinedMcpData,
+                { hasVisualCard: Boolean(streamConnectorVisual) }
+              )
+              : ("User: " + mcpAnswerMessage + "\nMCP " + streamMcpConnector + "." + targetTool + " data:\n" + JSON.stringify(combinedMcpData).substring(0, 8000));
             let natural = null;
             try {
               const aiOut = await callGeminiOrGroq(answerPrompt, [{ role: "user", content: answerPrompt }], { temperature: 0.35, maxTokens: 4096, fast: true, useWebSearch: false });
@@ -8737,12 +8859,19 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
             }
             if (userId !== "anonymous") await addMessage(env2, ip, userId, sessionId, message, natural, false);
             const streamMcpSources = (typeof extractMcpSourcesFromResult === "function")
-              ? extractMcpSourcesFromResult(mcpResult, 8)
+              ? normalizeWebSources(streamMcpTrace.flatMap((trace) => extractMcpSourcesFromResult(trace.result, 8))).slice(0, 8)
               : [];
             ultra.done(natural, {
               intent: "execute_mcp",
               thinking_steps: steps,
-              mcp: { connector: forcedMcp.connector, tool: targetTool, result: mcpResult },
+              mcp: {
+                connector: streamMcpConnector,
+                tool: targetTool,
+                result: mcpResult,
+                steps: streamMcpTrace.length,
+                trace: streamMcpTrace,
+                ...(blockedFollowUp ? { followUpBlocked: blockedFollowUp } : {})
+              },
               ...(streamConnectorVisual ? { connectorVisual: streamConnectorVisual } : {}),
               model: "mcp+llm",
               sources: streamMcpSources,
@@ -9020,7 +9149,7 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
       const streamUser = (cleanedContext ? cleanedContext + "\n\n" : "") + "**Query:** " + queryLabel;
       const finalPrompt = streamSystem + "\n\n" + streamUser;
       const messages = [{ role: "system", content: streamSystem }, { role: "user", content: streamUser }];
-      const gen = quantumStreamGenerator(messages, finalPrompt, { enableWebSearch: streamNeedSearch && streamSources.length === 0 });
+      const gen = quantumStreamGenerator(messages, finalPrompt, { enableWebSearch: streamNeedSearch });
       fullResponse = await quantumStreaming(gen, ultra, mode, {
         intent: decision.intent,
         isAdmin: !!options.isAdmin,

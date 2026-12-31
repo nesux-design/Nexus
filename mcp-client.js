@@ -107,6 +107,13 @@ export function classifyMcpToolRisk(tool) {
   return "write";
 }
 
+export function canAutoContinueMcpToolChain({ tool, result, callKey, seenCalls, completedSteps, maxSteps = 3 } = {}) {
+  if (!result || result.success === false || result.oauth_required) return false;
+  if (!Number.isInteger(completedSteps) || !Number.isInteger(maxSteps) || completedSteps >= maxSteps) return false;
+  if (classifyMcpToolRisk(tool) !== "read") return false;
+  return !(seenCalls instanceof Set && seenCalls.has(callKey));
+}
+
 export function normalizeMcpResult(result) {
   if (result == null) return { isError: false, text: "", images: [], resourceLinks: [], resources: [], structuredContent: null };
   if (typeof result === "string") return { isError: false, text: result, images: [], resourceLinks: [], resources: [], structuredContent: null };
