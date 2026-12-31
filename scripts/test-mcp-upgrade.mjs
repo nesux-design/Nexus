@@ -4,6 +4,7 @@ import {
   buildMcpHeaders,
   classifyMcpToolRisk,
   canAutoContinueMcpToolChain,
+  MCP_GATEWAY_CONNECTORS,
   normalizeMcpResult,
   buildMcpAnswerPrompt,
   listMcpTools,
@@ -153,4 +154,42 @@ test("mcp-client routes list/call/resources/prompts/health through /gateway endp
     "/gateway/netlify/prompts",
     "/gateway/netlify/health",
   ]);
+});
+
+test("every catalog MCP connector loads tools through its correctly scoped gateway route", async () => {
+  const seen = [];
+  const env = {
+    NEXUS_INTERNAL_AUTH_SECRET: "test-secret",
+    NEXUS_MCP_SERVER: {
+      async fetch(url) {
+        const path = new URL(url).pathname;
+        seen.push(path);
+        return Response.json({
+          success: true,
+          tools: [{ name: "list_resources", description: "List resources" }],
+          protocolVersion: "2026-07-28"
+        });
+      }
+    }
+  };
+  for (const connector of Object.keys(MCP_GATEWAY_CONNECTORS)) {
+    const result = await listMcpTools(env, "test-user", connector);
+    assert.equal(result.success, true, connector);
+    assert.equal(result.tools[0].risk, "read", connector);
+  }
+  assert.deepEqual(
+    seen,
+    Object.keys(MCP_GATEWAY_CONNECTORS).map((id) => `/gateway/${encodeURIComponent(id)}/tools`)
+  );
+});
+
+test("every built-in MCP connector has a bundled first-party logo", async () => {
+  const fs = await import("node:fs");
+  const source = fs.readFileSync(new URL("../web/src/components/ConnectorLogo.tsx", import.meta.url), "utf8");
+  const logoBlock = source.match(/const REAL_LOGOS:[^{]+\{([\s\S]*?)\n\};/);
+  assert.ok(logoBlock, "ConnectorLogo REAL_LOGOS map should exist");
+  const logoKeys = new Set([...logoBlock[1].matchAll(/^\s{2}([A-Za-z][A-Za-z0-9]*):/gm)].map((match) => match[1]));
+  for (const connector of Object.keys(MCP_GATEWAY_CONNECTORS)) {
+    assert.ok(logoKeys.has(connector), `Missing bundled logo for ${connector}`);
+  }
 });

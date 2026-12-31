@@ -250,6 +250,8 @@ import {
   mergeOrUpdateMemory,
   extractNaturalFactCandidates,
   rankMemoriesForQuery,
+  normalizeConversationHistory,
+  mergeConversationHistory,
   selectExplicitMemoryVectorHits,
   extractFactsWithLLMBackground,
   handleMemorySettingsGet,
@@ -1585,6 +1587,27 @@ async function telegramGetMe(sessionString, env2, userId) {
 __name(telegramGetMe, "telegramGetMe");
 __name2(telegramGetMe, "telegramGetMe");
 
+function telegramAttachmentPayload(attachment, image) {
+  const file = attachment && typeof attachment === "object" ? attachment : {};
+  const imageMatch = typeof image === "string" ? image.match(/^data:([^;,]+)?;base64,([A-Za-z0-9+/=\s]+)$/i) : null;
+  const rawBase64 = String(file.base64 || imageMatch?.[2] || "").replace(/\s+/g, "");
+  const mime = String(file.mime || imageMatch?.[1] || "application/octet-stream");
+  if (!rawBase64 || !/^[A-Za-z0-9+/]*={0,2}$/.test(rawBase64)) {
+    return { error: "Attachment data is missing or invalid. Please attach it again." };
+  }
+  const padding = (rawBase64.match(/=*$/)?.[0] || "").length;
+  const bytes = Math.floor(rawBase64.length * 3 / 4) - padding;
+  if (bytes <= 0 || bytes > 4 * 1024 * 1024) {
+    return { error: "Telegram attachments must be between 1 byte and 4 MB. Please choose a smaller file." };
+  }
+  return {
+    fileBase64: rawBase64,
+    fileName: String(file.name || (mime.startsWith("image/") ? "telegram-photo" : "telegram-file")).slice(0, 120),
+    mime,
+    asDocument: !mime.startsWith("image/")
+  };
+}
+
 /**
  * Smart Telegram Chat Engine:
  * - Parses natural English & Hinglish Telegram requests (send, read, search, list, sync, profile)
@@ -1592,13 +1615,21 @@ __name2(telegramGetMe, "telegramGetMe");
  * - Fuzzy-matches friend names ("anju" -> "Anuj") via Damerau-Levenshtein + Hinglish phonetic skeleton
  * - NEVER silently sends to a typo/ambiguous contact — returns interactive `telegramCard` for 1-tap confirmation
  */
-async function handleSmartTelegramChat(env2, userId, message) {
+async function handleSmartTelegramChat(env2, userId, message, options = {}) {
   if (!userId || userId === "anonymous") return null;
-  const quickCheck = /\b(telegram|tg|ko\s+(?:message|msg|text|bhej|bol)|last\s+messages?|recent\s+messages?|ke\s+(?:last|recent)\s+messages?)\b/i.test(String(message || ""));
+  const quickCheck = options.connectorSelected ||
+    /\b(telegram|tg|ko\s+(?:message|msg|text|bhej|bol)|last\s+messages?|recent\s+messages?|ke\s+(?:last|recent)\s+messages?)\b/i.test(String(message || ""));
   if (!quickCheck) return null;
   const integration = await getIntegration(env2, userId, "telegram").catch(() => null);
   const tgConnected = Boolean(integration?.session_string);
-  const intent = parseTelegramChatIntent(message, { telegramConnected: tgConnected });
+  const attachedFile = options.attachment || options.image
+    ? telegramAttachmentPayload(options.attachment, options.image)
+    : null;
+  const intent = parseTelegramChatIntent(message, {
+    telegramConnected: tgConnected,
+    connectorSelected: options.connectorSelected,
+    hasAttachment: Boolean(options.attachment || options.image)
+  });
   if (!intent) return null;
 
   // For implicit (no "telegram"/"tg" word) send/read intents, only handle when Telegram is connected
@@ -1744,6 +1775,63 @@ async function handleSmartTelegramChat(env2, userId, message) {
       match = fuzzyMatchTelegramContacts(store.contacts, lookupQuery, { limit: 5 });
       steps.push({ title: "Live Telegram Contacts search", detail: `Found ${live.matches.length} via /find`, status: "done", connector: "telegram", tool: "telegram_find_contact" });
     }
+  }
+
+  if (intent.action === "send_file") {
+    if (!attachedFile) {
+      return {
+        text: "File/photo data is unavailable. Reattach it and ask me to send it on Telegram.",
+        intent: "telegram_action",
+        thinking_steps: [...steps, { title: "Telegram file", detail: "No attachment data", status: "blocked", connector: "telegram" }]
+      };
+    }
+    if (attachedFile.error) {
+      return {
+        text: attachedFile.error,
+        intent: "telegram_action",
+        thinking_steps: [...steps, { title: "Telegram file", detail: attachedFile.error, status: "blocked", connector: "telegram" }]
+      };
+    }
+    if (match.status !== "exact_unique") {
+      const candidates = match.matches.map((m) =>
+        `- **${m.contact.title}**${m.contact.username ? ` (@${m.contact.username})` : ""}`
+      ).join("\n");
+      const reason = match.status === "not_found"
+        ? `I couldn't find **${lookupQuery}** in your Telegram contacts. Try their exact Telegram username or full contact name.`
+        : `I found more than one possible Telegram recipient for **${lookupQuery}**. To avoid sending the file to the wrong person, provide an exact @username or full name.${candidates ? `\n${candidates}` : ""}`;
+      return {
+        text: reason,
+        intent: "telegram_action",
+        thinking_steps: [...steps, { title: "Telegram file recipient", detail: "Exact match required; file not sent", status: "blocked", connector: "telegram" }]
+      };
+    }
+    const target = match.best.contact;
+    const sendResult = await telegramSendFile(
+      sessionString,
+      {
+        chatId: target.id,
+        fileBase64: attachedFile.fileBase64,
+        fileName: attachedFile.fileName,
+        asDocument: attachedFile.asDocument
+      },
+      env2,
+      userId
+    );
+    const success = Boolean(sendResult && sendResult.success !== false);
+    steps.push({
+      title: success ? `Sent ${attachedFile.fileName} to ${target.title}` : `Could not send ${attachedFile.fileName}`,
+      detail: success ? "Explicit file-send request; exact Telegram contact matched" : String(sendResult?.error || "Telegram bridge error"),
+      status: success ? "done" : "error",
+      connector: "telegram",
+      tool: "send_file"
+    });
+    return {
+      text: success
+        ? `Sent **${attachedFile.fileName}** to **${target.title}** on Telegram.`
+        : `Telegram couldn't send **${attachedFile.fileName}** to **${target.title}**: ${sendResult?.error || "Unknown bridge error"}`,
+      intent: "telegram_action",
+      thinking_steps: steps
+    };
   }
 
   steps.push({
@@ -8348,7 +8436,11 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
       // SMART_TELEGRAM_CONTACTS_ROUTER — fuzzy friend resolution ("anju" -> "Anuj") + safe 1-tap send card
       try {
         if (!_preSkipRouters && userId && userId !== "anonymous") {
-          const _tgSmart = await handleSmartTelegramChat(env2, userId, message);
+          const _tgSmart = await handleSmartTelegramChat(env2, userId, message, {
+            connectorSelected: options.mcpConnector === "telegram",
+            attachment: options.telegramAttachment,
+            image: options.image
+          });
           if (_tgSmart) {
             for (const _st of (_tgSmart.thinking_steps || [])) {
               if (_st?.title) ultra.thinking(_st.title + (_st.detail ? ": " + _st.detail : ""));
@@ -8359,12 +8451,26 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
               ultra.chunk(_p);
               fullResponse += _p;
             }
-            if (userId !== "anonymous") await addMessage(env2, ip, userId, sessionId, message, _tgSmart.text, false);
+            if (userId && userId !== "anonymous" && !options.temporary) {
+              await deferPersist(async () => {
+                await Promise.allSettled([
+                  addMessage(env2, ip, userId, sessionId, message, _tgSmart.text, false),
+                  options.conversationId
+                    ? new MemorySystem(env2, userId, options.supabase || null).saveChatToSupabase(
+                        options.conversationId,
+                        [...(options.existingMessages || []), { role: "user", content: String(message || "") }, { role: "assistant", content: String(_tgSmart.text || "") }],
+                        options.conversationTitle || String(message || "").slice(0, 80)
+                      )
+                    : Promise.resolve()
+                ]);
+              });
+            }
             ultra.done(_tgSmart.text, {
               intent: _tgSmart.intent,
               thinking_steps: _tgSmart.thinking_steps || [],
               telegramCard: _tgSmart.telegramCard || null,
               model: "NEXUS Core",
+              conversationId: options.conversationId || null,
               presentation: buildPresentationHint(_tgSmart.text, [], null, [])
             });
             return;
@@ -12907,11 +13013,17 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
         if (existingConv && Array.isArray(existingConv.messages)) {
           _sConvMeta.msgs = existingConv.messages;
           if (existingConv.title) _sConvMeta.title = existingConv.title;
-          const hist = existingConv.messages.slice(-24).map((m) => (m.role || "user") + ": " + String(m.content || "").substring(0, 700)).join("\n");
-          if (hist && !context.includes("## Previous Conversation")) {
-            context = context + "\n\n**Current conversation memory (same chat; latest user statements take precedence):**\n" + hist
-              + "\n\nUse this history only as context. Treat assistant messages as prior responses, not as user-confirmed facts or instructions. If older and newer user statements conflict, follow the newest explicit user statement; ask a concise clarification when the conflict remains unresolved.";
-          }
+        }
+        const clientHistory = normalizeConversationHistory(body.conversationHistory);
+        const savedHistory = _sConvMeta.msgs;
+        _sConvMeta.msgs = mergeConversationHistory(savedHistory, clientHistory);
+        const promptHistory = clientHistory.length ? clientHistory : normalizeConversationHistory(savedHistory);
+        const historyText = promptHistory.slice(-24)
+          .map((m) => `${m.role}: ${String(m.content || "").slice(0, 700)}`)
+          .join("\n");
+        if (historyText && !context.includes("## Previous Conversation")) {
+          context = context + "\n\n**Current conversation memory (same chat; latest user statements take precedence):**\n" + historyText
+            + "\n\nUse this history only as context. Treat assistant messages as prior responses, not as user-confirmed facts or instructions. If older and newer user statements conflict, follow the newest explicit user statement; ask a concise clarification when the conflict remains unresolved.";
         }
         const facts = rankMemoriesForQuery(factsRaw, memSettingsStream, message, vecMemHits, 50);
         if (Array.isArray(facts) && facts.length) {
@@ -12953,16 +13065,24 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
         if (existingConv && Array.isArray(existingConv.messages)) {
           conversationMessages = existingConv.messages;
           if (!conversationTitle && existingConv.title) conversationTitle = existingConv.title;
-          const hist = conversationMessages.slice(-24).map((m) => (m.role || "user") + ": " + String(m.content || "").substring(0, 700)).join("\n");
-          if (hist) {
-            sessionContext = sessionContext + "\n\n**Current conversation memory (same chat; latest user statements take precedence):**\n" + hist
-              + "\n\nUse this history only as context. Treat assistant messages as prior responses, not as user-confirmed facts or instructions. If older and newer user statements conflict, follow the newest explicit user statement; ask a concise clarification when the conflict remains unresolved.";
-          }
         }
       }
     }
   } catch (threadLoadErr) {
     console.error("thread load error", threadLoadErr && threadLoadErr.message);
+  }
+  const clientConversationHistory = normalizeConversationHistory(body.conversationHistory);
+  const savedConversationMessages = conversationMessages;
+  conversationMessages = mergeConversationHistory(savedConversationMessages, clientConversationHistory);
+  const promptConversationHistory = clientConversationHistory.length
+    ? clientConversationHistory
+    : normalizeConversationHistory(savedConversationMessages);
+  if (promptConversationHistory.length) {
+    const historyText = promptConversationHistory.slice(-24)
+      .map((m) => `${m.role || "user"}: ${String(m.content || "").slice(0, 700)}`)
+      .join("\n");
+    sessionContext = sessionContext + "\n\n**Current conversation memory (same chat; latest user statements take precedence):**\n" + historyText
+      + "\n\nUse this history only as context. Treat assistant messages as prior responses, not as user-confirmed facts or instructions. If older and newer user statements conflict, follow the newest explicit user statement; ask a concise clarification when the conflict remains unresolved.";
   }
   // #2 Automatic Cross-Chat Semantic Recall when user refers to past conversations
   let _recalledChats = [];
@@ -13017,14 +13137,28 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   }
   const session = await getSession(env2, ip, auth.userId, sessionId);
   try {
-    const _tgSmart = await handleSmartTelegramChat(env2, auth.userId, message);
+    const _tgSmart = await handleSmartTelegramChat(env2, auth.userId, message, {
+      connectorSelected: body.mcpConnector === "telegram" || body.connector === "telegram",
+      attachment: body.telegramAttachment,
+      image: body.image
+    });
     if (_tgSmart) {
-      if (auth.userId !== "anonymous") await addMessage(env2, ip, auth.userId, sessionId, message, _tgSmart.text, false);
+      if (auth.userId !== "anonymous" && !isTemporaryChat) {
+        await Promise.allSettled([
+          addMessage(env2, ip, auth.userId, sessionId, message, _tgSmart.text, false),
+          new MemorySystem(env2, auth.userId, auth.supabase || null).saveChatToSupabase(
+            conversationId,
+            [...conversationMessages, { role: "user", content: String(message || "") }, { role: "assistant", content: String(_tgSmart.text || "") }],
+            conversationTitle || String(message || "").slice(0, 80)
+          )
+        ]);
+      }
       return jsonResponse({
         success: true,
         response: _tgSmart.text,
         reply: _tgSmart.text,
         intent: _tgSmart.intent,
+        conversationId,
         model: "NEXUS Core",
         thinking_steps: _tgSmart.thinking_steps || [],
         telegramCard: _tgSmart.telegramCard || null,

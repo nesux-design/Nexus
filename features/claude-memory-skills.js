@@ -42,6 +42,34 @@ const DEFAULT_MEMORY_SETTINGS = {
 function memKey(userId) { return `explicit_memory:${userId}`; }
 function memSettingsKey(userId) { return `memory_settings:${userId}`; }
 
+export function normalizeConversationHistory(history) {
+  if (!Array.isArray(history)) return [];
+  return history.slice(-24).flatMap((entry) => {
+    if (!entry || typeof entry !== "object" || !["user", "assistant"].includes(entry.role)) return [];
+    const content = typeof entry.content === "string" ? entry.content.trim().slice(0, 1200) : "";
+    return content ? [{ role: entry.role, content }] : [];
+  });
+}
+
+export function mergeConversationHistory(savedHistory, clientHistory) {
+  const saved = Array.isArray(savedHistory) ? savedHistory : [];
+  const client = normalizeConversationHistory(clientHistory);
+  if (!client.length) return saved;
+  if (!saved.length) return client;
+  const key = (entry) => `${entry?.role || ""}\n${String(entry?.content || "").trim().slice(0, 1200)}`;
+  const maxOverlap = Math.min(saved.length, client.length);
+  for (let overlap = maxOverlap; overlap > 0; overlap--) {
+    const savedTail = saved.slice(-overlap);
+    if (savedTail.every((entry, i) => key(entry) === key(client[i]))) {
+      return [...saved, ...client.slice(overlap)];
+    }
+  }
+  const lastSavedKey = key(saved[saved.length - 1]);
+  const lastSavedInClient = client.findLastIndex((entry) => key(entry) === lastSavedKey);
+  if (lastSavedInClient >= 0) return [...saved, ...client.slice(lastSavedInClient + 1)];
+  return saved.length < 24 ? client : saved;
+}
+
 // Cloudflare isolates may process concurrent requests for the same account.
 // KV has no compare-and-swap, so serialize memory read/modify/write mutations
 // per user inside the current isolate to avoid losing a sibling update.

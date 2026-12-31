@@ -141,6 +141,38 @@ test("parseTelegramChatIntent parses Hinglish & English send/read/list/sync/sear
   assert.equal(parseTelegramChatIntent("Anju ko message bhejo: hello", { telegramConnected: true }).action, "send_message");
 });
 
+test("Telegram file-send intent uses an attached file only for explicit send requests", () => {
+  const cases = [
+    ["Send this photo to Rahul on Telegram", {}, "Rahul"],
+    ["Send the attached file to Anuj", { connectorSelected: true }, "Anuj"],
+    ["Send report.pdf to Rahul", { connectorSelected: true }, "Rahul"],
+    ["Is file ko telegram pe Akhil Jaiswal ko bhej de", {}, "Akhil Jaiswal"],
+    ["Ye PDF ko Telegram pe Rahul ko bhej do", {}, "Rahul"],
+    ["Telegram pe Anuj ko ye photo bhej do", {}, "Anuj"],
+    ["Telegram par Rahul ko file bhejo", {}, "Rahul"],
+    ["Send the attached document to Anuj", { connectorSelected: true }, "Anuj"]
+  ];
+  for (const [message, options, recipient] of cases) {
+    const intent = parseTelegramChatIntent(message, { ...options, hasAttachment: true, telegramConnected: true });
+    assert.equal(intent?.action, "send_file", message);
+    assert.equal(intent?.recipientQuery, recipient, message);
+  }
+
+  assert.equal(
+    parseTelegramChatIntent("Analyze this photo for Rahul on Telegram", { hasAttachment: true, telegramConnected: true }),
+    null
+  );
+  assert.equal(
+    parseTelegramChatIntent("Don't send this file to Rahul on Telegram", { hasAttachment: true, telegramConnected: true }),
+    null
+  );
+  assert.equal(
+    parseTelegramChatIntent("Send this photo to Rahul on Telegram", { telegramConnected: true })?.action,
+    "send_message",
+    "without an actual file attachment, preserve text-message parsing"
+  );
+});
+
 test("mergeTelegramContacts preserves aliases even when contact falls out of top dialogs", () => {
   const prev = [{ id: "999", title: "Bestie", aliases: ["bestie"], type: "user", interactionCount: 3 }];
   const merged = mergeTelegramContacts(prev, SAMPLE_FRIENDS);

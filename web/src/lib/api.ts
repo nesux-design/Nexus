@@ -269,6 +269,8 @@ export async function streamChatSSE(
     projectId?: string | null;
     skillId?: string;
     image?: string | null;
+    telegramAttachment?: { name: string; mime: string; base64?: string } | null;
+    conversationHistory?: Array<{ role: "user" | "assistant"; content: string }>;
     searchMode?: "fusion" | "fast" | "deep";
     searchRegion?: "in" | "global";
     speedMode?: "standard" | "fast" | "ultrafast";
@@ -309,6 +311,8 @@ export async function streamChatSSE(
   if (opts.speedMode && opts.speedMode !== "standard") body.speedMode = opts.speedMode;
   if (opts.orchestrator) body.orchestrator = true;
   if (opts.image) body.image = opts.image;
+  if (opts.telegramAttachment) body.telegramAttachment = opts.telegramAttachment;
+  if (opts.conversationHistory?.length) body.conversationHistory = opts.conversationHistory;
   if (!opts.temporary && opts.conversationId) body.conversationId = opts.conversationId;
   if (opts.temporary) body.temporary = true;
   if (opts.rag) body.rag = true;

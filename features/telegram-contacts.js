@@ -487,7 +487,8 @@ export function parseTelegramChatIntent(message, opts = {}) {
   const text = String(message || "").trim();
   if (!text) return null;
   const lower = text.toLowerCase();
-  const hasTgWord = /\b(telegram|tg)\b/i.test(lower);
+  const connectorSelected = Boolean(opts.connectorSelected);
+  const hasTgWord = /\b(telegram|tg)\b/i.test(lower) || connectorSelected;
   const telegramConnected = Boolean(opts.telegramConnected);
 
   // Explicit sync contacts / friends
@@ -569,6 +570,21 @@ export function parseTelegramChatIntent(message, opts = {}) {
     /(?:मत|नहीं|न)\s*(?:भेज|बोल|लिख)/i.test(text);
 
   if (isNegatedSend) return null;
+
+  if (opts.hasAttachment) {
+    const mediaSendPatterns = [
+      /\b(?:send|share|forward|upload|attach)\s+(?:(?:this|that|it|the|attached|selected)\s+){0,2}(?:(?:photo|image|picture|file|document|attachment|video|pdf|docx|xlsx|csv|zip)\s+|[\w.-]+\.(?:pdf|docx|xlsx|csv|zip)\s+)?(?:to|with)\s+([^\n]+?)(?:\s+(?:on|via|in)\s+(?:telegram|tg))?[.!?\s]*$/i,
+      /^(?:(?:is|ye|yeh|this|the|attached|selected)\s+)?(?:photo|image|picture|file|document|attachment|video|pdf|docx|xlsx|csv|zip)\s+(?:ko\s+)?(?:telegram|tg)\s+(?:pe|par|me|mein)\s+([^\n]{1,56}?)\s+(?:ko|को)\s+(?:bhej\w*(?:\s+(?:do|de|dena|na))?|send(?:\s+kar)?(?:\s+(?:do|de|dena|na))?|share)[.!?\s]*$/i,
+      /(?:telegram|tg)\s+(?:pe|par|me|mein)\s+([^\n]{1,56}?)\s+(?:ko|को)\s+(?:(?:yeh|ye|this|that|it|attached|selected|meri|mera|is)\s+)?(?:photo|image|picture|file|document|attachment|video)?\s*(?:bhej\w*(?:\s+(?:do|de|dena|na))?|send(?:\s+kar)?(?:\s+(?:do|de|dena|na))?|share)[.!?\s]*$/i,
+      /([^\n]{1,56}?)\s+(?:ko|to)\s+(?:(?:yeh|ye|this|that|it|attached|selected)\s+)?(?:photo|image|picture|file|document|attachment|video)\s+(?:bhej\w*(?:\s+(?:do|de|dena|na))?|send(?:\s+kar)?(?:\s+(?:do|de|dena|na))?|share)[.!?\s]*$/i
+    ];
+    for (const rx of mediaSendPatterns) {
+      const m = text.match(rx);
+      if (!m) continue;
+      const recipientQuery = cleanRecipientCandidate(m[1]);
+      if (recipientQuery) return { action: "send_file", recipientQuery, explicitTelegram: hasTgWord };
+    }
+  }
 
   // Send message (English + Hinglish + Devanagari patterns, Unicode/emoji-safe)
   const sendPatterns = [

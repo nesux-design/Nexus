@@ -21,6 +21,7 @@ import {
 } from "../lib/terminalBridge";
 import { Markdown } from "../components/Markdown";
 import { ConnectorLogo } from "../components/ConnectorLogo";
+import { parseTelegramChatIntent } from "../../../features/telegram-contacts.js";
 import { AgentComputerIcon, TempChatIcon } from "../components/Icons";
 import { DeviceSpeechBar, InlineAudioBar } from "../components/InlineAudioBar";
 import { VoiceChatModal } from "../components/VoiceChatModal";
@@ -64,6 +65,7 @@ interface PendingAttachment {
   dataUrl?: string;
   text?: string;
   base64?: string;
+  originalFile?: File;
   size: number;
 }
 
@@ -339,7 +341,7 @@ export function ChatView({
   const [toolsPopUp, setToolsPopUp] = useState(true);
   const [toolsPopMaxH, setToolsPopMaxH] = useState<number>(420);
   const [connectedApps, setConnectedApps] = useState<any[]>([]);
-  const [selectedApp, setSelectedApp] = useState<{ id: string; name: string; mcpUrl?: string } | null>(null);
+  const [selectedApp, setSelectedApp] = useState<{ id: string; name: string; mcpUrl?: string; logoUrl?: string | null } | null>(null);
   const [selectedQuickTool, setSelectedQuickTool] = useState<QuickToolKind | null>(null);
   const [savedSkills, setSavedSkills] = useState<Array<{ id: string; name: string; description?: string; slashCommand?: string }>>([]);
   const [activeSkillId, setActiveSkillId] = useState<string | null>(null);
@@ -802,6 +804,22 @@ export function ChatView({
 
     const editTargetId = !rawText ? editingMsgId : null;
     const activeAppSnap = !rawText ? selectedApp : null;
+    const telegramFileSendRequest = Boolean(
+      activeAttachment &&
+      parseTelegramChatIntent(displayText, {
+        connectorSelected: activeAppSnap?.id === "telegram",
+        hasAttachment: true
+      })?.action === "send_file"
+    );
+    let telegramFileBase64: string | undefined;
+    if (telegramFileSendRequest && activeAttachment?.kind === "file") {
+      if (activeAttachment.size > 4 * 1024 * 1024) {
+        toast("Telegram attachments must be 4 MB or smaller.", "err");
+        return;
+      }
+      telegramFileBase64 = activeAttachment.base64 ||
+        (activeAttachment.originalFile ? await fileToBase64(activeAttachment.originalFile) : undefined);
+    }
     if (!rawText) {
       setInput("");
       setAttachment(null);
@@ -858,7 +876,7 @@ export function ChatView({
     }
 
     // Direct inline file analysis (CSV/code/TXT/PDF) — zero KV dependency, exact math!
-    if (activeAttachment?.kind === "file") {
+    if (activeAttachment?.kind === "file" && !telegramFileSendRequest) {
       try {
         const d = await api(
           {
@@ -1050,7 +1068,20 @@ export function ChatView({
           orchestrator,
           mcpConnector: activeAppSnap?.id || undefined,
           mcpConnectorName: activeAppSnap?.name || undefined,
-          image: activeAttachment?.kind === "image" ? activeAttachment.dataUrl : null
+          image: activeAttachment?.kind === "image" ? activeAttachment.dataUrl : null,
+          telegramAttachment: telegramFileSendRequest && activeAttachment
+            ? {
+                name: activeAttachment.name,
+                mime: activeAttachment.mime,
+                ...(activeAttachment.kind === "file"
+                  ? { base64: telegramFileBase64 }
+                  : {})
+              }
+            : null,
+          conversationHistory: messages
+            .filter((m) => !m.streaming && (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
+            .slice(-24)
+            .map((m) => ({ role: m.role, content: m.content }))
         },
         {
           onThinking: (incoming) => {
@@ -1368,12 +1399,12 @@ export function ChatView({
       const textLike = /\.(txt|md|csv|json|js|ts|tsx|jsx|py|html|htm|css|sql|xml|ya?ml|go|rs|java|log)$/i.test(file.name) || file.type.startsWith("text/");
       if (textLike) {
         const text = (await file.text()).slice(0, 120000);
-        setAttachment({ kind: "file", name: file.name, mime: file.type || "text/plain", text, size: file.size });
+        setAttachment({ kind: "file", name: file.name, mime: file.type || "text/plain", text, originalFile: file, size: file.size });
         toast(`File attached: ${file.name} — ask or index to RAG`, "ok");
       } else {
         if (file.size > 4 * 1024 * 1024) return toast("File too large (max 4 MB)", "err");
         const b64 = await fileToBase64(file);
-        setAttachment({ kind: "file", name: file.name, mime: file.type || "application/octet-stream", base64: b64, size: file.size });
+        setAttachment({ kind: "file", name: file.name, mime: file.type || "application/octet-stream", base64: b64, originalFile: file, size: file.size });
         toast(`Attached ${file.name}`, "ok");
       }
     } catch (e: any) {
@@ -1666,13 +1697,18 @@ export function ChatView({
                     key={c.id}
                     className={`nx-chip${isSel ? " active" : ""}`}
                     onClick={() => {
-                      setSelectedApp((cur) => (cur?.id === c.id ? null : { id: c.id, name: nm, mcpUrl: c.url || c.mcpUrl }));
+                      setSelectedApp((cur) => (cur?.id === c.id ? null : {
+                        id: c.id,
+                        name: nm,
+                        mcpUrl: c.url || c.mcpUrl,
+                        logoUrl: c.logoUrl
+                      }));
                       setSelectedQuickTool(null);
                       setOptsOpen(false);
                       taRef.current?.focus();
                     }}
                   >
-                    <ConnectorLogo id={c.id} name={nm} mcpUrl={c.url || c.mcpUrl} size={18} />
+                    <ConnectorLogo id={c.id} name={nm} logoUrl={c.logoUrl} mcpUrl={c.url || c.mcpUrl} size={18} />
                     <span>{nm}</span>
                   </button>
                 );
@@ -1825,7 +1861,7 @@ export function ChatView({
         {selectedApp && (
           <div className="nx-composer-conn-bar" role="status">
             <div className="nx-row-nowrap" style={{ gap: 8, alignItems: "center", minWidth: 0 }}>
-              <ConnectorLogo id={selectedApp.id} name={selectedApp.name} mcpUrl={selectedApp.mcpUrl} size={20} />
+              <ConnectorLogo id={selectedApp.id} name={selectedApp.name} logoUrl={selectedApp.logoUrl} mcpUrl={selectedApp.mcpUrl} size={20} />
               <strong style={{ fontSize: 12.6, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 {selectedApp.name}
               </strong>
@@ -1973,7 +2009,7 @@ export function ChatView({
               {connectedApps.length > 0 && (
                 <span className="nx-logo-stack" aria-label={`${connectedApps.length} connected apps`}>
                   {connectedApps.slice(0, 3).map((c) => (
-                    <ConnectorLogo key={c.id} id={c.id} name={c.shortName || c.name || c.id} mcpUrl={c.url || c.mcpUrl} size={18} />
+                    <ConnectorLogo key={c.id} id={c.id} name={c.shortName || c.name || c.id} logoUrl={c.logoUrl} mcpUrl={c.url || c.mcpUrl} size={18} />
                   ))}
                 </span>
               )}
