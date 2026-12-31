@@ -114,7 +114,7 @@ test("handleTerminalPreviewStart keeps runner credentials server-side and return
 test("handleTerminalPlan classifies AI-proposed commands and flags dangerous ones", async () => {
   const res = await handleTerminalPlan(
     { goal: "clean up old files", runtime: "browser", cwd: "/workspace", fileList: ["/workspace/tmp"] },
-    async () => "```json\n{\"done\":false,\"thought\":\"Remove tmp\",\"command\":\"rm -rf tmp\",\"message\":\"\"}\n```"
+    async () => "```json\n{\"done\":false,\"runtime\":\"browser\",\"thought\":\"Remove tmp\",\"command\":\"rm -rf tmp\",\"nextAction\":\"execute\",\"message\":\"\"}\n```"
   );
   assert.equal(res.status, 200);
   const data = await res.json();
@@ -122,6 +122,19 @@ test("handleTerminalPlan classifies AI-proposed commands and flags dangerous one
   assert.equal(data.command, "rm -rf tmp");
   assert.equal(data.risk, "dangerous");
   assert.equal(data.needsApproval, true);
+  assert.equal(data.runtime, "browser");
+  assert.equal(data.nextAction, "execute");
+});
+
+test("handleTerminalPlan recommends native Cloud Linux only when it is available", async () => {
+  const res = await handleTerminalPlan(
+    { goal: "Build the project", runtime: "browser", availableRuntimes: ["browser", "cloud"] },
+    async () => '{"done":false,"runtime":"cloud","thought":"Use the native toolchain","command":"npm test","nextAction":"verify","message":"Running tests"}'
+  );
+  const data = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(data.runtime, "cloud");
+  assert.equal(data.nextAction, "verify");
 });
 
 test("handleTerminalPlan rejects malformed or incomplete plans instead of reporting completion", async () => {

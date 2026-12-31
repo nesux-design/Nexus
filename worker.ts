@@ -233,6 +233,7 @@ import { renderNexusCliScript, renderNexusInstallSh, renderNexusInstallPs1 } fro
 import {
   handleTerminalStatus,
   handleTerminalExec,
+  handleTerminalCancel,
   handleTerminalFiles,
   handleTerminalPreviewStart,
   handleTerminalPlan,
@@ -11475,6 +11476,8 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       return handleTerminalStatus(env2, CORS_HEADERS);
     case "terminal_exec":
       return await handleTerminalExec(env2, auth, body, CORS_HEADERS);
+    case "terminal_cancel":
+      return await handleTerminalCancel(env2, auth, body, CORS_HEADERS);
     case "terminal_files":
       return await handleTerminalFiles(env2, auth, body, CORS_HEADERS);
     case "terminal_preview_start":

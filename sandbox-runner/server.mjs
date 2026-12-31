@@ -32,6 +32,7 @@ const MAX_ERR_CHARS = 24000;
 fs.mkdirSync(DATA_ROOT, { recursive: true });
 
 const sessionCwds = new Map();
+const activeProcesses = new Map();
 const previewSessions = new Map();
 const PREVIEW_TTL_MS = 30 * 60 * 1000;
 const PREVIEW_MAX_SESSIONS = 256;
@@ -184,7 +185,7 @@ function servePreview(req, res, match) {
   }
 }
 
-function runProcess(cmd, args, { cwd, stdin = "", timeoutMs = 30000 }) {
+function runProcess(cmd, args, { cwd, stdin = "", timeoutMs = 30000, processKey = null }) {
   return new Promise((resolve) => {
     const started = Date.now();
     // Pass minimal clean environment — NEVER leak SANDBOX_RUNNER_TOKEN into user/AI processes!
@@ -198,7 +199,8 @@ function runProcess(cmd, args, { cwd, stdin = "", timeoutMs = 30000 }) {
       PYTHONDONTWRITEBYTECODE: "1",
       PYTHONUNBUFFERED: "1"
     };
-    const child = spawn(cmd, args, { cwd, env: cleanEnv, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(cmd, args, { cwd, env: cleanEnv, stdio: ["pipe", "pipe", "pipe"], detached: true });
+    if (processKey) activeProcesses.set(processKey, child);
     let stdout = "";
     let stderr = "";
     let killed = false;
@@ -220,6 +222,7 @@ function runProcess(cmd, args, { cwd, stdin = "", timeoutMs = 30000 }) {
 
     child.on("close", (code) => {
       clearTimeout(timer);
+      if (processKey && activeProcesses.get(processKey) === child) activeProcesses.delete(processKey);
       resolve({
         stdout,
         stderr: killed ? `${stderr}\n[Process killed after ${timeoutMs}ms timeout]` : stderr,
@@ -229,6 +232,7 @@ function runProcess(cmd, args, { cwd, stdin = "", timeoutMs = 30000 }) {
     });
     child.on("error", (err) => {
       clearTimeout(timer);
+      if (processKey && activeProcesses.get(processKey) === child) activeProcesses.delete(processKey);
       resolve({ stdout, stderr: err.message, exitCode: 127, durationMs: Date.now() - started });
     });
   });
@@ -288,6 +292,20 @@ const server = http.createServer(async (req, res) => {
   const ws = getWorkspace(userId, sessionId);
   const sessKey = `${safeId(userId)}:${safeId(sessionId)}`;
 
+  if (pathname === "/terminal/cancel") {
+    const child = activeProcesses.get(sessKey);
+    if (!child) return sendJson(res, 200, { success: true, cancelled: false, message: "No active terminal process." });
+    try {
+      process.kill(-child.pid, "SIGKILL");
+      activeProcesses.delete(sessKey);
+      return sendJson(res, 200, { success: true, cancelled: true, message: "Active terminal process cancelled." });
+    } catch (error) {
+      try { child.kill("SIGKILL"); } catch {}
+      activeProcesses.delete(sessKey);
+      return sendJson(res, 200, { success: true, cancelled: true, message: "Active terminal process cancelled." });
+    }
+  }
+
   if (pathname === "/preview/start") {
     let entryFile = null;
     const requestedPath = String(body.path || "").trim();
@@ -342,7 +360,7 @@ const server = http.createServer(async (req, res) => {
     const timeoutMs = Math.min(Math.max(Number(body.timeoutMs) || 30000, 1000), 120000);
     const marker = `__NX_CWD_${crypto.randomBytes(6).toString("hex")}__`;
     const wrapped = `${command}\n__nx_ec=$?\nprintf "\\n${marker}:%s\\n" "$(pwd)"\nexit $__nx_ec`;
-    const r = await runProcess("bash", ["-c", wrapped], { cwd, timeoutMs });
+    const r = await runProcess("bash", ["-c", wrapped], { cwd, timeoutMs, processKey: sessKey });
     let stdout = r.stdout;
     const re = new RegExp(`\\n${marker}:([^\\n]+)\\n?$`);
     const m = stdout.match(re);

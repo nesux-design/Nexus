@@ -257,6 +257,38 @@ export async function handleTerminalExec(env, auth, body, corsHeaders = {}) {
   }
 }
 
+export async function handleTerminalCancel(env, auth, body, corsHeaders = {}) {
+  const userId = String(auth?.userId || "").trim();
+  if (!userId || userId === "anonymous") {
+    return jsonRes({ success: false, code: "USER_REQUIRED", error: "Valid user required" }, 401, corsHeaders);
+  }
+  const ep = resolveRunnerEndpoints(env);
+  if (!ep.configured) {
+    return jsonRes({ success: false, code: "CLOUD_RUNNER_NOT_CONFIGURED", error: "Cloud Linux runner is not connected." }, 503, corsHeaders);
+  }
+  try {
+    const headers = { "Content-Type": "application/json" };
+    if (env?.SANDBOX_RUNNER_TOKEN) headers.Authorization = "Bearer " + env.SANDBOX_RUNNER_TOKEN;
+    const res = await fetch(ep.baseUrl + "/terminal/cancel", {
+      method: "POST",
+      redirect: "manual",
+      headers,
+      body: JSON.stringify({
+        sessionId: String(body?.sessionId || "default").slice(0, 64),
+        userId: userId.slice(0, 64)
+      }),
+      signal: AbortSignal.timeout(10000)
+    });
+    const payload = await res.json().catch(() => ({}));
+    if (res.status >= 300 && res.status < 400) {
+      return jsonRes({ success: false, code: "RUNNER_REDIRECT_BLOCKED", error: "Runner redirects are not followed" }, 502, corsHeaders);
+    }
+    return jsonRes(payload?.success ? payload : { success: false, error: payload?.error || `Cancel failed with HTTP ${res.status}` }, res.ok ? 200 : 502, corsHeaders);
+  } catch (e) {
+    return jsonRes({ success: false, code: "RUNNER_FAILED", error: e?.message || String(e) }, 502, corsHeaders);
+  }
+}
+
 export async function handleTerminalFiles(env, auth, body, corsHeaders = {}) {
   const userId = String(auth?.userId || "").trim();
   if (!userId || userId === "anonymous") {
@@ -390,6 +422,9 @@ export async function handleTerminalPlan(body, runLLM, corsHeaders = {}) {
     return jsonRes({ success: false, code: "GOAL_REQUIRED", error: "goal is required" }, 400, corsHeaders);
   }
   const runtime = body?.runtime === "cloud" ? "cloud" : "browser";
+  const availableRuntimes = Array.isArray(body?.availableRuntimes)
+    ? body.availableRuntimes.filter((r) => r === "browser" || r === "cloud").slice(0, 2)
+    : [runtime];
   const cwd = String(body?.cwd || "/workspace");
   const fileList = Array.isArray(body?.fileList) ? body.fileList.slice(0, 60) : [];
   const history = Array.isArray(body?.history) ? body.history.slice(-10) : [];
@@ -437,10 +472,11 @@ export async function handleTerminalPlan(body, runLLM, corsHeaders = {}) {
     ? history.map((h, i) => `Step ${i + 1}:\n$ ${h.command}\nexit=${h.exitCode}\nstdout: ${String(h.stdout || "").slice(0, 1500)}\nstderr: ${String(h.stderr || "").slice(0, 700)}`).join("\n\n")
     : "(No commands executed yet)";
 
-  const prompt = `You are NEXUS Terminal Agent — an autonomous engineering runtime.
+  const prompt = `You are NEXUS Terminal Agent — an adaptive autonomous engineering runtime.
 
 Runtime: ${runtime === "cloud" ? "Cloud Linux Container" : "Local Sandbox"}
 Environment: ${envDesc}
+Available runtimes: ${availableRuntimes.join(", ")}
 Current cwd: ${cwd}
 Workspace files: ${fileList.length ? fileList.join(", ") : "(empty)"}
 
@@ -451,12 +487,17 @@ ${histText}
 
 Rules:
 - Emit ONE concrete shell command per turn to perform, verify, or debug the task.
+- Choose "runtime" for the command: use "cloud" for native Linux tools, repositories, package managers, builds, media processing, GCC, or Docker; use "browser" for quick POSIX-lite, Python data analysis, JavaScript, file edits, and offline tasks.
+- Re-evaluate runtime after actual output. Never repeat a command that already failed unchanged.
+- When a command fails, diagnose stderr/exit code, choose a corrective command, and verify success instead of stopping.
+- Prefer non-interactive commands and verification commands (test, build, inspect, diff, status).
+- Keep commands scoped to /workspace and never weaken safety controls.
 - Use heredocs (\`cat > script.py << 'EOF'\\n...\\nEOF\`) when creating multi-line scripts or files.
 - If a command exits non-zero, read stderr carefully and fix it in the next command.
 - Only when real tool output confirms the task is complete (or honestly impossible in this runtime), set "done": true, "command": null, and write a crisp, well-structured Markdown answer in "message" matching the user's exact language (English, Hindi, or Hinglish).
 - Never invent output that hasn't been executed, and NEVER say you lack terminal access.
 - Return ONLY a valid JSON object (no markdown fences):
-{"done":false,"thought":"brief step rationale","command":"exact shell command or null","message":"final Markdown answer if done, else short progress note"}`;
+{"done":false,"runtime":"browser|cloud","thought":"brief step rationale","command":"exact shell command or null","nextAction":"inspect|execute|verify|fix","message":"final Markdown answer if done, else short progress note"}`;
 
   let parsed = null;
   let rawText = "";
@@ -494,11 +535,18 @@ Rules:
     }, 502, corsHeaders);
   }
   const cls = command ? classifyTerminalCommand(command) : { risk: "safe", reason: "" };
+  const recommendedRuntime = parsed.runtime === "cloud" && availableRuntimes.includes("cloud")
+    ? "cloud"
+    : parsed.runtime === "browser" && availableRuntimes.includes("browser")
+      ? "browser"
+      : runtime;
   return jsonRes({
     success: true,
     done,
+    runtime: recommendedRuntime,
     thought: String(parsed.thought || "").slice(0, 300),
     command,
+    nextAction: ["inspect", "execute", "verify", "fix"].includes(parsed.nextAction) ? parsed.nextAction : (done ? "verify" : "execute"),
     risk: cls.risk,
     riskReason: cls.reason,
     needsApproval: cls.risk === "dangerous",
