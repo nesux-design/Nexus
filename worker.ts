@@ -15952,8 +15952,8 @@ var worker_default = {
     const path = url.pathname;
     const pathname = url.pathname;
     // Google Search Console HTML-file ownership verification (public root route).
-    if ((path === "/googleea64704374a6266c.html" || path === "/app/googleea64704374a6266c.html") && request.method === "GET") {
-      return new Response("google-site-verification: googleea64704374a6266c.html", {
+    if ((path === "/googlee4504d3eeda6ebe7.html" || path === "/app/googlee4504d3eeda6ebe7.html") && request.method === "GET") {
+      return new Response("google-site-verification: googlee4504d3eeda6ebe7.html", {
         headers: {
           "Content-Type": "text/plain; charset=utf-8",
           "Cache-Control": "public, max-age=3600",
