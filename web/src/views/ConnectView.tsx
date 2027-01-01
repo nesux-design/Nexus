@@ -62,6 +62,8 @@ const BUILTIN_SHORT: Record<string, string> = {
   firecrawl: "Firecrawl",
   perplexity: "Perplexity",
   twentyFirst: "21st.dev",
+  shadcn: "shadcn/ui",
+  higgsfield: "Higgsfield",
   twitter: "X (Twitter)",
   zoom: "Zoom",
   salesforce: "Salesforce",
@@ -1148,7 +1150,19 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                           </button>
                         ) : (
                           <>
-                            {(id === "twentyFirst" || id === "firecrawl") && (
+                            {id === "shadcn" && (
+                              <button
+                                className="nx-btn sm primary"
+                                onClick={() => setSetupModal({
+                                  name: "shadcn/ui",
+                                  reason: "The official shadcn MCP server is a local stdio package with no fake API key.",
+                                  hint: "GitHub Copilot: use npx shadcn@latest mcp with the public shadcn registry. Private registries use environment variables in components.json."
+                                })}
+                              >
+                                <Plug size={12} /> Setup
+                              </button>
+                            )}
+                            {(id === "twentyFirst" || id === "firecrawl" || id === "perplexity") && (
                               <button
                                 className="nx-btn sm"
                                 onClick={() => {
@@ -1161,7 +1175,7 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                                 <KeyRound size={12} /> Add API Key
                               </button>
                             )}
-                            {c.auth === "api-key" ? (
+                            {c.auth === "api-key" && id !== "perplexity" ? (
                               <button
                                 className="nx-btn sm primary"
                                 onClick={() => {
@@ -1173,7 +1187,7 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                               >
                                 <KeyRound size={12} /> Add API Key
                               </button>
-                            ) : (
+                            ) : id === "shadcn" ? null : (
                               <button
                                 className="nx-btn sm primary"
                                 disabled={busyId === id}
@@ -1253,17 +1267,17 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                   value={cAuthType}
                   onChange={(e) => setCAuthType(e.target.value as any)}
                 >
-                  <option value="auto">Auto-detect OAuth (CIMD/DCR)</option>
-                  <option value="none">No Auth (Public MCP)</option>
-                  <option value="bearer">Bearer Token</option>
-                  <option value="api_key">API Key (Header)</option>
+                  <option value="auto">OAuth / Browser Sign-In (Recommended)</option>
+                  <option value="none">No Authentication (Public MCP)</option>
+                  <option value="bearer">Bearer Token (Authorization Header)</option>
+                  <option value="api_key">API Key (Environment Variable / Header)</option>
                   <option value="header">Custom Header</option>
                 </select>
                 {(cAuthType === "api_key" || cAuthType === "header") && (
                   <input
                     className="nx-input"
                     style={{ maxWidth: 180 }}
-                    placeholder="Header (e.g. X-API-Key)"
+                    placeholder={cAuthType === "api_key" ? "Header (e.g. X-API-Key)" : "Header name"}
                     value={cAuthHeader}
                     onChange={(e) => setCAuthHeader(e.target.value)}
                   />
@@ -1273,7 +1287,7 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                     className="nx-input"
                     type="password"
                     style={{ flex: 1, minWidth: 180 }}
-                    placeholder={cAuthType === "bearer" ? "Paste Bearer token…" : "Paste secret value…"}
+                    placeholder={cAuthType === "bearer" ? "Paste Bearer token…" : "Paste secret value or environment variable name…"}
                     value={cAuthVal}
                     onChange={(e) => setCAuthVal(e.target.value)}
                   />
@@ -2193,8 +2207,8 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
             </div>
             <div className="nx-col" style={{ padding: 16, gap: 10 }}>
               <select className="nx-input" value={credType} onChange={(e) => setCredType(e.target.value as any)}>
-                <option value="bearer">Bearer Token</option>
-                <option value="api_key">API Key (Header)</option>
+                <option value="bearer">Bearer Token (Authorization)</option>
+                <option value="api_key">API Key (Environment Variable / Header)</option>
                 <option value="header">Custom Header</option>
               </select>
               {credType !== "bearer" && (
