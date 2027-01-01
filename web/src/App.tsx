@@ -1080,6 +1080,20 @@ export function App() {
                 <Download size={15} />
               </button>
             )}
+            {section === "chat" && !activeGroupChat && (
+              <button
+                type="button"
+                className="nx-chip"
+                onClick={() => {
+                  if (!authUser) setShowAuthModal(true);
+                  else setNewGroupOpen(true);
+                }}
+                title="Start a shared group chat"
+                aria-label="Start a group chat"
+              >
+                <Users size={12} /> <span className="nx-hide-xs">Group chat</span>
+              </button>
+            )}
             {section === "chat" && (
               <button
                 className={`nx-temp-btn${temporary ? " active" : ""}`}
@@ -1118,7 +1132,9 @@ export function App() {
               {activeGroupChat ? (
                 <GroupChatView
                   group={activeGroupChat}
+                  currentUserName={displayName}
                   toast={toast}
+                  onBack={() => setActiveGroupChat(null)}
                   onThreadCreated={(group) => {
                     setActiveGroupChat(group);
                     setGroupChats((current) => current.map((item) =>

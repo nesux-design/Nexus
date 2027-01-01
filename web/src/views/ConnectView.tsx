@@ -64,6 +64,11 @@ const BUILTIN_SHORT: Record<string, string> = {
   twentyFirst: "21st.dev",
   shadcn: "shadcn/ui",
   higgsfield: "Higgsfield",
+  context7: "Context7",
+  deepwiki: "DeepWiki",
+  exa: "Exa",
+  huggingface: "Hugging Face",
+  cloudflareDocs: "Cloudflare Docs",
   twitter: "X (Twitter)",
   zoom: "Zoom",
   salesforce: "Salesforce",
@@ -337,7 +342,7 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
   // Custom MCP edit-credentials modal
   const [credEdit, setCredEdit] = useState<{ id: string; name: string; kind?: "custom" | "builtin" } | null>(null);
   // Friendly OAuth setup guidance modal (replaces raw oauth_start_failed toasts)
-  const [setupModal, setSetupModal] = useState<{ name: string; reason: string; hint?: string } | null>(null);
+  const [setupModal, setSetupModal] = useState<{ id?: string; name: string; reason: string; hint?: string; canUseToken?: boolean; requiredSecrets?: string[]; callbackUrl?: string } | null>(null);
   const [credType, setCredType] = useState<"bearer" | "api_key" | "header">("bearer");
   const [credHeader, setCredHeader] = useState("X-API-Key");
   const [credVal, setCredVal] = useState("");
@@ -714,16 +719,32 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
     return () => window.removeEventListener("keydown", onKey);
   }, [toolsModal, credEdit, setupModal, tgUninstallOpen, tgUninstalling]);
 
+  const openBuiltinTokenModal = (id: string, nm: string) => {
+    setCredEdit({ id, name: nm, kind: "builtin" });
+    setCredType(id === "twentyFirst" || id === "exa" ? "api_key" : "bearer");
+    setCredHeader(id === "twentyFirst" || id === "exa" ? "x-api-key" : "Authorization");
+    setCredVal("");
+  };
+
   const startMcpOAuth = async (c: any) => {
     const id = c.id || c.name;
     const nm = cleanName(c);
+    const canUseToken = Boolean(c.mcpUrl || c.remoteMcp || c.auth === "api-key");
+    const requiredSecrets = Array.isArray(c.requiredSecrets) ? c.requiredSecrets : [];
+    const callbackUrl = c.callback ? `https://nexus-mcp-server.apikeyakhilka.workers.dev${c.callback}` : undefined;
     if (c.configured === false || c.providerApprovedOnly) {
       setSetupModal({
+        id,
         name: nm,
+        canUseToken,
+        requiredSecrets,
+        callbackUrl,
         reason: c.providerApprovedOnly
-          ? `${nm} requires partner OAuth approval before one-click authorization can start.`
-          : `${nm} requires OAuth client credentials on the server before one-click authorization can start.`,
-        hint: `You can connect ${nm} right now via the Custom MCP tab using a Personal Access Token / Bearer token or self-hosted MCP endpoint.`
+          ? `${nm} only allows pre-approved partner OAuth apps for browser login — connect instantly right here with your Personal Access Token / Bearer token.`
+          : `${nm} needs server OAuth secrets (${requiredSecrets.join(", ") || "CLIENT_ID / CLIENT_SECRET"}) for one-click browser login, or connect instantly right now with your Personal Access Token / API key.`,
+        hint: callbackUrl && requiredSecrets.length
+          ? `To enable one-click OAuth for everyone, set ${requiredSecrets.join(" & ")} on nexus-mcp-server with redirect URI: ${callbackUrl}`
+          : undefined
       });
       return;
     }
@@ -734,15 +755,24 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
     if (url) {
       toast(`Redirecting to ${nm}…`, "ok");
       window.location.href = url;
+    } else if (d?.connected || d?.mode === "open") {
+      toast(`${nm} is ready — no login required!`, "ok");
+      void loadMcp();
     } else {
       const rawErr = String(d?.error || d?.code || d?.message || "").trim();
       const friendly = /oauth_start_failed|not_configured|client_id|unregistered|partner/i.test(rawErr)
-        ? `${nm} requires OAuth app registration or partner approval before one-click authorization can start.`
-        : (rawErr || `One-click OAuth is not available for ${nm} yet.`);
+        ? `${nm} one-click OAuth is not active on the server yet — you can connect directly right here with a Personal Access Token / API key.`
+        : (rawErr || `One-click OAuth could not start for ${nm}.`);
       setSetupModal({
+        id,
         name: nm,
+        canUseToken,
+        requiredSecrets,
+        callbackUrl,
         reason: friendly,
-        hint: `You can connect ${nm} right now via the Custom MCP tab using a Personal Access Token / Bearer token or self-hosted MCP endpoint.`
+        hint: callbackUrl && requiredSecrets.length
+          ? `Worker secrets for OAuth: ${requiredSecrets.join(", ")} · Redirect URI: ${callbackUrl}`
+          : undefined
       });
     }
   };
@@ -1105,7 +1135,9 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                           <span className="nx-status-tag ok">
                             {c.refreshPending
                               ? <><RefreshCw size={11} className="nx-spin" /> Refreshing token…</>
-                              : <><span className="nx-conn-dot" /> Live</>}
+                              : c.auth === "open"
+                                ? <><span className="nx-conn-dot" /> Zero Auth · Live</>
+                                : <><span className="nx-conn-dot" /> Live</>}
                           </span>
                         ) : isBridge ? (
                           <span className="nx-status-tag warn">Login Req</span>
@@ -1134,16 +1166,21 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                                 <MessageSquare size={12} /> Chat
                               </button>
                             )}
-                            {c.connectionSource === "oauth" && (
+                            {(c.connectionSource === "oauth" || (c.connectionSource === "api_key" && !c.hasServerApiKey)) && (
                               <button className="nx-btn sm danger" disabled={busyId === id} onClick={() => void disconnectMcp(c)}>
                                 Disconnect
                               </button>
                             )}
                           </>
                         ) : isApprovedOnly ? (
-                          <button className="nx-btn sm" onClick={() => setTab("plugins")}>
-                            Use Plugin Tab
-                          </button>
+                          <>
+                            <button className="nx-btn sm primary" onClick={() => openBuiltinTokenModal(id, name)}>
+                              <KeyRound size={12} /> Connect with Token
+                            </button>
+                            <button className="nx-btn sm" onClick={() => void openToolsModal(id, name, false)}>
+                              <Wrench size={12} /> Inspect
+                            </button>
+                          </>
                         ) : isBridge ? (
                           <button className={`nx-btn sm${tgConnected ? "" : " primary"}`} onClick={() => setTab("telegram")}>
                             {tgConnected ? "Manage" : "Set up Telegram"}
@@ -1156,19 +1193,19 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                                 onClick={() => setSetupModal({
                                   name: "shadcn/ui",
                                   reason: "The official shadcn MCP server is a local stdio package with no fake API key.",
-                                  hint: "GitHub Copilot: use npx shadcn@latest mcp with the public shadcn registry. Private registries use environment variables in components.json."
+                                  hint: "Run npx shadcn@latest mcp locally or expose it over a Streamable HTTP bridge URL, then add that HTTPS endpoint in the Custom MCP tab."
                                 })}
                               >
                                 <Plug size={12} /> Setup
                               </button>
                             )}
-                            {(id === "twentyFirst" || id === "firecrawl" || id === "perplexity") && (
+                            {(id === "twentyFirst" || id === "firecrawl" || id === "perplexity" || id === "context7" || id === "exa") && (
                               <button
                                 className="nx-btn sm"
                                 onClick={() => {
                                   setCredEdit({ id, name, kind: "builtin" });
                                   setCredType("api_key");
-                                  setCredHeader(id === "twentyFirst" ? "x-api-key" : "Authorization");
+                                  setCredHeader(id === "twentyFirst" || id === "exa" ? "x-api-key" : "Authorization");
                                   setCredVal("");
                                 }}
                               >
@@ -1187,7 +1224,23 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                               >
                                 <KeyRound size={12} /> Add API Key
                               </button>
-                            ) : id === "shadcn" ? null : (
+                            ) : id === "shadcn" ? null : needsSecret ? (
+                              <>
+                                <button
+                                  className="nx-btn sm primary"
+                                  onClick={() => openBuiltinTokenModal(id, name)}
+                                >
+                                  <KeyRound size={12} /> Connect with Token
+                                </button>
+                                <button
+                                  className="nx-btn sm"
+                                  disabled={busyId === id}
+                                  onClick={() => void startMcpOAuth(c)}
+                                >
+                                  <ExternalLink size={12} /> OAuth Setup
+                                </button>
+                              </>
+                            ) : (
                               <button
                                 className="nx-btn sm primary"
                                 disabled={busyId === id}
@@ -1246,6 +1299,31 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
               <h3 style={{ margin: 0, display: "flex", alignItems: "center", gap: 7, fontSize: 14.5 }}>
                 <Plug size={15} color="var(--accent)" /> Add Remote MCP Server
               </h3>
+              <div className="nx-row" style={{ gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                <span className="nx-muted" style={{ fontSize: 11.5 }}>Quick fill:</span>
+                {[
+                  { name: "Context7 Docs", url: "https://mcp.context7.com/mcp", auth: "none" as const },
+                  { name: "DeepWiki", url: "https://mcp.deepwiki.com/mcp", auth: "none" as const },
+                  { name: "Exa Search", url: "https://mcp.exa.ai/mcp", auth: "none" as const },
+                  { name: "Cloudflare Docs", url: "https://docs.mcp.cloudflare.com/mcp", auth: "none" as const },
+                  { name: "Perplexity MCP", url: "https://api.perplexity.ai/mcp", auth: "auto" as const },
+                  { name: "Firecrawl MCP", url: "https://mcp.firecrawl.dev/v2/mcp-oauth", auth: "auto" as const }
+                ].map((preset) => (
+                  <button
+                    key={preset.name}
+                    type="button"
+                    className="nx-chip"
+                    onClick={() => {
+                      setCName(preset.name);
+                      setCUrl(preset.url);
+                      setCAuthType(preset.auth);
+                      setCAuthVal("");
+                    }}
+                  >
+                    + {preset.name}
+                  </button>
+                ))}
+              </div>
               <div className="nx-grid-2" style={{ gap: 10 }}>
                 <input
                   className="nx-input"
@@ -1347,6 +1425,11 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                       <button className="nx-btn sm" onClick={() => void openToolsModal(s.id, s.name, true)}>
                         <Wrench size={12} /> Inspect
                       </button>
+                      {onRunInChat && (
+                        <button className="nx-btn sm" onClick={() => onRunInChat(`Use ${s.name} MCP: what tools are available and how can we use it?`)}>
+                          <MessageSquare size={12} /> Chat
+                        </button>
+                      )}
                       <button className="nx-btn sm" onClick={() => { setCredEdit({ id: s.id, name: s.name }); setCredVal(""); }}>
                         <KeyRound size={12} /> Auth
                       </button>
@@ -2238,11 +2321,25 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                   {setupModal.hint}
                 </div>
               )}
-              <div className="nx-row" style={{ justifyContent: "flex-end", gap: 8 }}>
+              <div className="nx-row" style={{ justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
                 <button className="nx-btn sm" onClick={() => setSetupModal(null)}>Close</button>
-                <button className="nx-btn sm primary" onClick={() => { setSetupModal(null); setTab("custom"); }}>
-                  Open Custom MCP
-                </button>
+                {setupModal.canUseToken && setupModal.id ? (
+                  <button
+                    className="nx-btn sm primary"
+                    onClick={() => {
+                      const targetId = setupModal.id!;
+                      const targetName = setupModal.name;
+                      setSetupModal(null);
+                      openBuiltinTokenModal(targetId, targetName);
+                    }}
+                  >
+                    <KeyRound size={12} /> Connect with Token / API Key
+                  </button>
+                ) : (
+                  <button className="nx-btn sm primary" onClick={() => { setSetupModal(null); setTab("custom"); }}>
+                    Open Custom MCP
+                  </button>
+                )}
               </div>
             </div>
           </div>

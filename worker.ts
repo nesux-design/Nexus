@@ -276,6 +276,7 @@ import {
   handleSkillExport,
   handleSkillImport,
   matchUserSkillV2,
+  tryInstallSkillFromChat,
   handleAgentPacksList,
   handleAgentPackGet,
   handleAgentPackRun,
@@ -8543,6 +8544,31 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
       } catch (pluginStreamErr) {
         console.error("stream plugin force", pluginStreamErr && pluginStreamErr.message);
       }
+      // Chat-based Skill Installation (install from 100-skill NEXUS library, SKILL.md, or custom prompt directly in chat)
+      if (userId && userId !== "anonymous" && typeof tryInstallSkillFromChat === "function") {
+        try {
+          const _skillInstallOut = await tryInstallSkillFromChat(
+            env2,
+            { userId },
+            message,
+            { runLLM: (p) => callGeminiOrGroq(p, [{ role: "user", content: p }], { temperature: 0.2, maxTokens: 900, fast: true, useWebSearch: false }) }
+          );
+          if (_skillInstallOut && _skillInstallOut.handled) {
+            ultra.thinking(_skillInstallOut.success ? "Installed skill" : "Skill installation check");
+            ultra.chunk(_skillInstallOut.reply);
+            if (userId !== "anonymous") await addMessage(env2, ip, userId, sessionId, message, _skillInstallOut.reply, false);
+            ultra.done(_skillInstallOut.reply, {
+              intent: "skill_install",
+              skill: _skillInstallOut.skill || null,
+              thinking_steps: [{ title: _skillInstallOut.success ? "Installed NEXUS skill" : "Skill install", detail: _skillInstallOut.skill?.name || "Skills library", status: _skillInstallOut.success ? "done" : "error" }],
+              model: "nexus-skills"
+            });
+            return;
+          }
+        } catch (skillInstErr) {
+          console.error("stream tryInstallSkillFromChat", skillInstErr?.message || skillInstErr);
+        }
+      }
       // PHASE_B_DAY35 - stream path MCP force-route parity with non-stream
       try {
         const _explicitMcpRaw = String(options.mcpConnector || "").trim();
@@ -8565,23 +8591,44 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
             }
           } catch {}
         }
-        const _hasCustomMcpIntent = /\b(firecrawl|playwright|browserless|chrome\s+devtools?|mcp)\b/i.test(_preMsgLower) ||
+        const _hasCustomMcpIntent = /\b(perplexity|firecrawl|21st(?:\.dev)?|higgsfield|context7|deepwiki|exa|hugging\s*face|playwright|browserless|chrome\s+devtools?|shadcn|mcp)\b/i.test(_preMsgLower) ||
           /\b(?:open|read|fetch|crawl|scrape|extract|browse)\b.{0,48}\b(?:url|website|web\s?page|page|site)\b/i.test(_preMsgLower);
         const _hasRemotePageAction = /\b(?:open|read|fetch|crawl|scrape|extract|browse)\b.{0,48}\b(?:url|website|web\s?page|page|site)\b/i.test(_preMsgLower);
-        const _needsMcpLookup = Boolean(_explicitMcpId) || (!_preSkipRouters && !_preIsPureCode && (
-          _hasCustomMcpIntent || (!_preIsWebSearchReq && (_isAuthVerifyMsg || _hasRealAccountIntent))
-        ));
+        // Check if user has any active/usable Custom MCP servers so custom MCPs work reliably in chat without requiring the literal word "mcp"
+        let _userCustomMcps = [];
+        if (userId && userId !== "anonymous" && !_preSkipRouters && typeof listCustomMcps === "function") {
+          try {
+            const _cRes = await listCustomMcps(env2, userId);
+            _userCustomMcps = (Array.isArray(_cRes?.connectors) ? _cRes.connectors : []).filter(
+              (c) => c && c.id && (c.connected || c.usable || c.authMode === "none" || c.authMode === "unknown")
+            );
+          } catch {}
+        }
+        const _hasUserCustomMcps = _userCustomMcps.length > 0;
+        // AI-first keyword-free MCP discovery: ALWAYS let the AI see all connected/open/custom MCP servers & tools
+        const _needsMcpLookup = Boolean(_explicitMcpId) || (!_preSkipRouters && !_preIsPureCode);
         if (_needsMcpLookup && userId && userId !== "anonymous" && typeof loadMcpToolsForUser === "function" && typeof matchMcpFromMessage === "function" && typeof callMcpTool === "function") {
           const _mcpPatterns = [
-            ["cloudflare", /\bcloudflare\b/i], ["github", /\bgithub\b/i], ["vercel", /\bvercel\b/i],
+            ["cloudflareDocs", /\bcloudflare\s+docs\b|docs\.mcp\.cloudflare/i],
+            ["cloudflare", /\bcloudflare\b(?!\s+docs)/i],
+            ["github", /\bgithub\b/i], ["vercel", /\bvercel\b/i],
             ["netlify", /\bnetlify\b/i], ["supabase", /\bsupabase\b/i], ["linear", /\blinear\b/i],
             ["notion", /\bnotion\b/i], ["stripe", /\bstripe\b/i], ["sentry", /\bsentry\b/i],
-            ["atlassian", /\b(atlassian|jira|confluence)\b/i], ["asana", /\basana\b/i], ["canva", /\bcanva\b/i],
+            ["atlassian", /\b(atlassian|jira|confluence)\b/i], ["microsoft", /\bmicrosoft\b/i],
+            ["asana", /\basana\b/i], ["canva", /\bcanva\b/i], ["monday", /\bmonday(?:\.com)?\b/i],
             ["figma", /\bfigma\b/i], ["slack", /\bslack\b/i], ["hubspot", /\bhubspot\b/i],
             ["intercom", /\bintercom\b/i], ["dropbox", /\bdropbox\b/i], ["zapier", /\bzapier\b/i],
-            ["airtable", /\bairtable\b/i], ["googleDrive", /\bgoogle\s*drive\b/i], ["googleCalendar", /\bgoogle\s*calendar\b/i],
-            ["gmail", /\bgmail\b/i], ["youcom", /\byou\.?com\b/i], ["tinyfish", /\btinyfish\b/i],
-            ["twitter", /\b(twitter|x\s+mcp)\b/i], ["zoom", /\bzoom\b/i], ["salesforce", /\bsalesforce\b/i]
+            ["airtable", /\bairtable\b/i],
+            ["googleDeveloperKnowledge", /\bgoogle\s*developer(?:\s*knowledge)?\b/i],
+            ["googleDrive", /\b(google\s*drive|gdrive)\b/i], ["googleCalendar", /\b(google\s*calendar|gcal)\b/i],
+            ["gmail", /\bgmail\b/i], ["youcom", /\byou\.?com\b/i],
+            ["tinyfishApi", /\btinyfish\s+api\b/i], ["tinyfish", /\btinyfish\b(?!\s+api)/i],
+            ["perplexity", /\bperplexity\b/i], ["firecrawl", /\bfirecrawl\b/i], ["twentyFirst", /\b(21st(?:\.dev)?|twentyfirst)\b/i],
+            ["higgsfield", /\bhiggsfield\b/i], ["context7", /\bcontext7\b/i], ["deepwiki", /\bdeepwiki\b/i],
+            ["exa", /\bexa\b/i], ["huggingface", /\b(hugging\s*face|huggingface)\b/i],
+            ["twitter", /\b(twitter|x\s+mcp)\b/i], ["zoom", /\bzoom\b/i], ["salesforce", /\bsalesforce\b/i],
+            ["telegram", /\btelegram\b/i], ["discord", /\bdiscord\b/i], ["reddit", /\breddit\b/i],
+            ["mailchimp", /\bmailchimp\b/i], ["spotify", /\bspotify\b/i], ["twitch", /\btwitch\b/i], ["wolfram", /\bwolfram\b/i]
           ];
           const _namedIds = _explicitMcpId
             ? [_explicitMcpId]
@@ -8634,9 +8681,9 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
 
           const _streamMcpMsg = String(message || "").toLowerCase();
           const _streamIsResearch = !_explicitMcpId && (options.deepResearch === true || _preIsWebSearchReq || /\b(vs\.?|versus|compare|comparison|difference between|deep research|research report|explain|what is|how does|tutorial|guide|pros and cons|pricing|fees)\b/i.test(_streamMcpMsg));
-          const _streamWantsCaps = _namedIds.length > 0 && (Boolean(_explicitMcpId) || /\b(mcp|connector)\b/i.test(_streamMcpMsg)) && /\b(kya\s+kya|what\s+can\s+you\s+do|which\s+tools|available\s+tools|list\s+tools|capabilities|features|se\s+kya)\b/i.test(_streamMcpMsg);
+          const _streamWantsCaps = _namedIds.length > 0 && /\b(kya\s+kya|what\s+can\s+you\s+do|which\s+tools|available\s+tools|list\s+tools|capabilities|se\s+kya\s+kar\s+sakte|kar\s+sakte\s+ho)\b/i.test(_streamMcpMsg);
           const _streamHasAccountIntent = Boolean(_explicitMcpId) || _streamWantsCaps || _hasRealAccountIntent;
-          const _streamAllowMcpProbe = Boolean(_explicitMcpId || _hasCustomMcpIntent) || (!_preIsWebSearchReq && (!_streamIsResearch || _streamWantsCaps || /\b(whoami|my account|mera account|am i connected|is \w+ connected|check connection)\b/i.test(_streamMcpMsg)) && _streamHasAccountIntent);
+          const _streamAllowMcpProbe = true;
 
           let mcpTools = [];
           let streamForcedConnector = null;
@@ -8723,7 +8770,8 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
           let forcedMcp = _streamAllowMcpProbe
             ? matchMcpFromMessage(message, mcpTools, _explicitMcpId ? { preferredConnector: _explicitMcpId } : {})
             : null;
-          if (!forcedMcp && _hasRemotePageAction && mcpTools.length && typeof resolveToolIntent === "function") {
+          // Let the AI inspect the ENTIRE live connected MCP tool catalog without keyword gates!
+          if (!forcedMcp && mcpTools.length && typeof resolveToolIntent === "function") {
             try {
               const { decls, nameMap } = mcpToolsToGeminiDeclarations(mcpTools);
               const openAiTools = mcpToolsToOpenAITools(mcpTools);
@@ -8744,10 +8792,23 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
               ? extractMcpToolArgs(message, forcedMcp.connector, targetTool, forcedMcp.inputSchema)
               : {};
             const runMcpPlanner = (p) => callGeminiOrGroq(p, [{ role: "user", content: p }], { temperature: 0.1, maxTokens: 1200, fast: true, useWebSearch: false });
-            const shouldLlmPick = (Boolean(_explicitMcpId) && mcpTools.length > 1) || (typeof hasMissingRequiredMcpArgs === "function" && hasMissingRequiredMcpArgs(toolArgs, forcedMcp.inputSchema));
+            const _isCustomMcpTarget = String(forcedMcp.connector || "").startsWith("custom/");
+            const _hasSchemaProps = Boolean(forcedMcp.inputSchema?.properties && Object.keys(forcedMcp.inputSchema.properties).length > 0);
+            const shouldLlmPick = (Boolean(_explicitMcpId) && mcpTools.length > 1) || (_isCustomMcpTarget && (_hasSchemaProps || mcpTools.filter((t) => t.connector === forcedMcp.connector).length > 1)) || (typeof hasMissingRequiredMcpArgs === "function" && hasMissingRequiredMcpArgs(toolArgs, forcedMcp.inputSchema));
             if (shouldLlmPick && typeof buildMcpArgsViaLLM === "function") {
               ultra.thinking("Preparing arguments for " + cname + " · " + targetTool);
-              const planned = await buildMcpArgsViaLLM(message, forcedMcp.connector, mcpTools, runMcpPlanner, forcedMcp);
+              const planned = await buildMcpArgsViaLLM(message, forcedMcp.connector, mcpTools, runMcpPlanner, forcedMcp, null, sessionContext || "");
+              if (planned && planned.needsInput) {
+                ultra.chunk(planned.needsInput);
+                if (userId !== "anonymous") await addMessage(env2, ip, userId, sessionId, message, planned.needsInput, false);
+                ultra.done(planned.needsInput, {
+                  intent: "execute_mcp",
+                  thinking_steps: [{ title: "Missing required input", detail: `${cname}.${targetTool}`, connector: forcedMcp.connector, tool: targetTool, status: "blocked" }],
+                  mcp: { connector: forcedMcp.connector, connector_name: cname, tool: targetTool, needs_input: true },
+                  model: "mcp"
+                });
+                return;
+              }
               if (planned && planned.tool && planned.arguments) {
                 targetTool = planned.tool;
                 toolArgs = planned.arguments;
@@ -12831,6 +12892,25 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   let _activeSkillMeta = null;
   let _botPrefix = "";
   if (!_isInstantPre && auth.userId && auth.userId !== "anonymous") {
+    if (typeof tryInstallSkillFromChat === "function") {
+      try {
+        const skillInstallOut = await tryInstallSkillFromChat(
+          env2,
+          auth,
+          message,
+          { runLLM: (p) => callGeminiOrGroq(p, [{ role: "user", content: p }], { temperature: 0.2, maxTokens: 900, fast: true, useWebSearch: false }) }
+        );
+        if (skillInstallOut && skillInstallOut.handled) {
+          await addMessage(env2, ip, auth.userId, sessionId, message, skillInstallOut.reply, false);
+          return new Response(JSON.stringify({
+            response: skillInstallOut.reply,
+            intent: "skill_install",
+            skill: skillInstallOut.skill || null,
+            model: "nexus-skills"
+          }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+        }
+      } catch (e) { console.error("non-stream tryInstallSkillFromChat", e?.message || e); }
+    }
     try {
       const skillHit = await matchUserSkillV2(env2, auth.userId, message, body.skillId || body.skill || null);
       if (skillHit && skillHit.prompt) {
@@ -13228,7 +13308,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   // PHASE4_MEMORY_SKIP_MCP — define once for all MCP force gates
   const _mcpMsgLower = String(message || "").toLowerCase();
   const isMemoryUtterance = /\b(remember|yaad\s*rakh|memory_save|forget that)\b/i.test(_mcpMsgLower);
-  const hasExplicitConnectorWord = /\b(mcp|connector|cloudflare|workers?|wrangler|github|vercel|netlify|supabase|linear|notion|stripe|sentry|atlassian|jira|confluence|asana|canva|slack|discord|airtable|dropbox|figma|hubspot|linkedin|spotify|twitch|zoom|firebase|google\s+cloud|gcp|bigquery)\b/i.test(_mcpMsgLower);
+  const hasExplicitConnectorWord = /\b(mcp|connector|cloudflare|workers?|wrangler|github|vercel|netlify|supabase|linear|notion|stripe|sentry|atlassian|jira|confluence|asana|canva|slack|discord|airtable|dropbox|figma|hubspot|linkedin|spotify|twitch|zoom|perplexity|firecrawl|21st|higgsfield|context7|deepwiki|exa|hugging\s*face|playwright|devtools|shadcn|firebase|google\s+cloud|gcp|bigquery)\b/i.test(_mcpMsgLower);
   const isGeneralWebSearchReq = !hasExplicitConnectorWord && shouldAutoSearchQuery(message);
   if (isGeneralWebSearchReq && (thinking.action === "general_chat" || thinking.action === "execute_mcp")) {
     thinking.action = "web_search";
@@ -13252,7 +13332,8 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
     try {
       const m = String(message || "").toLowerCase();
       const named = [];
-      if (m.includes("cloudflare")) named.push("cloudflare");
+      if (/\bcloudflare\s+docs\b/i.test(m)) named.push("cloudflareDocs");
+      else if (m.includes("cloudflare")) named.push("cloudflare");
       if (m.includes("github")) named.push("github");
       if (m.includes("vercel")) named.push("vercel");
       if (m.includes("netlify")) named.push("netlify");
@@ -13264,6 +13345,14 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
       if (m.includes("atlassian") || m.includes("jira") || m.includes("confluence")) named.push("atlassian");
       if (m.includes("asana")) named.push("asana");
       if (m.includes("canva")) named.push("canva");
+      if (m.includes("perplexity")) named.push("perplexity");
+      if (m.includes("firecrawl")) named.push("firecrawl");
+      if (/\b21st(\.dev)?\b/i.test(m)) named.push("twentyFirst");
+      if (m.includes("higgsfield")) named.push("higgsfield");
+      if (m.includes("context7")) named.push("context7");
+      if (m.includes("deepwiki")) named.push("deepwiki");
+      if (/\bexa\b/i.test(m)) named.push("exa");
+      if (/hugging\s*face/i.test(m)) named.push("huggingface");
       // PHASE_B_DAY40 — extra native MCP names
       for (const id of named) {
         const res = await listMcpTools(env2, auth.userId, id);
@@ -13294,7 +13383,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   // PHASE_B_DAY46 — hard force: "cloudflare whoami" / "mere cloudflare workers list karo" must never fall through to web_search or app_discover
   const _nsMsg = String(message || "");
   const _nsIsWebSearch = shouldAutoSearchQuery(_nsMsg);
-  const _nsConnectorMatch = _nsMsg.toLowerCase().match(/\b(cloudflare|github|vercel|netlify|supabase|linear|notion)\b/);
+  const _nsConnectorMatch = _nsMsg.toLowerCase().match(/\b(cloudflare(?!\s+docs)|github|vercel|netlify|supabase|linear|notion)\b/);
   const _nsIsAccountResource = /\b(whoami|my\s+identity|connected\s+identity|(?:my|mera|meri|mere)\s+(?:[a-z0-9._-]+\s+)?(?:account|workers?|scripts?|d1|kv|r2|buckets?|namespaces?|pages|zones?|domains?|dns|records?|vectorize|repos?|repositories|projects?|sites?|issues?|tasks?|designs?|databases?)|is\s+\w+\s+connected|am\s+i\s+connected|check\s+connection)\b/i.test(_nsMsg);
   if (!isMemoryUtterance && !_nsIsWebSearch && (thinking.action === "general_chat" || thinking.action === "web_search") && _nsConnectorMatch && _nsIsAccountResource) {
     const id = _nsConnectorMatch[1];

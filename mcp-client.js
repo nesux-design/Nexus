@@ -523,8 +523,15 @@ export async function loadMcpToolsForUser(env, userId, { connectors = null, limi
   if (!list || !list.length) {
     list = await listMcpConnectors(env, userId);
   }
-  const priority = ["cloudflare", "github", "supabase", "vercel", "netlify", "airtable", "atlassian", "sentry"];
-  const listedIds = (list || [])
+  const priority = ["perplexity", "exa", "firecrawl", "cloudflare", "cloudflareDocs", "deepwiki", "github", "context7", "twentyFirst", "higgsfield", "huggingface", "supabase", "vercel", "netlify", "notion", "linear", "airtable", "atlassian", "sentry"];
+  const listedItems = (list || []).filter((c) => {
+    if (typeof c === "string") return Boolean(c);
+    if (!c || !c.id) return false;
+    // Prefer connected, API-key ready, or zero-auth open connectors when auto-discovering for chat
+    if (connectors && connectors.length) return true;
+    return Boolean(c.connected || c.hasCredentials || c.auth === "open" || c.usable);
+  });
+  const listedIds = listedItems
     .map((c) => (typeof c === "string" ? c : c.id))
     .filter(Boolean)
     .sort((a, b) => {
@@ -722,8 +729,10 @@ export async function ensureMcpToolsForMessage(env, userId, message, existing = 
   const pushId = (id) => {
     if (id && !tryIds.includes(id)) tryIds.push(id);
   };
-  // aliases + full names for natural connector mentions
-  if (/\bcloudflare\b|\bcf\b|\bworkers\s+kv\b/i.test(m) || m.includes("cloudflare")) pushId("cloudflare");
+  // aliases + full names for natural connector mentions (specific multi-word providers first!)
+  const mentionsCfDocs = /\bcloudflare\s+docs\b|docs\.mcp\.cloudflare/i.test(m);
+  if (mentionsCfDocs) pushId("cloudflareDocs");
+  else if (/\bcloudflare\b|\bcf\b|\bworkers\s+kv\b/i.test(m) || m.includes("cloudflare")) pushId("cloudflare");
   if (/\bgithub\b|\bgh\b/i.test(m) || m.includes("github")) pushId("github");
   if (m.includes("vercel")) pushId("vercel");
   if (m.includes("netlify")) pushId("netlify");
@@ -733,30 +742,42 @@ export async function ensureMcpToolsForMessage(env, userId, message, existing = 
   if (m.includes("stripe")) pushId("stripe");
   if (m.includes("sentry")) pushId("sentry");
   if (/\batlassian\b|\bjira\b|\bconfluence\b/i.test(m)) pushId("atlassian");
+  if (m.includes("microsoft")) pushId("microsoft");
   if (m.includes("asana")) pushId("asana");
   if (m.includes("canva")) pushId("canva");
+  if (/\bmonday(\.com)?\b/i.test(m)) pushId("monday");
   if (m.includes("zoom")) pushId("zoom");
   if (m.includes("hubspot")) pushId("hubspot");
+  if (m.includes("intercom")) pushId("intercom");
+  if (m.includes("dropbox")) pushId("dropbox");
   if (m.includes("salesforce")) pushId("salesforce");
   if (m.includes("airtable")) pushId("airtable");
   if (m.includes("telegram")) pushId("telegram");
+  if (m.includes("discord")) pushId("discord");
+  if (m.includes("reddit")) pushId("reddit");
+  if (m.includes("mailchimp")) pushId("mailchimp");
+  if (m.includes("spotify")) pushId("spotify");
+  if (m.includes("twitch")) pushId("twitch");
+  if (m.includes("wolfram")) pushId("wolfram");
   if (m.includes("perplexity")) pushId("perplexity");
   if (m.includes("firecrawl")) pushId("firecrawl");
-  if (/\b21st(\.dev)?\b/i.test(m)) pushId("twentyFirst");
+  if (/\b21st(\.dev)?\b|\btwentyfirst\b/i.test(m)) pushId("twentyFirst");
   if (m.includes("higgsfield")) pushId("higgsfield");
   if (m.includes("context7")) pushId("context7");
   if (m.includes("deepwiki")) pushId("deepwiki");
   if (/\bexa\b/i.test(m)) pushId("exa");
   if (/hugging\s*face|\bhf\s+mcp\b/i.test(m)) pushId("huggingface");
-  if (/cloudflare\s+docs/i.test(m)) pushId("cloudflareDocs");
   if (m.includes("figma")) pushId("figma");
   if (m.includes("slack")) pushId("slack");
   if (m.includes("zapier")) pushId("zapier");
   if (m.includes("gmail")) pushId("gmail");
-  if (/google\s*drive/i.test(m)) pushId("googleDrive");
-  if (/google\s*calendar/i.test(m)) pushId("googleCalendar");
+  if (/google\s*developer(\s*knowledge)?/i.test(m)) pushId("googleDeveloperKnowledge");
+  if (/google\s*drive|\bgdrive\b/i.test(m)) pushId("googleDrive");
+  if (/google\s*calendar|\bgcal\b/i.test(m)) pushId("googleCalendar");
+  if (/\b(twitter|x\s+mcp)\b/i.test(m)) pushId("twitter");
   if (/you\.?com/i.test(m)) pushId("youcom");
-  if (m.includes("tinyfish")) pushId("tinyfish");
+  if (/tinyfish\s+api/i.test(m)) pushId("tinyfishApi");
+  else if (m.includes("tinyfish")) pushId("tinyfish");
 
   // Also ensure any user-added custom MCPs are loaded when mentioned or usable
   try {
@@ -1016,7 +1037,16 @@ export function buildCloudflareExecuteSnippet(message) {
 export function hasMissingRequiredMcpArgs(args = {}, inputSchema = null) {
   const req = Array.isArray(inputSchema?.required) ? inputSchema.required : [];
   if (!req.length) return false;
-  return req.some((k) => args == null || args[k] === undefined || args[k] === null || args[k] === "");
+  const props = inputSchema?.properties || {};
+  return req.some((k) => {
+    if (args == null) return true;
+    const v = args[k];
+    if (v === undefined || v === null) return true;
+    if (typeof v === "string" && !v.trim()) return true;
+    if (Array.isArray(v) && v.length === 0) return true;
+    if (props[k]?.type === "array" && (!Array.isArray(v) || v.length === 0)) return true;
+    return false;
+  });
 }
 
 function parsePlannedMcpJson(raw) {
@@ -1048,7 +1078,7 @@ function isUnsafeCloudflarePlannedCode(code) {
 }
 
 /** Schema-aware LLM planner for any MCP tool requiring structured args (e.g. Cloudflare Code Mode execute, GitHub, Netlify, Notion, Linear). */
-export async function buildMcpArgsViaLLM(message, connector, mcpTools, runLLM, currentMatch = null, errorFeedback = null) {
+export async function buildMcpArgsViaLLM(message, connector, mcpTools, runLLM, currentMatch = null, errorFeedback = null, recentContext = "") {
   if (typeof runLLM !== "function") return null;
   const relevant = (Array.isArray(mcpTools) ? mcpTools : [])
     .filter((t) => t && t.connector === connector)
@@ -1065,17 +1095,24 @@ export async function buildMcpArgsViaLLM(message, connector, mcpTools, runLLM, c
     ? `\nCloudflare MCP rules:\n- The session is ALREADY authenticated via OAuth! NEVER use fetch() with Authorization/Bearer headers or {ACCOUNT_ID}/{API_TOKEN} placeholders.\n- For tool "execute", pass arguments: { "code": "async () => { const accts = await cloudflare.request({ method: 'GET', path: '/accounts' }); const id = accts.result[0].id; const res = await cloudflare.request({ method: 'GET', path: \`/accounts/\${id}/workers/scripts\` }); return res.result; }" }.\n- Prefer read-only GET requests unless the user explicitly asked to create/update/delete a resource.\n`
     : "";
   const errNote = errorFeedback ? `\nPrevious attempt failed with error: ${String(errorFeedback).slice(0, 600)}\nFix the tool name or arguments carefully.\n` : "";
-  const prompt = `You are generating the exact JSON-RPC arguments for an authenticated remote MCP connector ("${connector}").
+  const ctxNote = recentContext ? `\nRecent conversation context (use any URL, repo, ID, or query mentioned here if needed):\n${String(recentContext).slice(0, 1800)}\n` : "";
+  const prompt = `You are generating the exact JSON-RPC arguments for a live remote MCP connector ("${connector}").
 
-User request: "${String(message || "").slice(0, 800)}"${currentMatch?.name ? `\nPreferred tool: "${currentMatch.name}"` : ""}${cfNote}${errNote}
+User request: "${String(message || "").slice(0, 800)}"${currentMatch?.name ? `\nPreferred tool: "${currentMatch.name}"` : ""}${ctxNote}${cfNote}${errNote}
 Available tools & schemas:
 ${JSON.stringify(toolCatalog, null, 2).slice(0, 12000)}
 
-Return ONLY a valid JSON object (no prose) in this exact shape:
+Rules:
+- NEVER pass empty arrays (like {"urls": []}) or empty strings for required parameters!
+- If the preferred tool requires a specific URL/ID that is NOT in the user request or recent context, either pick a sibling discovery/search tool on "${connector}" (e.g. search/list tool) that CAN run right now, OR return {"needsInput":"<concise 1-sentence question in the user's language asking for the missing URL/ID>"}.
+- Otherwise return ONLY a valid JSON object (no prose) in this exact shape:
 {"tool":"<exact_tool_name>","arguments":{...}}`;
   try {
     const out = await runLLM(prompt);
     const parsed = parsePlannedMcpJson(typeof out === "string" ? out : (out?.result || out?.text || ""));
+    if (parsed && typeof parsed.needsInput === "string" && parsed.needsInput.trim()) {
+      return { connector, needsInput: parsed.needsInput.trim() };
+    }
     if (parsed && typeof parsed.tool === "string" && allowedNames.has(parsed.tool) && parsed.arguments && typeof parsed.arguments === "object") {
       if (connector === "cloudflare" && parsed.tool === "execute" && isUnsafeCloudflarePlannedCode(parsed.arguments.code)) {
         return null;
@@ -1201,7 +1238,7 @@ export function matchMcpFromMessage(message, mcpTools = [], opts = {}) {
   const prefNorm = prefRaw ? normId(prefRaw) : "";
 
   const explicitWebSearch = /\b(web\s+search|google\s+search|online\s+search|internet\s+(?:par|pe|search)|search\s+karke|search\s+karo|khojo|khoj\s+na|google\s+it|search\s+online)\b/i.test(query);
-  const explicitConnectorOrPlatform = Boolean(prefNorm) || /\b(mcp|connector|cloudflare|workers?|wrangler|pages|d1|r2|kv|dns|zones?|github|repos?|repositories|pull\s+requests?|prs?|vercel|netlify|supabase|linear|notion|stripe|sentry|atlassian|jira|confluence|asana|canva|slack|discord|airtable|dropbox|figma|hubspot|linkedin|spotify|twitch|zoom|perplexity|firecrawl|21st|twentyfirst|higgsfield|context7|deepwiki|exa|huggingface|hugging\s+face|playwright|devtools|shadcn|android\s+sdk|firebase|google\s+cloud|gcp|vertex\s+ai|bigquery|cloud\s+run|gemini\s+api)\b/i.test(query);
+  const explicitConnectorOrPlatform = Boolean(prefNorm) || /\b(mcp|connector|cloudflare|workers?|wrangler|pages|d1|r2|kv|dns|zones?|github|repos?|repositories|pull\s+requests?|prs?|vercel|netlify|supabase|linear|notion|stripe|sentry|atlassian|jira|confluence|microsoft|monday|asana|canva|slack|discord|reddit|mailchimp|airtable|dropbox|figma|hubspot|intercom|linkedin|spotify|twitch|zoom|twitter|salesforce|telegram|wolfram|gmail|google\s+drive|gdrive|google\s+calendar|gcal|google\s+developer|you\s+com|tinyfish|zapier|perplexity|firecrawl|21st|twentyfirst|higgsfield|context7|deepwiki|exa|huggingface|hugging\s+face|playwright|devtools|shadcn|android\s+sdk|firebase|google\s+cloud|gcp|vertex\s+ai|bigquery|cloud\s+run|gemini\s+api)\b/i.test(query);
   const isSchoolOrGeneralQuery = /\b(cbse|ncert|icse|up\s+board|state\s+board|class\s+\d+|chapter\s+\d+|textbook|hindi\s+book|english\s+book|math\s+book|science\s+book|syllabus|homework|essay|poem|kahani|summary|weather|mausam|baarish|temperature|cricket|ipl|news|headline|recipe|movie|song)\b/i.test(query);
   if (!prefNorm && (explicitWebSearch || isSchoolOrGeneralQuery) && !explicitConnectorOrPlatform) return null;
 
@@ -1215,8 +1252,10 @@ export function matchMcpFromMessage(message, mcpTools = [], opts = {}) {
   const cfHasWhoami = pool.some((t) => t && t.connector === "cloudflare" && /^(whoami|get_me|me)$/i.test(t.name));
   const cfDocsAsked = /\b(docs|documentation|api\s+reference|openapi|spec)\b/i.test(query);
   const cfGeneralInfo = explicitWebSearch || /\b(news|headline|pricing|fees|tutorial|guide|explain|what\s+is|how\s+does|vs|versus|compare|comparison)\b/i.test(query);
+  const queryMentionsCfDocs = /\bcloudflare\s+docs\b/i.test(query);
   if (
     cfExec &&
+    !queryMentionsCfDocs &&
     !cfDocsAsked &&
     !cfGeneralInfo &&
     (prefNorm === "cloudflare" || /\b(cloudflare|workers?|d1|kv|r2|pages|zones?|dns|vectorize|accounts?|whoami)\b/i.test(query)) &&
@@ -1244,15 +1283,38 @@ export function matchMcpFromMessage(message, mcpTools = [], opts = {}) {
     const nameL = name.toLowerCase();
     const normalizedName = nameL.replace(/[_-]+/g, " ").replace(/[^a-z0-9 ]/g, " ").trim();
     const connectorLabel = String(tool.connectorName || connector);
-    const normalizedConnector = connectorLabel.toLowerCase().replace(/[_-]+/g, " ").replace(/[^a-z0-9 ]/g, " ").trim();
+    const normalizedConnector = connectorLabel
+      .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+      .toLowerCase()
+      .replace(/[_-]+/g, " ")
+      .replace(/[^a-z0-9 ]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
     const connectorToken = normalizedConnector.split(/\s+/)[0] || "";
+    const CONNECTOR_ALIASES = {
+      twentyfirst: ["21st", "21st dev"],
+      huggingface: ["hugging face", "hf mcp"],
+      cloudflaredocs: ["cloudflare docs"],
+      googledrive: ["google drive", "gdrive"],
+      googlecalendar: ["google calendar", "gcal"],
+      googledeveloperknowledge: ["google developer", "google developer knowledge"],
+      youcom: ["you com", "youcom"],
+      tinyfishapi: ["tinyfish api"],
+      atlassian: ["atlassian", "jira", "confluence"],
+      twitter: ["twitter", "x mcp"]
+    };
+    const aliasList = CONNECTOR_ALIASES[connector.toLowerCase()] || [];
     const customTokens = connector.startsWith("custom/")
       ? normalizedConnector.split(/\s+/).filter((w) => w.length >= 3 && !["mcp", "server", "api", "custom", "remote"].includes(w))
       : [];
-    const connectorMentioned = (prefNorm && normId(connector) === prefNorm)
+    const suppressBareCf = connector === "cloudflare" && queryMentionsCfDocs;
+    const connectorMentioned = !suppressBareCf && (
+      (prefNorm && normId(connector) === prefNorm)
       || (normalizedConnector && (" " + query + " ").includes(" " + normalizedConnector + " "))
-      || (connectorToken.length >= 4 && (" " + query + " ").includes(" " + connectorToken + " "))
-      || customTokens.some((tok) => (" " + query + " ").includes(" " + tok + " "));
+      || aliasList.some((al) => (" " + query + " ").includes(" " + al + " "))
+      || (connectorToken.length >= 4 && !connector.toLowerCase().startsWith("google") && connector !== "cloudflareDocs" && (" " + query + " ").includes(" " + connectorToken + " "))
+      || customTokens.some((tok) => (" " + query + " ").includes(" " + tok + " "))
+    );
     const description = String(tool.description || "").toLowerCase();
     const isGenericSearchTool = /search|docs|query|find/.test(nameL);
     if (isGenericSearchTool && !connectorMentioned && !explicitConnectorOrPlatform && !hasExplicitDocsIntent) {

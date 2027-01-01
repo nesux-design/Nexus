@@ -332,7 +332,23 @@ const CONNECTOR_COMPOSER_HINTS: Record<string, string> = {
   telegram: "message a contact, send an attachment, or read recent chats",
   figma: "inspect files, search designs, or review a project",
   vercel: "inspect deployments, projects, or build status",
-  netlify: "inspect sites, deployments, or build status"
+  netlify: "inspect sites, deployments, or build status",
+  perplexity: "search the live web, research a topic, or reason with citations",
+  firecrawl: "scrape a URL, crawl a site, or extract structured web data",
+  twentyFirst: "search UI components, generate modern React blocks, or browse 21st.dev",
+  higgsfield: "generate cinematic AI images or video clips",
+  context7: "fetch up-to-date library docs and SDK code examples",
+  deepwiki: "explore any public GitHub repo's architecture and docs",
+  exa: "run neural web search, fetch clean page content, or research a topic",
+  huggingface: "search models, datasets, papers, or Spaces on Hugging Face",
+  cloudflareDocs: "search official Cloudflare Workers, KV, D1, R2, and Pages docs",
+  supabase: "query tables, inspect schema, or manage Edge Functions",
+  stripe: "check customers, payments, subscriptions, or invoices",
+  sentry: "inspect recent errors, stack traces, or release health",
+  atlassian: "search Jira issues, Confluence pages, or sprint updates",
+  airtable: "list bases, query records, or update tables",
+  zapier: "trigger automations or inspect connected Zaps",
+  hubspot: "search contacts, deals, or CRM activity"
 };
 
 export function ChatView({
@@ -355,6 +371,7 @@ export function ChatView({
   const orchestratorUnlocked = isAdminTier || Boolean(quota?.entitlements?.orchestrator);
   const estSessionTokens = estimateContextTokens(messages);
   const [optsOpen, setOptsOpen] = useState(false);
+  const [mcpPickerQuery, setMcpPickerQuery] = useState("");
   const [toolsPopUp, setToolsPopUp] = useState(true);
   const [toolsPopMaxH, setToolsPopMaxH] = useState<number>(420);
   const [connectedApps, setConnectedApps] = useState<any[]>([]);
@@ -1714,37 +1731,79 @@ export function ChatView({
             )}
           </div>
           {connectedApps.length > 0 ? (
-            <div className="nx-row" style={{ gap: 6, padding: "0 4px", flexWrap: "wrap" }}>
-              {connectedApps.slice(0, 6).map((c) => {
-                const nm = c.shortName || c.name || c.id;
-                const isSel = selectedApp?.id === c.id;
-                return (
-                  <button
-                    key={c.id}
-                    className={`nx-chip${isSel ? " active" : ""}`}
-                    onClick={() => {
-                      setSelectedApp((cur) => (cur?.id === c.id ? null : {
-                        id: c.id,
-                        name: nm,
-                        mcpUrl: c.url || c.mcpUrl,
-                        logoUrl: c.logoUrl
-                      }));
-                      setSelectedQuickTool(null);
-                      setOptsOpen(false);
-                      taRef.current?.focus();
-                    }}
-                  >
-                    <ConnectorLogo id={c.id} name={nm} logoUrl={c.logoUrl} mcpUrl={c.url || c.mcpUrl} size={18} />
-                    <span>{nm}</span>
-                  </button>
-                );
-              })}
+            <div className="nx-mcp-picker-wrap">
+              {connectedApps.length > 4 && (
+                <div className="nx-mcp-picker-search">
+                  <Search size={13} />
+                  <input
+                    type="text"
+                    value={mcpPickerQuery}
+                    onChange={(e) => setMcpPickerQuery(e.target.value)}
+                    placeholder={`Search ${connectedApps.length} connected MCPs…`}
+                    aria-label="Search connected MCP connectors"
+                  />
+                  {mcpPickerQuery && (
+                    <button type="button" className="nx-mcp-search-clear" onClick={() => setMcpPickerQuery("")} aria-label="Clear search">
+                      <X size={11} />
+                    </button>
+                  )}
+                </div>
+              )}
+              <div className="nx-mcp-picker-list" role="listbox" aria-label="Connected MCP connectors">
+                {connectedApps
+                  .filter((c) => {
+                    const q = mcpPickerQuery.trim().toLowerCase();
+                    if (!q) return true;
+                    const nm = String(c.shortName || c.name || c.id || "").toLowerCase();
+                    return nm.includes(q) || String(c.id || "").toLowerCase().includes(q);
+                  })
+                  .map((c) => {
+                    const nm = c.shortName || c.name || c.id;
+                    const isSel = selectedApp?.id === c.id;
+                    const sub = c.id.startsWith("custom:") || c.id.startsWith("custom/")
+                      ? "Custom MCP · Ready"
+                      : c.auth === "open"
+                        ? "Open MCP · Zero Auth"
+                        : "Connected · Live MCP";
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        role="option"
+                        aria-selected={isSel}
+                        className={`nx-mcp-picker-row${isSel ? " active" : ""}`}
+                        onClick={() => {
+                          setSelectedApp((cur) => (cur?.id === c.id ? null : {
+                            id: c.id,
+                            name: nm,
+                            mcpUrl: c.url || c.mcpUrl,
+                            logoUrl: c.logoUrl
+                          }));
+                          setSelectedQuickTool(null);
+                          setOptsOpen(false);
+                          setMcpPickerQuery("");
+                          taRef.current?.focus();
+                        }}
+                      >
+                        <ConnectorLogo id={c.id} name={nm} logoUrl={c.logoUrl} mcpUrl={c.url || c.mcpUrl} size={24} />
+                        <span className="nx-mcp-picker-meta">
+                          <span className="nx-mcp-picker-name">{nm}</span>
+                          <span className="nx-mcp-picker-sub">{sub}</span>
+                        </span>
+                        <span className={`nx-mcp-picker-state${isSel ? " active" : ""}`}>
+                          <span className="nx-conn-dot" />
+                          {isSel ? "Active" : "Use"}
+                        </span>
+                      </button>
+                    );
+                  })}
+              </div>
             </div>
           ) : (
-            <div className="nx-muted" style={{ fontSize: 11.8, padding: "0 6px" }}>
+            <div className="nx-muted" style={{ fontSize: 11.8, padding: "2px 6px" }}>
               No MCP apps connected yet.{" "}
               {onOpenConnect && (
-                <button className="nx-auth-link" onClick={() => { setOptsOpen(false); onOpenConnect(); }}>Connect Netlify, GitHub, Slack…</button>
+                <button className="nx-auth-link" onClick={() => { setOptsOpen(false); onOpenConnect(); }}>Connect Perplexity, Exa, GitHub, Cloudflare…</button>
               )}
             </div>
           )}
@@ -1884,28 +1943,7 @@ export function ChatView({
       )}
 
       <div className={`nx-composer${(mode !== "chat" || selectedQuickTool || selectedApp || activeSkillId || agentWorkflow !== "ask" || attachment || editingMsgId || temporary) ? " has-selection" : ""}`}>
-        {selectedApp && (
-          <div className="nx-composer-conn-bar" role="status">
-            <div className="nx-row-nowrap" style={{ gap: 8, alignItems: "center", minWidth: 0 }}>
-              <ConnectorLogo id={selectedApp.id} name={selectedApp.name} logoUrl={selectedApp.logoUrl} mcpUrl={selectedApp.mcpUrl} size={20} />
-              <strong style={{ fontSize: 12.6, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                {selectedApp.name}
-              </strong>
-              <span className="nx-conn-live-tag">
-                <span className="nx-conn-dot" /> Live MCP
-              </span>
-            </div>
-            <button
-              type="button"
-              className="nx-chip"
-              style={{ padding: "2px 8px", fontSize: 11 }}
-              title={`Clear ${selectedApp.name} from composer`}
-              onClick={() => setSelectedApp(null)}
-            >
-              <X size={11} /> Clear
-            </button>
-          </div>
-        )}
+
         {editingMsgId && (
           <div className="nx-editing-banner" role="status">
             <span className="nx-row-nowrap" style={{ gap: 6, alignItems: "center" }}>
@@ -2047,6 +2085,22 @@ export function ChatView({
                 </span>
               )}
             </button>
+            {selectedApp && (
+              <span className="nx-composer-mcp-pill" role="status">
+                <ConnectorLogo id={selectedApp.id} name={selectedApp.name} logoUrl={selectedApp.logoUrl} mcpUrl={selectedApp.mcpUrl} size={17} />
+                <span className="nx-composer-mcp-pill-name">{selectedApp.name}</span>
+                <span className="nx-conn-dot" aria-hidden="true" />
+                <button
+                  type="button"
+                  className="nx-composer-mcp-pill-x"
+                  title={`Remove ${selectedApp.name}`}
+                  aria-label={`Remove ${selectedApp.name}`}
+                  onClick={() => setSelectedApp(null)}
+                >
+                  <X size={11} />
+                </button>
+              </span>
+            )}
             {selectedQuickTool && (() => {
               const qt = QUICK_TOOL_META[selectedQuickTool];
               const QIcon = qt.Icon;

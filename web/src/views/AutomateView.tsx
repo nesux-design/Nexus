@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import {
-  Bell, Bot, Check, Clock, Download, Library, MessageSquare, Pause, Play, Plus, RefreshCw,
-  ShieldAlert, Sparkles, Trash2, Upload, Users, Workflow, X
+  BarChart3, Bell, Bot, Check, Clock, Code2, Cpu, Database, Download, FileText, Globe,
+  Layers, Library, MessageSquare, Palette, Pause, Play, Plus, RefreshCw,
+  ShieldAlert, ShieldCheck, Sparkles, Terminal, Trash2, Upload, Users, Workflow, X
 } from "lucide-react";
 import { strFromU8, unzipSync } from "fflate";
 import { api, downloadTextFile } from "../lib/api";
@@ -43,6 +44,29 @@ function formatIST(ts?: number, iso?: string): string {
   } catch {
     return d.toISOString().slice(0, 16).replace("T", " ");
   }
+}
+
+function skillCategoryMeta(slashOrName: string): { Icon: any; bg: string; fg: string; label: string } {
+  const s = String(slashOrName || "").toLowerCase();
+  if (/security|threat|privacy|compliance|contract/.test(s)) return { Icon: ShieldCheck, bg: "rgba(239,68,68,0.14)", fg: "#f87171", label: "Security" };
+  if (/sql|data|csv|schema|query|metric|anomaly|dashboard|experiment/.test(s)) return { Icon: Database, bg: "rgba(16,185,129,0.14)", fg: "#34d399", label: "Data" };
+  if (/research|source|market|trend|fact|news|citation|literature|competitive/.test(s)) return { Icon: Globe, bg: "rgba(59,130,246,0.14)", fg: "#60a5fa", label: "Research" };
+  if (/ui|ux|design|wireframe|accessibility|component|responsive|content|brand|interview|mobile/.test(s)) return { Icon: Palette, bg: "rgba(236,72,153,0.14)", fg: "#f472b6", label: "Design" };
+  if (/git|changelog|architecture|migration|incident|runbook|on-call|log|deploy|reliability|observability|docker|cicd|infrastructure|kubernetes/.test(s)) return { Icon: Terminal, bg: "rgba(245,158,11,0.14)", fg: "#fbbf24", label: "DevOps" };
+  if (/prompt|tool|agent|workflow|eval|rag|memory/.test(s)) return { Icon: Cpu, bg: "rgba(168,85,247,0.14)", fg: "#c084fc", label: "AI & Agents" };
+  if (/budget|forecast|vendor|spreadsheet|proposal|cost/.test(s)) return { Icon: BarChart3, bg: "rgba(20,184,166,0.14)", fg: "#2dd4bf", label: "Finance" };
+  if (/spec|prd|user-stories|roadmap|sprint|stakeholder|decision|retro|risk|launch/.test(s)) return { Icon: Layers, bg: "rgba(99,102,241,0.14)", fg: "#818cf8", label: "Product" };
+  if (/email|meeting|agenda|summary|status|negotiation|policy|sop|training|feedback|presentation|slide|social|support/.test(s)) return { Icon: FileText, bg: "rgba(14,165,233,0.14)", fg: "#38bdf8", label: "Writing" };
+  return { Icon: Code2, bg: "rgba(139,92,246,0.14)", fg: "#a78bfa", label: "Engineering" };
+}
+
+function SkillBadgeIcon({ id }: { id: string }) {
+  const { Icon, bg, fg } = skillCategoryMeta(id);
+  return (
+    <span style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: 22, height: 22, borderRadius: 6, background: bg, color: fg, flexShrink: 0 }}>
+      <Icon size={13} />
+    </span>
+  );
 }
 
 const SKILL_LIBRARY = [
@@ -242,21 +266,29 @@ export function AutomateView({
         slashCommand: item?.slashCommand ? String(item.slashCommand).replace(/^\//, "").slice(0, 28) : undefined
       })).filter((item: { name: string; instructions: string }) => item.name && item.instructions);
     } catch {
+      let fmName = "";
       let description = "";
+      let slashCommand: string | undefined;
       let instructions = text.trim();
       const frontmatter = instructions.match(/^---\s*\n([\s\S]*?)\n---\s*\n?/);
       if (frontmatter) {
         for (const line of frontmatter[1].split("\n")) {
           const match = line.match(/^([a-zA-Z_-]+)\s*:\s*(.+)$/);
-          if (match?.[1].toLowerCase() === "description") description = match[2].trim().slice(0, 400);
+          if (!match) continue;
+          const k = match[1].toLowerCase();
+          const v = match[2].trim().replace(/^["']|["']$/g, "");
+          if (k === "name" || k === "title") fmName = v.slice(0, 80);
+          else if (k === "description") description = v.slice(0, 400);
+          else if (k === "slashcommand" || k === "slash_command" || k === "command") slashCommand = v.replace(/^\//, "").slice(0, 28);
         }
         instructions = instructions.slice(frontmatter[0].length).trim();
       }
       if (!instructions) return [];
       return [{
-        name: cleanName || "Imported Skill",
+        name: fmName || cleanName || "Imported Skill",
         description,
-        instructions: instructions.slice(0, 12000)
+        instructions: instructions.slice(0, 12000),
+        ...(slashCommand ? { slashCommand } : {})
       }];
     }
   };
@@ -298,7 +330,10 @@ export function AutomateView({
           if (!/\.(json|md|markdown|txt)$/i.test(path)) continue;
           if (importedEntries >= 100) break;
           if (data.length > 20 * 1024 * 1024) continue;
-          candidates.push(...parseImportedSkill(strFromU8(data), path.split("/").pop() || path));
+          const parts = path.split("/").filter(Boolean);
+          const baseFile = parts[parts.length - 1] || path;
+          const derivedName = /^skill\.(md|markdown|txt)$/i.test(baseFile) && parts.length >= 2 ? parts[parts.length - 2] : baseFile;
+          candidates.push(...parseImportedSkill(strFromU8(data), derivedName));
           importedEntries++;
         }
       } else {
@@ -572,7 +607,7 @@ export function AutomateView({
                   <h3 style={{ margin: 0, display: "flex", alignItems: "center", gap: 7 }}>
                     <Library size={15} color="var(--accent)" /> NEXUS Skill Library
                   </h3>
-                  <div className="nx-muted" style={{ fontSize: 12, marginTop: 4 }}>100 reusable Claude-style slash skills, namespaced for NEXUS.</div>
+                  <div className="nx-muted" style={{ fontSize: 12, marginTop: 4 }}>100 reusable NEXUS slash skills — add with one click, import .md/.json/.zip (up to 20 MB), or run <code>/install-skill</code> in chat.</div>
                 </div>
                 <div className="nx-row" style={{ gap: 6 }}>
                   <input
@@ -609,7 +644,7 @@ export function AutomateView({
                     <div className="nx-row" style={{ justifyContent: "space-between", gap: 8 }}>
                       <div style={{ minWidth: 0 }}>
                         <strong style={{ fontSize: 13, display: "flex", alignItems: "center", gap: 6 }}>
-                          <Sparkles size={12} color="var(--accent)" /> {skill.name}
+                          <SkillBadgeIcon id={skill.slashCommand} /> {skill.name}
                         </strong>
                         <div className="nx-muted" style={{ fontSize: 11.5, marginTop: 3 }}>/{skill.slashCommand}</div>
                       </div>
@@ -654,7 +689,7 @@ export function AutomateView({
                     <div className="nx-item-card" key={s.id}>
                       <div className="nx-row" style={{ justifyContent: "space-between" }}>
                         <strong style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                          <Sparkles size={12} color="var(--accent)" /> {s.name}
+                          <SkillBadgeIcon id={s.slashCommand || s.name || s.id} /> {s.name}
                         </strong>
                         <div className="nx-row" style={{ gap: 4 }}>
                           {onRunInChat && (
@@ -664,7 +699,7 @@ export function AutomateView({
                           )}
                           <button className="nx-chip" onClick={async () => {
                             const d = await api({ action: "skill_export", id: s.id, skillId: s.id });
-                            if (d?.skill || d?.markdown || d?.content) {
+                            if (d?.bundle || d?.skill || d?.markdown || d?.content) {
                               downloadTextFile(`${(s.name || "skill").toLowerCase().replace(/\s+/g, "-")}.json`, JSON.stringify(d, null, 2), "application/json");
                               toast("Skill exported", "ok");
                             } else toast(d?.error || "Export failed", "err");

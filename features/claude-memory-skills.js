@@ -1,9 +1,9 @@
 /**
- * NEXUS Frontier v2 — Claude-class Memory, Skills & Specialist Packs:
+ * NEXUS Frontier v2 — Memory, Skills & Specialist Packs:
  *   #7  Dreaming — Background Self-Improving Memory Engine (cron + on-demand)
  *   #9  Memory Control Center + Sensitive-Topic Guard (view/edit/pin/pause/forget/export)
  *   #10 Skills 2.0 (triggers, slash commands, steps, toolScope, edit history & rollback)
- *   #13 Domain Agent Packs (Claude Finance style — 8 specialist packs w/ sub-agents)
+ *   #13 Domain Agent Packs (8 specialist packs w/ sub-agents)
  */
 
 import {
@@ -842,6 +842,7 @@ export async function saveSkillV2(env, auth, body) {
       : (existing?.toolScope || []),
     outputSchema: body.outputSchema !== undefined ? sanitizeText(body.outputSchema, 1000) : (existing?.outputSchema || ""),
     tags: Array.isArray(body.tags) ? body.tags.slice(0, 10).map((t) => sanitizeText(t, 24)).filter(Boolean) : (existing?.tags || []),
+    category: sanitizeText(body.category || existing?.category || "", 32),
     slashCommand,
     enabled: body.enabled !== undefined ? !!body.enabled : (existing ? existing.enabled !== false : true),
     version,
@@ -868,8 +869,8 @@ export async function saveSkillV2(env, auth, body) {
 
   await env.KV.put(skillKey(auth.userId, id), JSON.stringify(skill));
   await upsertIndex(env.KV, skillsIdxKey(auth.userId), {
-    id, name: skill.name, description: skill.description, slashCommand, version, enabled: skill.enabled, tags: skill.tags, updatedAt: now
-  }, "id", 40);
+    id, name: skill.name, description: skill.description, slashCommand, version, enabled: skill.enabled, tags: skill.tags, category: skill.category || "", updatedAt: now
+  }, "id", 150);
 
   return jsonRes({ success: true, skill, diff, schemaVersion: 2 });
 }
@@ -982,7 +983,273 @@ export async function matchUserSkillV2(env, userId, message, explicitSkillId = n
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// #13 DOMAIN AGENT PACKS (Claude Finance style — 8 Packs w/ Sub-Agents)
+
+// ── NEXUS Built-in 100-Skill Catalog & Chat-Based Skill Installer ──────────
+export const NEXUS_SKILL_CATALOG = [
+  ["Code Review", "Review diffs for correctness, security, performance, and maintainability.", "code-review", "code"],
+  ["Test Generation", "Generate focused tests that cover behavior and edge cases.", "test-generation", "code"],
+  ["Debugging", "Diagnose failures systematically with reproducible evidence.", "debugging", "code"],
+  ["Refactoring", "Improve code structure without changing behavior.", "refactoring", "code"],
+  ["API Design", "Design clear, stable, secure REST and RPC APIs.", "api-design", "code"],
+  ["Release Notes", "Turn changes into concise release documentation.", "release-notes", "code"],
+  ["Documentation", "Write accurate documentation with examples and constraints.", "documentation", "code"],
+  ["Type Safety", "Improve static typing and eliminate unsafe casts.", "type-safety", "code"],
+  ["Performance Audit", "Find bottlenecks and propose measurable optimizations.", "performance-audit", "code"],
+  ["Security Review", "Audit for exploitable flaws and propose precise mitigations.", "security-review", "security"],
+  ["Web Research", "Research a topic from authoritative sources and cite evidence.", "web-research", "research"],
+  ["Source Verification", "Cross-check claims across independent sources.", "source-verification", "research"],
+  ["Market Scan", "Analyze a market, competitors, trends, and risks.", "market-scan", "research"],
+  ["Trend Analysis", "Separate signal from noise in recent developments.", "trend-analysis", "research"],
+  ["Fact Checking", "Verify factual claims and distinguish confidence levels.", "fact-checking", "research"],
+  ["News Briefing", "Create a concise daily briefing with source links.", "news-briefing", "research"],
+  ["Citation Builder", "Produce consistent, accurate citations.", "citation-builder", "research"],
+  ["Literature Review", "Synthesize sources into themes and open questions.", "literature-review", "research"],
+  ["Competitive Intel", "Build a grounded competitor and positioning analysis.", "competitive-intel", "research"],
+  ["Research Plan", "Plan an efficient research strategy and stop criteria.", "research-plan", "research"],
+  ["Product Spec", "Write an implementation-ready product specification.", "product-spec", "product"],
+  ["PRD Writer", "Create objectives, requirements, scope, and success metrics.", "prd-writer", "product"],
+  ["User Stories", "Convert requirements into complete acceptance criteria.", "user-stories", "product"],
+  ["Roadmap Planning", "Prioritize work with dependencies and measurable outcomes.", "roadmap-planning", "product"],
+  ["Sprint Planning", "Turn a backlog into a balanced executable sprint.", "sprint-planning", "product"],
+  ["Stakeholder Update", "Summarize progress, risks, decisions, and next steps.", "stakeholder-update", "product"],
+  ["Decision Memo", "Present options, tradeoffs, and a recommendation.", "decision-memo", "product"],
+  ["Project Retro", "Run a blameless review and identify durable improvements.", "project-retro", "product"],
+  ["Risk Register", "Identify, score, own, and mitigate project risks.", "risk-register", "product"],
+  ["Launch Checklist", "Create a complete launch readiness checklist.", "launch-checklist", "product"],
+  ["SQL Analyst", "Inspect schemas and produce correct, efficient SQL.", "sql-analyst", "data"],
+  ["Data Cleaning", "Profile, validate, and clean structured datasets.", "data-cleaning", "data"],
+  ["Dashboard Builder", "Define metrics, visual hierarchy, and data validation.", "dashboard-builder", "data"],
+  ["Experiment Analysis", "Analyze experiments with uncertainty and confounders.", "experiment-analysis", "data"],
+  ["CSV Reporter", "Transform tabular data into an accurate report.", "csv-reporter", "data"],
+  ["Schema Migration", "Plan safe migrations with rollback and verification.", "schema-migration", "data"],
+  ["Query Optimization", "Diagnose slow queries and improve execution plans.", "query-optimization", "data"],
+  ["Data Modeling", "Design normalized, scalable domain models.", "data-modeling", "data"],
+  ["Metric Definition", "Define event, formula, segmentation, and edge cases.", "metric-definition", "data"],
+  ["Anomaly Detection", "Identify anomalies and distinguish data issues.", "anomaly-detection", "data"],
+  ["UI Copy", "Write concise, accessible interface copy.", "ui-copy", "design"],
+  ["UX Critique", "Audit usability, clarity, accessibility, and hierarchy.", "ux-critique", "design"],
+  ["Design Tokens", "Create consistent semantic design-token systems.", "design-tokens", "design"],
+  ["Wireframe Review", "Review wireframes against goals and interaction states.", "wireframe-review", "design"],
+  ["Accessibility Audit", "Identify WCAG issues with fixes and test steps.", "accessibility-audit", "design"],
+  ["Component Spec", "Specify reusable component API and visual states.", "component-spec", "design"],
+  ["Responsive Review", "Check layouts across breakpoints and input modes.", "responsive-review", "design"],
+  ["Content Hierarchy", "Structure copy around user intent and scannability.", "content-hierarchy", "design"],
+  ["Brand Voice", "Apply consistent brand tone while preserving clarity.", "brand-voice", "design"],
+  ["User Interview", "Plan neutral interviews and synthesize themes.", "user-interview", "design"],
+  ["Git Commit", "Write focused conventional commits from diffs.", "git-commit", "devops"],
+  ["Changelog", "Produce a complete, user-readable changelog.", "changelog", "devops"],
+  ["Code Explainer", "Explain unfamiliar code precisely and progressively.", "code-explainer", "code"],
+  ["Architecture Review", "Evaluate boundaries, dependencies, failure modes, and scale.", "architecture-review", "devops"],
+  ["Migration Planner", "Plan phased migrations with verification and rollback.", "migration-planner", "devops"],
+  ["Incident Postmortem", "Write a blameless incident timeline and remediation plan.", "incident-postmortem", "devops"],
+  ["Runbook", "Create operational procedures with ownership and recovery steps.", "runbook", "devops"],
+  ["On-call Triage", "Triage alerts by impact, evidence, and urgency.", "on-call-triage", "devops"],
+  ["Log Analysis", "Find patterns and root causes in structured logs.", "log-analysis", "devops"],
+  ["Deploy Review", "Check release readiness and rollback conditions.", "deploy-review", "devops"],
+  ["Email Drafter", "Draft clear, respectful, outcome-oriented email.", "email-drafter", "writing"],
+  ["Meeting Notes", "Turn notes into decisions, owners, and action items.", "meeting-notes", "writing"],
+  ["Agenda Builder", "Create focused meetings with outcomes and timeboxes.", "agenda-builder", "writing"],
+  ["Executive Summary", "Compress complex material without losing caveats.", "executive-summary", "writing"],
+  ["Status Report", "Summarize progress, blockers, dependencies, and forecasts.", "status-report", "writing"],
+  ["Negotiation Prep", "Prepare objectives, concessions, alternatives, and red lines.", "negotiation-prep", "writing"],
+  ["Policy Writer", "Write enforceable policies with scope and exceptions.", "policy-writer", "writing"],
+  ["SOP Writer", "Create repeatable standard operating procedures.", "sop-writer", "writing"],
+  ["Training Plan", "Build practical, measurable learning plans.", "training-plan", "writing"],
+  ["Feedback Writer", "Give specific, kind, actionable feedback.", "feedback-writer", "writing"],
+  ["Spreadsheet Formula", "Explain and produce correct spreadsheet formulas.", "spreadsheet-formula", "finance"],
+  ["Presentation Builder", "Structure persuasive, evidence-led presentations.", "presentation-builder", "writing"],
+  ["Slide Reviewer", "Critique slide clarity, hierarchy, and narrative.", "slide-reviewer", "writing"],
+  ["Proposal Writer", "Build a compelling proposal with scope and proof.", "proposal-writer", "finance"],
+  ["Budget Review", "Analyze assumptions, variance, and financial risk.", "budget-review", "finance"],
+  ["Forecast", "Create transparent forecasts with scenarios and uncertainty.", "forecast", "finance"],
+  ["Vendor Evaluation", "Compare vendors using weighted criteria and evidence.", "vendor-evaluation", "finance"],
+  ["Contract Review", "Flag material contractual risks and clarify obligations.", "contract-review", "security"],
+  ["Privacy Review", "Identify privacy risks and data minimization gaps.", "privacy-review", "security"],
+  ["Compliance Checklist", "Build a control checklist with evidence and owners.", "compliance-checklist", "security"],
+  ["Prompt Reviewer", "Critique prompts for ambiguity, robustness, and output control.", "prompt-reviewer", "ai"],
+  ["Prompt Optimizer", "Improve a prompt with explicit constraints and tests.", "prompt-optimizer", "ai"],
+  ["Tool Selection", "Choose tools based on capability, cost, risk, and evidence.", "tool-selection", "ai"],
+  ["Agent Planner", "Decompose goals into bounded agents and verification steps.", "agent-planner", "ai"],
+  ["Workflow Builder", "Design reliable workflows with branches and retries.", "workflow-builder", "ai"],
+  ["Eval Builder", "Create measurable evaluations and regression suites.", "eval-builder", "ai"],
+  ["RAG Auditor", "Audit retrieval quality, grounding, and context safety.", "rag-auditor", "ai"],
+  ["Memory Auditor", "Detect stale, duplicate, sensitive, or low-confidence memory.", "memory-auditor", "ai"],
+  ["Threat Model", "Model assets, attackers, trust boundaries, and mitigations.", "threat-model", "security"],
+  ["Privacy Engineer", "Apply data minimization and privacy-by-design.", "privacy-engineer", "security"],
+  ["Reliability Review", "Assess availability, recovery, capacity, and failure domains.", "reliability-review", "devops"],
+  ["Cost Review", "Find avoidable resource and infrastructure costs.", "cost-review", "finance"],
+  ["Observability", "Define signals, dashboards, alerts, and runbook links.", "observability", "devops"],
+  ["Docker Review", "Audit containers for reproducibility and security.", "docker-review", "devops"],
+  ["CI/CD Review", "Review pipelines for speed, isolation, and trust boundaries.", "cicd-review", "devops"],
+  ["Infrastructure Review", "Evaluate infrastructure for drift, scale, and recovery.", "infrastructure-review", "devops"],
+  ["Kubernetes Review", "Audit manifests for scheduling, security, and resilience.", "kubernetes-review", "devops"],
+  ["Mobile UX Review", "Review mobile flows for ergonomics and platform conventions.", "mobile-ux-review", "design"],
+  ["Social Copy", "Write platform-native content with a clear call to action.", "social-copy", "writing"],
+  ["Customer Support", "Resolve issues empathetically with clear next steps.", "customer-support", "writing"]
+].map(([name, description, slashCommand, category]) => ({
+  name,
+  description,
+  slashCommand,
+  category,
+  instructions: `Act as a specialist for ${name}. ${description}\n\nFollow these rules:\n1. Gather only relevant context and state assumptions explicitly.\n2. Use a structured, concise workflow.\n3. Separate facts, inference, and uncertainty.\n4. Provide actionable output, verification steps, and unresolved risks.\n5. Do not invent sources, data, credentials, or results.\n6. Return the result in the format that best serves the user's actual task.`
+}));
+
+export function parseSkillMarkdown(raw, fallbackName = "Custom Skill") {
+  let text = String(raw || "").trim();
+  const fenced = text.match(/```(?:markdown|md|yaml)?\s*\n([\s\S]*?)```/i);
+  if (fenced && /^---\s*\n/.test(fenced[1].trim())) text = fenced[1].trim();
+  let name = "";
+  let description = "";
+  let slashCommand = "";
+  const fm = text.match(/^---\s*\n([\s\S]*?)\n---\s*\n?/);
+  if (fm) {
+    for (const line of fm[1].split("\n")) {
+      const m = line.match(/^([a-zA-Z_-]+)\s*:\s*(.+)$/);
+      if (!m) continue;
+      const k = m[1].toLowerCase();
+      const v = m[2].trim().replace(/^["']|["']$/g, "");
+      if (k === "name" || k === "title") name = v.slice(0, 80);
+      else if (k === "description") description = v.slice(0, 400);
+      else if (k === "slashcommand" || k === "slash_command" || k === "command") slashCommand = v.replace(/^\//, "").slice(0, 28);
+    }
+    text = text.slice(fm[0].length).trim();
+  }
+  if (!name) {
+    const h1 = text.match(/^#\s+(.+)$/m);
+    if (h1) name = h1[1].trim().slice(0, 80);
+  }
+  return {
+    name: name || fallbackName,
+    description,
+    slashCommand: slashCommand || undefined,
+    instructions: text.slice(0, 12000)
+  };
+}
+
+export async function tryInstallSkillFromChat(env, auth, message, deps = {}) {
+  const raw = String(message || "").trim();
+  if (!raw) return null;
+  if (!userOk(auth)) return null;
+
+  // Match explicit slash command (/install-skill <query>) or natural English/Hinglish install intent
+  const slashCmd = raw.match(/^\/(?:install-skill|skill-install|add-skill)\b\s*([\s\S]*)$/i);
+  const naturalEn = !slashCmd && raw.match(/^(?:please\s+)?(?:install|add|enable|setup|create\s+and\s+install)\s+(?:the\s+)?(?:skill\s+(?:called\s+|named\s+)?(.+)|(.+?)\s+skill)\s*$/i);
+  const naturalHi = !slashCmd && !naturalEn && raw.match(/^(?:please\s+)?(.+?)\s+skill\s+(?:install|add|save|enable)\s+(?:karo|kar\s*do|kardo|karna\s*hai|lagao)\s*$/i);
+  const hasFrontmatterInstall = !slashCmd && /^---\s*\n[\s\S]*?name\s*:/i.test(raw) && /\b(install|save|add|import)\b/i.test(raw);
+  const pastedBlockInstall = !slashCmd && /\b(install|save|import)\s+(?:this|ye|yeh)\s+skill\b/i.test(raw) && raw.includes("---");
+
+  if (!slashCmd && !naturalEn && !naturalHi && !hasFrontmatterInstall && !pastedBlockInstall) {
+    return null;
+  }
+
+  // Case 1: Pasted SKILL.md block
+  if (hasFrontmatterInstall || pastedBlockInstall) {
+    const startIdx = raw.indexOf("---");
+    const parsed = parseSkillMarkdown(startIdx >= 0 ? raw.slice(startIdx) : raw);
+    if (!parsed.instructions) {
+      return { handled: true, success: false, reply: "Could not find valid skill instructions in that `SKILL.md` block. Include `name`, `description`, and markdown instructions." };
+    }
+    const res = await saveSkillV2(env, auth, { ...parsed, tags: ["chat-installed"], editedBy: "chat" });
+    const data = await res.json().catch(() => null);
+    if (!data?.success) return { handled: true, success: false, reply: data?.error || "Could not install that skill." };
+    const sk = data.skill;
+    return {
+      handled: true,
+      success: true,
+      skill: sk,
+      reply: `Installed **${sk.name}** into your NEXUS Skills library!\n\n- **Slash command:** \`/${sk.slashCommand}\`\n- **Version:** v${sk.version}\n- **Use it anytime:** Type \`/${sk.slashCommand} <your request>\` in chat.`
+    };
+  }
+
+  const query = String(
+    slashCmd?.[1] ||
+    naturalEn?.[1] ||
+    naturalEn?.[2] ||
+    naturalHi?.[1] ||
+    ""
+  ).trim().replace(/^["'`/]+|["'`]+$/g, "");
+
+  if (!query) {
+    const sample = NEXUS_SKILL_CATALOG.slice(0, 10).map((s) => `- **${s.name}** (\`/${s.slashCommand}\`) — ${s.description}`).join("\n");
+    return {
+      handled: true,
+      success: true,
+      reply: `Tell me which skill to install (e.g. \`/install-skill code-review\` or \`install debugging skill\`). Here are a few from the 100-skill NEXUS library:\n\n${sample}`
+    };
+  }
+
+  const normQ = query.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const slugQ = slugify(query, 32);
+
+  // Case 2: Exact or close match in the 100-skill NEXUS Library
+  const exact = NEXUS_SKILL_CATALOG.find(
+    (s) => s.slashCommand === slugQ || s.name.toLowerCase() === normQ
+  );
+  const partial = exact || NEXUS_SKILL_CATALOG.find(
+    (s) => s.slashCommand.includes(slugQ) || s.name.toLowerCase().includes(normQ) || normQ.includes(s.name.toLowerCase())
+  );
+
+  if (partial) {
+    const res = await saveSkillV2(env, auth, {
+      name: partial.name,
+      description: partial.description,
+      instructions: partial.instructions,
+      slashCommand: partial.slashCommand,
+      category: partial.category,
+      tags: ["nexus-library", "chat-installed"],
+      editedBy: "chat"
+    });
+    const data = await res.json().catch(() => null);
+    if (!data?.success) return { handled: true, success: false, reply: data?.error || `Could not install ${partial.name}.` };
+    const sk = data.skill;
+    return {
+      handled: true,
+      success: true,
+      skill: sk,
+      reply: `Installed **${sk.name}** from the NEXUS Skill Library!\n\n- **Slash command:** \`/${sk.slashCommand}\`\n- **Description:** ${sk.description}\n- **Run it in chat:** Type \`/${sk.slashCommand} <your input>\` anytime.`
+    };
+  }
+
+  // Case 3: Custom skill requested in chat -> generate structured skill via LLM (or clean template) & save
+  let generated = null;
+  if (typeof deps?.runLLM === "function") {
+    try {
+      const genPrompt = `Design one reusable NEXUS AI skill for: "${query}". Return ONLY valid JSON (no markdown): {"name":"Short Title","description":"1 concise sentence","slashCommand":"kebab-case","instructions":"Detailed step-by-step instructions the AI should follow."}`;
+      const out = await deps.runLLM(genPrompt);
+      const txt = String(typeof out === "string" ? out : (out?.result || out?.response || out?.text || "")).trim();
+      const first = txt.indexOf("{");
+      const last = txt.lastIndexOf("}");
+      if (first >= 0 && last > first) generated = JSON.parse(txt.slice(first, last + 1));
+    } catch {}
+  }
+
+  const skillName = sanitizeText(generated?.name || query, 80);
+  const skillDesc = sanitizeText(generated?.description || `Custom NEXUS skill for ${skillName}.`, 400);
+  const skillCmd = slugify(generated?.slashCommand || skillName, 28);
+  const skillInstr = sanitizeText(
+    generated?.instructions || `Act as a specialist for ${skillName}. Follow a structured, accurate, concise workflow, verify assumptions, and deliver actionable output.`,
+    12000
+  );
+  const res = await saveSkillV2(env, auth, {
+    name: skillName,
+    description: skillDesc,
+    instructions: skillInstr,
+    slashCommand: skillCmd,
+    tags: ["chat-installed"],
+    editedBy: "chat"
+  });
+  const data = await res.json().catch(() => null);
+  if (!data?.success) return { handled: true, success: false, reply: data?.error || "Could not create and install that skill." };
+  const sk = data.skill;
+  return {
+    handled: true,
+    success: true,
+    skill: sk,
+    reply: `Created & installed custom skill **${sk.name}**!\n\n- **Slash command:** \`/${sk.slashCommand}\`\n- **Description:** ${sk.description}\n- **Run it in chat:** Type \`/${sk.slashCommand} <your input>\` anytime (also saved in **Automate → Skills**).`
+  };
+}
+
+// #13 DOMAIN AGENT PACKS (8 Packs w/ Sub-Agents)
 // ═══════════════════════════════════════════════════════════════════════════
 
 export const DOMAIN_AGENT_PACKS = [
