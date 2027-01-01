@@ -1,5 +1,5 @@
 /**
- * NEXUS A1 → nexus-mcp-server client (Claude / Grok style MCP)
+ * NEXUS A1 → nexus-mcp-server client (Streamable HTTP MCP)
  * Uses service binding NEXUS_MCP_SERVER when available, else MCP_SERVER_URL.
  * Auth: X-Nexus-User-Id + X-Nexus-Signature (HMAC-SHA256 of userId).
  */
@@ -545,7 +545,7 @@ export async function loadMcpToolsForUser(env, userId, { connectors = null, limi
       if (customRes?.success === false) notes.push(`custom MCPs: ${customRes.error || "list failed"}`);
       const query = String(message || "").toLowerCase();
       const customServers = (customRes?.connectors || [])
-        .filter((item) => item?.id && (item.connected || item.authMode === "none"))
+        .filter((item) => item?.id && (item.connected || item.usable || item.authMode === "none" || item.authMode === "unknown"))
         .sort((a, b) => {
           const matches = (item) => {
             const name = String(item.name || "").toLowerCase();
@@ -556,7 +556,7 @@ export async function loadMcpToolsForUser(env, userId, { connectors = null, limi
           };
           return matches(b) - matches(a);
         });
-      const selectedCustom = customServers.slice(0, Math.min(3, Math.max(0, limit)));
+      const selectedCustom = customServers.slice(0, Math.min(6, Math.max(0, limit)));
       customIds = selectedCustom.map((item) => `custom/${item.id}`);
       for (const item of selectedCustom) customNames.set(`custom/${item.id}`, item.name || item.id);
     } catch (e) {
@@ -672,8 +672,8 @@ export async function getMcpOAuthStart(env, userId, connectorId, returnTo = "htt
   // PILLAR1_OAUTH_BRIDGE
   const connector = String(connectorId || "").trim();
   if (!connector) return { success: false, error: "connector required" };
-  if (!Object.prototype.hasOwnProperty.call(MCP_GATEWAY_CONNECTORS, connector)) {
-    return { success: false, error: "Unknown MCP connector: " + connector };
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(connector)) {
+    return { success: false, error: "Invalid MCP connector: " + connector };
   }
   const secret = env?.NEXUS_INTERNAL_AUTH_SECRET || env?.NEXUS_AUTH_SECRET || env?.MCP_AUTH_SECRET || env?.NEXUS_HMAC_SECRET;
   const signature = await signNexusUser(userId, secret);
@@ -722,7 +722,7 @@ export async function ensureMcpToolsForMessage(env, userId, message, existing = 
   const pushId = (id) => {
     if (id && !tryIds.includes(id)) tryIds.push(id);
   };
-  // aliases + full names (Claude/Grok style natural mentions)
+  // aliases + full names for natural connector mentions
   if (/\bcloudflare\b|\bcf\b|\bworkers\s+kv\b/i.test(m) || m.includes("cloudflare")) pushId("cloudflare");
   if (/\bgithub\b|\bgh\b/i.test(m) || m.includes("github")) pushId("github");
   if (m.includes("vercel")) pushId("vercel");
@@ -740,6 +740,48 @@ export async function ensureMcpToolsForMessage(env, userId, message, existing = 
   if (m.includes("salesforce")) pushId("salesforce");
   if (m.includes("airtable")) pushId("airtable");
   if (m.includes("telegram")) pushId("telegram");
+  if (m.includes("perplexity")) pushId("perplexity");
+  if (m.includes("firecrawl")) pushId("firecrawl");
+  if (/\b21st(\.dev)?\b/i.test(m)) pushId("twentyFirst");
+  if (m.includes("higgsfield")) pushId("higgsfield");
+  if (m.includes("context7")) pushId("context7");
+  if (m.includes("deepwiki")) pushId("deepwiki");
+  if (/\bexa\b/i.test(m)) pushId("exa");
+  if (/hugging\s*face|\bhf\s+mcp\b/i.test(m)) pushId("huggingface");
+  if (/cloudflare\s+docs/i.test(m)) pushId("cloudflareDocs");
+  if (m.includes("figma")) pushId("figma");
+  if (m.includes("slack")) pushId("slack");
+  if (m.includes("zapier")) pushId("zapier");
+  if (m.includes("gmail")) pushId("gmail");
+  if (/google\s*drive/i.test(m)) pushId("googleDrive");
+  if (/google\s*calendar/i.test(m)) pushId("googleCalendar");
+  if (/you\.?com/i.test(m)) pushId("youcom");
+  if (m.includes("tinyfish")) pushId("tinyfish");
+
+  // Also ensure any user-added custom MCPs are loaded when mentioned or usable
+  try {
+    const customRes = await listCustomMcps(env, userId);
+    const customList = (customRes?.connectors || []).filter(
+      (item) => item?.id && (item.connected || item.usable || item.authMode === "none" || item.authMode === "unknown")
+    );
+    for (const item of customList.slice(0, 6)) {
+      const cid = `custom/${item.id}`;
+      if (tools.some((t) => t && t.connector === cid)) continue;
+      const res = await listMcpTools(env, userId, cid).catch(() => null);
+      if (!res || !res.success || res.oauth_required) continue;
+      for (const tool of (res.tools || []).slice(0, 20)) {
+        if (tools.some((t) => t && t.connector === cid && t.name === tool.name)) continue;
+        tools.push({
+          connector: cid,
+          connectorName: item.name || item.id,
+          name: tool.name,
+          description: tool.description || tool.name,
+          inputSchema: tool.inputSchema || tool.input_schema
+        });
+      }
+    }
+  } catch {}
+
   for (const id of tryIds) {
     // Skip fetch if this connector already contributed tools
     if (tools.some((t) => t && t.connector === id)) continue;
@@ -1159,7 +1201,7 @@ export function matchMcpFromMessage(message, mcpTools = [], opts = {}) {
   const prefNorm = prefRaw ? normId(prefRaw) : "";
 
   const explicitWebSearch = /\b(web\s+search|google\s+search|online\s+search|internet\s+(?:par|pe|search)|search\s+karke|search\s+karo|khojo|khoj\s+na|google\s+it|search\s+online)\b/i.test(query);
-  const explicitConnectorOrPlatform = Boolean(prefNorm) || /\b(mcp|connector|cloudflare|workers?|wrangler|pages|d1|r2|kv|dns|zones?|github|repos?|repositories|pull\s+requests?|prs?|vercel|netlify|supabase|linear|notion|stripe|sentry|atlassian|jira|confluence|asana|canva|slack|discord|airtable|dropbox|figma|hubspot|linkedin|spotify|twitch|zoom|android\s+sdk|firebase|google\s+cloud|gcp|vertex\s+ai|bigquery|cloud\s+run|gemini\s+api)\b/i.test(query);
+  const explicitConnectorOrPlatform = Boolean(prefNorm) || /\b(mcp|connector|cloudflare|workers?|wrangler|pages|d1|r2|kv|dns|zones?|github|repos?|repositories|pull\s+requests?|prs?|vercel|netlify|supabase|linear|notion|stripe|sentry|atlassian|jira|confluence|asana|canva|slack|discord|airtable|dropbox|figma|hubspot|linkedin|spotify|twitch|zoom|perplexity|firecrawl|21st|twentyfirst|higgsfield|context7|deepwiki|exa|huggingface|hugging\s+face|playwright|devtools|shadcn|android\s+sdk|firebase|google\s+cloud|gcp|vertex\s+ai|bigquery|cloud\s+run|gemini\s+api)\b/i.test(query);
   const isSchoolOrGeneralQuery = /\b(cbse|ncert|icse|up\s+board|state\s+board|class\s+\d+|chapter\s+\d+|textbook|hindi\s+book|english\s+book|math\s+book|science\s+book|syllabus|homework|essay|poem|kahani|summary|weather|mausam|baarish|temperature|cricket|ipl|news|headline|recipe|movie|song)\b/i.test(query);
   if (!prefNorm && (explicitWebSearch || isSchoolOrGeneralQuery) && !explicitConnectorOrPlatform) return null;
 
@@ -1204,9 +1246,13 @@ export function matchMcpFromMessage(message, mcpTools = [], opts = {}) {
     const connectorLabel = String(tool.connectorName || connector);
     const normalizedConnector = connectorLabel.toLowerCase().replace(/[_-]+/g, " ").replace(/[^a-z0-9 ]/g, " ").trim();
     const connectorToken = normalizedConnector.split(/\s+/)[0] || "";
+    const customTokens = connector.startsWith("custom/")
+      ? normalizedConnector.split(/\s+/).filter((w) => w.length >= 3 && !["mcp", "server", "api", "custom", "remote"].includes(w))
+      : [];
     const connectorMentioned = (prefNorm && normId(connector) === prefNorm)
       || (normalizedConnector && (" " + query + " ").includes(" " + normalizedConnector + " "))
-      || (connectorToken.length >= 4 && (" " + query + " ").includes(" " + connectorToken + " "));
+      || (connectorToken.length >= 4 && (" " + query + " ").includes(" " + connectorToken + " "))
+      || customTokens.some((tok) => (" " + query + " ").includes(" " + tok + " "));
     const description = String(tool.description || "").toLowerCase();
     const isGenericSearchTool = /search|docs|query|find/.test(nameL);
     if (isGenericSearchTool && !connectorMentioned && !explicitConnectorOrPlatform && !hasExplicitDocsIntent) {
@@ -1287,7 +1333,7 @@ export function formatMcpForThinking(mcpTools = []) {
 
 export { MCP_GATEWAY_CONNECTORS, listMcpGatewayCatalog };
 
-/** Claude-style custom MCP (user pastes remote MCP URL) */
+/** Custom remote MCP (user pastes Streamable HTTP MCP URL) */
 export async function listCustomMcps(env, userId) {
   const r = await mcpGatewayFetch(env, userId, "/custom-mcp", { method: "GET" });
   if (!r.ok) return { success: false, error: r.error || "list failed", connectors: [], status: r.status };
