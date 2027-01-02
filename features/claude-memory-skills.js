@@ -409,16 +409,16 @@ export function rankMemoriesForQuery(rawMemories, settings, query = "", vectorHi
 
   scored.sort((a, b) => (b.m.pinned ? 1 : 0) - (a.m.pinned ? 1 : 0) || b.score - a.score || b.idx - a.idx);
 
-  // If vault is small/medium (<= 24) OR user asks "what do you remember about me", inject ALL active memories (up to cap)
-  if (!q || isMemoryMetaQuery || active.length <= Math.min(cap, 24)) {
+  // Return all active memories when there is no query or the user explicitly asks about their stored memory/profile.
+  if (!q || isMemoryMetaQuery) {
     return scored.slice(0, cap).map((s) => s.m);
   }
 
-  // Otherwise take all high-relevance hits + guaranteed recall floor of top-ranked/recent memories
+  // For ordinary queries, inject only pinned facts, semantic vector hits, or lexical matches so unrelated facts never pollute answers.
   const picked = [];
   const seen = new Set();
   for (const item of scored) {
-    if (item.m.pinned || item.isCore || item.vectorScore >= 0.30 || item.lexical >= 0.16) {
+    if (item.m.pinned || item.vectorScore >= 0.30 || item.lexical >= 0.16) {
       const key = item.m.id || item.m.fact;
       if (!seen.has(key)) {
         seen.add(key);
@@ -426,17 +426,6 @@ export function rankMemoriesForQuery(rawMemories, settings, query = "", vectorHi
       }
     }
     if (picked.length >= cap) break;
-  }
-  const minFloor = Math.min(cap, Math.min(active.length, 20));
-  if (picked.length < minFloor) {
-    for (const item of scored) {
-      const key = item.m.id || item.m.fact;
-      if (!seen.has(key)) {
-        seen.add(key);
-        picked.push(item.m);
-      }
-      if (picked.length >= minFloor) break;
-    }
   }
   return picked.slice(0, cap);
 }
