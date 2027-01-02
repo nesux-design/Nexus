@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Mic, MicOff, Pause, Play, Radio, Square, Volume2, X } from "lucide-react";
+import {
+  ArrowDown, AudioLines, Check, ChevronDown, Equal, Mic, MicOff, Settings, Volume2, VolumeX, X
+} from "lucide-react";
 import { loadCredentials } from "../lib/api";
 import type { NexusPrefs } from "../lib/prefs";
 
@@ -8,54 +10,98 @@ type VoiceState = "idle" | "listening" | "thinking" | "speaking";
 interface VoiceTurn {
   role: "user" | "ai";
   text: string;
-  voiceMeta?: string;
+  toolsUsed?: string[];
+  isEmergency?: boolean;
 }
 
 export function VoiceChatModal({
   open,
   sessionId,
+  conversationId,
   prefs,
   onClose,
   onTurnComplete
 }: {
   open: boolean;
   sessionId: string;
+  conversationId?: string | null;
   prefs: NexusPrefs;
   onClose: () => void;
-  onTurnComplete?: (userText: string, aiText: string) => void;
+  onTurnComplete?: (userText: string, aiText: string, nextConvId?: string | null) => void;
 }) {
   const [state, setState] = useState<VoiceState>("idle");
   const [muted, setMuted] = useState(false);
+  const [speakerMuted, setSpeakerMuted] = useState(false);
   const [handsFree, setHandsFree] = useState(true);
-  const [paused, setPaused] = useState(false);
-  const [liveCaption, setLiveCaption] = useState("");
-  const [voiceEngineBadge, setVoiceEngineBadge] = useState("Groq Whisper · Neural Voice");
+  const [voiceGender, setVoiceGender] = useState<"female" | "male">(() => {
+    try { return (localStorage.getItem("nx_voice_gender") as "female" | "male") || "female"; } catch { return "female"; }
+  });
+  const [speed, setSpeed] = useState<number>(() => {
+    try { return Number(localStorage.getItem("nx_voice_speed")) || prefs.voiceRate || 1.0; } catch { return 1.0; }
+  });
+  const [lang, setLang] = useState<"auto" | "hi" | "en">("auto");
+  const [modelTier, setModelTier] = useState<"Fast" | "Balanced" | "Deep">("Balanced");
+  const [textOnly, setTextOnly] = useState(false);
+  const [quietUntil, setQuietUntil] = useState<number>(0);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [modelOpen, setModelOpen] = useState(false);
+  const [showTranscript, setShowTranscript] = useState(true);
   const [turns, setTurns] = useState<VoiceTurn[]>([]);
-  const [lang, setLang] = useState(
-    prefs.dictationLang && prefs.dictationLang !== "auto"
-      ? prefs.dictationLang.split("-")[0]
-      : "en"
-  );
-  const [showLog, setShowLog] = useState(true);
-  const [errorNote, setErrorNote] = useState("");
+  const [liveStatus, setLiveStatus] = useState("Tap mic to talk");
+  const [notice, setNotice] = useState("");
   const [micLevel, setMicLevel] = useState(0);
+  const [activeConvId, setActiveConvId] = useState<string | null>(conversationId || null);
 
   const openRef = useRef(open);
   const mutedRef = useRef(muted);
+  const speakerMutedRef = useRef(speakerMuted);
   const handsFreeRef = useRef(handsFree);
+  const textOnlyRef = useRef(textOnly);
+  const quietRef = useRef(quietUntil);
+  const speedRef = useRef(speed);
+  const modelTierRef = useRef(modelTier);
+  const onTurnCompleteRef = useRef(onTurnComplete);
   openRef.current = open;
   mutedRef.current = muted;
+  speakerMutedRef.current = speakerMuted;
   handsFreeRef.current = handsFree;
+  textOnlyRef.current = textOnly;
+  quietRef.current = quietUntil;
+  speedRef.current = speed;
+  modelTierRef.current = modelTier;
+  onTurnCompleteRef.current = onTurnComplete;
 
+  useEffect(() => {
+    setActiveConvId(conversationId || null);
+  }, [conversationId, open]);
+
+  useEffect(() => {
+    if (audioElRef.current) {
+      audioElRef.current.playbackRate = speed;
+    }
+  }, [speed]);
+
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const recRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const rafRef = useRef<number>(0);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
-  const audioUrlRef = useRef<string>("");
+  const audioQueueRef = useRef<Array<{ blob: Blob }>>([]);
+  const playingQueueRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const sendingRef = useRef(false);
+  const startListeningRef = useRef<() => void>(() => {});
+  const cancelledTurnRef = useRef(0);
+
+  const scrollToBottom = useCallback(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
+    }
+  }, []);
+
+  useEffect(() => { scrollToBottom(); }, [turns, liveStatus, scrollToBottom]);
 
   const cleanupAudioMeter = useCallback(() => {
     if (rafRef.current) {
@@ -70,19 +116,16 @@ export function VoiceChatModal({
   }, []);
 
   const stopPlayback = useCallback(() => {
+    cancelledTurnRef.current += 1;
+    audioQueueRef.current = [];
+    playingQueueRef.current = false;
     if (audioElRef.current) {
       try {
         audioElRef.current.pause();
-        audioElRef.current.currentTime = 0;
+        audioElRef.current.src = "";
       } catch {}
-      audioElRef.current = null;
-    }
-    if (audioUrlRef.current) {
-      try { URL.revokeObjectURL(audioUrlRef.current); } catch {}
-      audioUrlRef.current = "";
     }
     try { window.speechSynthesis?.cancel(); } catch {}
-    setPaused(false);
   }, []);
 
   const stopRecordingRaw = useCallback((discard = false) => {
@@ -102,48 +145,92 @@ export function VoiceChatModal({
     }
   }, [cleanupAudioMeter]);
 
-  const startListeningRef = useRef<() => void>(() => {});
-
-  const playAudioBlob = useCallback((blob: Blob, onDone: () => void) => {
-    stopPlayback();
-    const url = URL.createObjectURL(blob);
-    audioUrlRef.current = url;
-    const el = new Audio(url);
-    audioElRef.current = el;
-    setState("speaking");
-    el.onended = () => {
-      stopPlayback();
-      onDone();
-    };
-    el.onerror = () => {
-      stopPlayback();
-      onDone();
-    };
-    void el.play().catch(() => {
-      stopPlayback();
-      onDone();
-    });
-  }, [stopPlayback]);
-
-  const sendAudioToVoiceEndpoint = useCallback(async (audioBlob: Blob) => {
-    if (!openRef.current || sendingRef.current) return;
-    if (audioBlob.size < 1200) {
-      // Too short / silent clip
-      if (openRef.current && !mutedRef.current && handsFreeRef.current) {
-        startListeningRef.current();
-      } else {
-        setState("idle");
-      }
+  const drainAudioQueue = useCallback((turnToken: number, onAllDone: () => void) => {
+    if (playingQueueRef.current) return;
+    const next = audioQueueRef.current.shift();
+    if (!next || turnToken !== cancelledTurnRef.current || speakerMutedRef.current) {
+      playingQueueRef.current = false;
+      onAllDone();
       return;
     }
+    playingQueueRef.current = true;
+    const url = URL.createObjectURL(next.blob);
+    const el = audioElRef.current || new Audio();
+    audioElRef.current = el;
+    el.src = url;
+    el.playbackRate = speedRef.current || 1.0;
+    setState("speaking");
+    const finishChunk = () => {
+      try { URL.revokeObjectURL(url); } catch {}
+      playingQueueRef.current = false;
+      if (turnToken !== cancelledTurnRef.current) return;
+      if (audioQueueRef.current.length > 0) {
+        drainAudioQueue(turnToken, onAllDone);
+      } else {
+        onAllDone();
+      }
+    };
+    el.onended = finishChunk;
+    el.onerror = finishChunk;
+    void el.play().catch(finishChunk);
+  }, []);
 
+  const base64ToBlob = (b64: string, mime: string) => {
+    const bin = atob(b64);
+    const len = bin.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
+    return new Blob([bytes], { type: mime || "audio/mpeg" });
+  };
+
+  const speakBrowserFallback = useCallback((text: string, activeLang: string, onDone: () => void) => {
+    if (speakerMutedRef.current || textOnlyRef.current || typeof window === "undefined" || !("speechSynthesis" in window)) {
+      onDone();
+      return;
+    }
+    setNotice("Using device voice fallback (server audio unavailable).");
+    setState("speaking");
+    try {
+      const u = new SpeechSynthesisUtterance(text.replace(/[*_#`>]/g, "").slice(0, 700));
+      u.lang = activeLang === "hi" ? "hi-IN" : "en-IN";
+      u.rate = speed;
+      u.onend = onDone;
+      u.onerror = onDone;
+      window.speechSynthesis.speak(u);
+    } catch {
+      onDone();
+    }
+  }, [speed]);
+
+  const sendAudioTurn = useCallback(async (audioBlob: Blob) => {
+    if (!openRef.current || sendingRef.current) return;
+    if (audioBlob.size < 600) {
+      if (openRef.current && !mutedRef.current && handsFreeRef.current) startListeningRef.current();
+      else setState("idle");
+      return;
+    }
     sendingRef.current = true;
+    const myTurn = ++cancelledTurnRef.current;
     setState("thinking");
-    setLiveCaption("Transcribing with Groq Whisper & thinking…");
-    setErrorNote("");
+    setLiveStatus("Listening done · thinking…");
+    setNotice("");
 
     const ctrl = new AbortController();
     abortRef.current = ctrl;
+
+    const resumeOrIdle = (shouldHangup = false) => {
+      if (shouldHangup) {
+        onClose();
+        return;
+      }
+      if (openRef.current && !mutedRef.current && handsFreeRef.current && Date.now() >= quietRef.current) {
+        setLiveStatus("Listening…");
+        startListeningRef.current();
+      } else if (openRef.current) {
+        setState("idle");
+        setLiveStatus("Tap mic to speak");
+      }
+    };
 
     try {
       const creds = loadCredentials();
@@ -151,124 +238,153 @@ export function VoiceChatModal({
       const ext = audioBlob.type.includes("mp4") ? "m4a" : audioBlob.type.includes("ogg") ? "ogg" : "webm";
       fd.append("audio", audioBlob, `voice.${ext}`);
       fd.append("language", lang);
+      fd.append("voiceGender", voiceGender);
+      fd.append("speed", String(speedRef.current || 1.0));
+      fd.append("modelTier", modelTierRef.current.toLowerCase());
+      fd.append("textOnly", textOnlyRef.current ? "1" : "0");
+      if (activeConvId) fd.append("conversationId", activeConvId);
+      fd.append("history", JSON.stringify(turns.slice(-10).map((t) => ({ role: t.role === "ai" ? "assistant" : "user", content: t.text }))));
 
-      const res = await fetch("/voice-chat", {
-        method: "POST",
-        headers: {
-          "X-User-ID": creds.userId,
-          "X-API-Key": creds.apiKey,
-          "X-Session-ID": sessionId || "voice-session"
-        },
-        body: fd,
-        signal: ctrl.signal
-      });
+      const headers: Record<string, string> = {
+        "X-Session-ID": sessionId || "voice-session"
+      };
+      if (creds.userId) headers["X-User-ID"] = creds.userId;
+      if (creds.apiKey) headers["X-API-Key"] = creds.apiKey;
 
-      if (!res.ok) {
-        const errJson = await res.json().catch(() => ({ error: `Voice error (${res.status})` }));
-        throw new Error(errJson?.error || `Voice request failed (${res.status})`);
+      const res = await fetch("/voice/stream", { method: "POST", headers, body: fd, signal: ctrl.signal });
+      if (!res.ok || !res.body) {
+        throw new Error(`Voice request failed (${res.status})`);
       }
 
-      const ct = res.headers.get("content-type") || "";
-      if (ct.startsWith("audio/")) {
-        const transcript = decodeURIComponent(res.headers.get("X-Transcript") || "").trim();
-        const aiReply = decodeURIComponent(res.headers.get("X-Response") || "").trim();
-        const provider = res.headers.get("X-Provider") || "NEXUS Neural Voice";
-        const voiceName = res.headers.get("X-Voice") || "";
-        setVoiceEngineBadge(`Groq Whisper · ${provider}${voiceName ? ` (${voiceName})` : ""}`);
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = "";
+      let streamDone = false;
+      let shouldHangup = false;
+      let lastTranscript = "";
+      let lastFullReply = "";
+      let lastSpokenReply = "";
+      let receivedAudio = false;
+      let activeLangOut = lang === "auto" ? "en" : lang;
+      let serverFallbackTts = false;
 
-        if (transcript) {
-          setTurns((t) => [...t.slice(-14), { role: "user", text: transcript }]);
-        }
-        if (aiReply) {
-          setTurns((t) => [...t.slice(-14), { role: "ai", text: aiReply, voiceMeta: provider }]);
-          setLiveCaption(aiReply.slice(0, 180));
-        }
-        if (transcript && aiReply) onTurnComplete?.(transcript, aiReply);
-
-        const replyAudio = await res.blob();
-        playAudioBlob(replyAudio, () => {
-          if (openRef.current && !mutedRef.current && handsFreeRef.current) {
-            startListeningRef.current();
-          } else if (openRef.current) {
-            setState("idle");
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (myTurn !== cancelledTurnRef.current) break;
+        buf += dec.decode(value, { stream: true });
+        const lines = buf.split("\n");
+        buf = lines.pop() || "";
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          let evt: any;
+          try { evt = JSON.parse(line); } catch (parseErr) { console.warn("[voice_stream] malformed NDJSON line:", parseErr); continue; }
+          if (evt.type === "error") {
+            throw new Error(evt.error || "Voice error");
           }
-        });
+          if (evt.type === "transcript") {
+            lastTranscript = String(evt.text || "").trim();
+            if (evt.language === "hi" || evt.language === "en") activeLangOut = evt.language;
+            if (lastTranscript) {
+              setTurns((prev) => [...prev.slice(-24), { role: "user", text: lastTranscript }]);
+              setLiveStatus("Thinking…");
+            }
+          } else if (evt.type === "meta") {
+            if (evt.conversationId) setActiveConvId(evt.conversationId);
+            lastFullReply = String(evt.fullReply || "").trim();
+            lastSpokenReply = String(evt.spokenReply || lastFullReply).trim();
+            const isEm = evt.control?.type === "emergency";
+            if (evt.control?.type === "language" && (evt.control.lang === "hi" || evt.control.lang === "en")) {
+              setLang(evt.control.lang);
+            } else if (evt.control?.type === "quiet") {
+              const mins = Number(evt.control.minutes) || 5;
+              setQuietUntil(Date.now() + mins * 60000);
+              setNotice(`Quiet mode for ${mins} minutes.`);
+            } else if (evt.control?.type === "output_mode") {
+              setTextOnly(Boolean(evt.control.textOnly));
+            } else if (evt.control?.type === "hangup") {
+              shouldHangup = true;
+            }
+            if (lastFullReply) {
+              setTurns((prev) => [...prev.slice(-24), {
+                role: "ai",
+                text: lastFullReply,
+                toolsUsed: Array.isArray(evt.toolsUsed) ? evt.toolsUsed : [],
+                isEmergency: isEm
+              }]);
+              if (lastTranscript) onTurnCompleteRef.current?.(lastTranscript, lastFullReply, evt.conversationId || activeConvId);
+            }
+          } else if (evt.type === "audio" && evt.data && !textOnlyRef.current && !speakerMutedRef.current) {
+            receivedAudio = true;
+            const blob = base64ToBlob(evt.data, evt.mime || "audio/mpeg");
+            audioQueueRef.current.push({ blob });
+            drainAudioQueue(myTurn, () => {
+              if (streamDone) resumeOrIdle(shouldHangup);
+            });
+          } else if (evt.type === "done") {
+            streamDone = true;
+            serverFallbackTts = Boolean(evt.fallbackTts);
+          }
+        }
+      }
+
+      if (myTurn !== cancelledTurnRef.current) return;
+      if (receivedAudio) {
+        if (!playingQueueRef.current && audioQueueRef.current.length === 0) {
+          resumeOrIdle(shouldHangup);
+        }
+      } else if (serverFallbackTts && lastSpokenReply && !textOnlyRef.current && !speakerMutedRef.current) {
+        speakBrowserFallback(lastSpokenReply, activeLangOut, () => resumeOrIdle(shouldHangup));
       } else {
-        // JSON fallback when backend TTS provider was unavailable
-        const data = await res.json().catch(() => ({}));
-        const transcript = String(data?.transcript || "").trim();
-        const aiReply = String(data?.response || data?.error || "").trim();
-        if (transcript) setTurns((t) => [...t.slice(-14), { role: "user", text: transcript }]);
-        if (aiReply) {
-          setTurns((t) => [...t.slice(-14), { role: "ai", text: aiReply }]);
-          setLiveCaption(aiReply.slice(0, 180));
-        }
-        if (transcript && aiReply) onTurnComplete?.(transcript, aiReply);
-        if (aiReply && "speechSynthesis" in window) {
-          setState("speaking");
-          const u = new SpeechSynthesisUtterance(aiReply.replace(/[*_#`>]/g, "").slice(0, 800));
-          u.lang = lang === "hi" ? "hi-IN" : "en-IN";
-          u.onend = () => {
-            if (openRef.current && !mutedRef.current && handsFreeRef.current) startListeningRef.current();
-            else setState("idle");
-          };
-          window.speechSynthesis.speak(u);
-        } else {
-          setState("idle");
-        }
+        resumeOrIdle(shouldHangup);
       }
     } catch (err: any) {
-      if (err?.name !== "AbortError") {
-        setErrorNote(err?.message || "Voice chat failed");
+      if (err?.name !== "AbortError" && myTurn === cancelledTurnRef.current) {
+        setNotice(err?.message || "Voice connection interrupted. Tap mic to retry.");
         setState("idle");
+        setLiveStatus("Tap mic to retry");
       }
     } finally {
       abortRef.current = null;
       sendingRef.current = false;
     }
-  }, [lang, onTurnComplete, playAudioBlob, sessionId]);
+  }, [activeConvId, drainAudioQueue, lang, onClose, sessionId, speakBrowserFallback, turns, voiceGender]);
 
   const startListening = useCallback(async () => {
     if (!openRef.current || mutedRef.current || sendingRef.current) return;
     stopPlayback();
     stopRecordingRaw(true);
-    setErrorNote("");
-
+    // Unlock audio element on user gesture for mobile autoplay reliability
+    if (!audioElRef.current) {
+      audioElRef.current = new Audio();
+      audioElRef.current.preload = "auto";
+    }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true
-        }
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
       });
       if (!openRef.current) {
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
       streamRef.current = stream;
-
       const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
         ? "audio/webm;codecs=opus"
-        : MediaRecorder.isTypeSupported("audio/webm")
-          ? "audio/webm"
-          : "";
+        : MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "";
       const rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
       chunksRef.current = [];
-      rec.ondataavailable = (e) => {
-        if (e.data && e.data.size > 0) chunksRef.current.push(e.data);
-      };
+      rec.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunksRef.current.push(e.data); };
       rec.onstop = () => {
-        const blob = new Blob(chunksRef.current, { type: rec.mimeType || "audio/webm" });
+        const type = rec.mimeType || mimeType || "audio/webm";
+        const blob = new Blob(chunksRef.current, { type });
         chunksRef.current = [];
-        void sendAudioToVoiceEndpoint(blob);
+        void sendAudioTurn(blob);
       };
       recRef.current = rec;
-      rec.start(250);
+      rec.start(120);
       setState("listening");
-      setLiveCaption("Listening… speak naturally (zero-beep Groq Whisper)");
+      setLiveStatus("Listening…");
 
-      // Real-time AudioContext RMS meter + Hands-Free Silence VAD
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       if (AudioCtx) {
         const ctx = new AudioCtx();
@@ -278,13 +394,11 @@ export function VoiceChatModal({
         analyser.fftSize = 512;
         src.connect(analyser);
         const data = new Uint8Array(analyser.fftSize);
-        let heardSpeech = false;
-        let speechStartedAt = 0;
-        let lastVoiceAt = Date.now();
+        let speechSeen = false;
+        let silenceStart = 0;
         const startedAt = Date.now();
-
         const tick = () => {
-          if (!openRef.current || !recRef.current || recRef.current.state !== "recording") return;
+          if (!openRef.current || recRef.current !== rec) return;
           analyser.getByteTimeDomainData(data);
           let sum = 0;
           for (let i = 0; i < data.length; i++) {
@@ -292,214 +406,283 @@ export function VoiceChatModal({
             sum += v * v;
           }
           const rms = Math.sqrt(sum / data.length);
-          const norm = Math.min(1, rms * 5.5);
-          setMicLevel(norm);
-
+          setMicLevel(Math.min(1, rms * 5.2));
           const now = Date.now();
-          if (rms > 0.028) {
-            if (!heardSpeech) {
-              heardSpeech = true;
-              speechStartedAt = now;
-              setLiveCaption("Hearing you…");
+          if (rms > 0.045) {
+            speechSeen = true;
+            silenceStart = 0;
+          } else if (speechSeen && handsFreeRef.current) {
+            if (!silenceStart) silenceStart = now;
+            else if (now - silenceStart > 1050) {
+              stopRecordingRaw(false);
+              return;
             }
-            lastVoiceAt = now;
-          }
-
-          // Auto-send after 1.45s of silence once speech was detected (hands-free mode)
-          if (handsFreeRef.current && heardSpeech && now - speechStartedAt > 450 && now - lastVoiceAt > 1450) {
-            stopRecordingRaw(false);
-            return;
-          }
-          // Safety cap at 25 seconds per turn
-          if (now - startedAt > 25000) {
-            stopRecordingRaw(false);
+          } else if (!speechSeen && handsFreeRef.current && now - startedAt > 14000) {
+            stopRecordingRaw(true);
+            setState("idle");
+            setLiveStatus("Tap mic to talk");
             return;
           }
           rafRef.current = requestAnimationFrame(tick);
         };
         rafRef.current = requestAnimationFrame(tick);
       }
-    } catch (err: any) {
-      setErrorNote(err?.name === "NotAllowedError"
-        ? "Microphone permission denied. Please allow mic access."
-        : (err?.message || "Could not access microphone"));
+    } catch (micErr: any) {
+      console.error("[voice_mic] getUserMedia failed:", micErr);
+      const isDenied = micErr?.name === "NotAllowedError" || micErr?.name === "PermissionDeniedError";
+      setNotice(isDenied ? "Microphone access denied. Allow mic permission in browser settings." : `Microphone unavailable: ${micErr?.message || "check device mic"}.`);
       setState("idle");
+      setLiveStatus("Mic unavailable");
     }
-  }, [sendAudioToVoiceEndpoint, stopPlayback, stopRecordingRaw]);
+  }, [sendAudioTurn, stopPlayback, stopRecordingRaw]);
 
-  startListeningRef.current = () => { void startListening(); };
+  useEffect(() => { startListeningRef.current = () => { void startListening(); }; }, [startListening]);
 
   useEffect(() => {
     if (!open) {
       abortRef.current?.abort();
-      stopRecordingRaw(true);
       stopPlayback();
+      stopRecordingRaw(true);
+      setSettingsOpen(false);
+      setModelOpen(false);
       setState("idle");
-      setLiveCaption("");
       return;
     }
-    const timer = window.setTimeout(() => { void startListening(); }, 180);
+    setTurns([]);
+    setNotice("");
+    setLiveStatus("Listening…");
+    const t = setTimeout(() => { if (!mutedRef.current) startListeningRef.current(); }, 180);
     return () => {
-      window.clearTimeout(timer);
+      clearTimeout(t);
       abortRef.current?.abort();
-      stopRecordingRaw(true);
       stopPlayback();
+      stopRecordingRaw(true);
     };
-  }, [open, startListening, stopPlayback, stopRecordingRaw]);
+  }, [open, stopPlayback, stopRecordingRaw]);
 
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (settingsOpen) setSettingsOpen(false);
+      else if (modelOpen) setModelOpen(false);
+      else {
+        abortRef.current?.abort();
+        stopPlayback();
+        stopRecordingRaw(true);
+        onClose();
+      }
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open, settingsOpen, modelOpen, onClose, stopPlayback, stopRecordingRaw]);
 
   if (!open) return null;
 
-  const handleOrbTap = () => {
-    if (state === "speaking") {
-      // Interrupt AI & start listening immediately
-      stopPlayback();
-      void startListening();
-    } else if (state === "listening") {
-      // Finish speaking & send to /voice-chat right now
-      stopRecordingRaw(false);
-    } else if (state === "thinking") {
-      abortRef.current?.abort();
-      setState("idle");
-    } else {
-      setMuted(false);
-      mutedRef.current = false;
-      void startListening();
-    }
-  };
-
-  const togglePause = () => {
-    if (state !== "speaking" || !audioElRef.current) return;
-    if (audioElRef.current.paused) {
-      void audioElRef.current.play();
-      setPaused(false);
-    } else {
-      audioElRef.current.pause();
-      setPaused(true);
-    }
-  };
-
-  const orbScale = state === "listening" ? 1 + micLevel * 0.24 : 1;
+  const isQuiet = Date.now() < quietUntil;
 
   return (
-    <div className="nx-voice-bg" role="dialog" aria-modal="true" aria-label="NEXUS Live Speech-to-Speech">
-      <div className="nx-voice-card nx-voice-card-pro">
-        <div className="nx-voice-top">
-          <div className="nx-row-nowrap" style={{ gap: 8 }}>
-            <span className={`nx-voice-dot ${state}`} />
-            <div>
-              <strong style={{ fontSize: 14, display: "block", lineHeight: 1.2 }}>NEXUS Live Voice</strong>
-              <span className="nx-muted" style={{ fontSize: 11 }}>{voiceEngineBadge}</span>
+    <div
+      className={`nx-vchat-screen state-${state}`}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Live Voice Chat"
+      onClick={() => { setSettingsOpen(false); setModelOpen(false); }}
+    >
+      <div className="nx-vchat-aura" aria-hidden="true" style={{ transform: `scale(${1 + micLevel * 0.14})` }} />
+
+      <header className="nx-vchat-top" onClick={(e) => e.stopPropagation()}>
+        <button
+          type="button"
+          className="nx-vchat-top-btn"
+          title="Toggle live transcript"
+          onClick={() => setShowTranscript((v) => !v)}
+        >
+          <Equal size={18} />
+        </button>
+        <div className="nx-vchat-status-pill">
+          <span className={`nx-vchat-dot ${state}`} />
+          <span>{isQuiet ? "Quiet mode" : textOnly ? "Text only" : state === "speaking" ? "Speaking" : state === "thinking" ? "Thinking" : state === "listening" ? "Listening" : "Ready"}</span>
+        </div>
+        <button
+          type="button"
+          className="nx-vchat-top-btn"
+          title="Voice settings"
+          onClick={() => setSettingsOpen((v) => !v)}
+        >
+          <Settings size={18} />
+        </button>
+      </header>
+
+      {settingsOpen && (
+        <div className="nx-vchat-pop" onClick={(e) => e.stopPropagation()}>
+          <div className="nx-vchat-pop-row">
+            <span>Voice</span>
+            <div className="nx-plugins-seg">
+              <button type="button" className={voiceGender === "female" ? "active" : ""} onClick={() => { setVoiceGender("female"); try { localStorage.setItem("nx_voice_gender", "female"); } catch {} }}>Sarah / Riya</button>
+              <button type="button" className={voiceGender === "male" ? "active" : ""} onClick={() => { setVoiceGender("male"); try { localStorage.setItem("nx_voice_gender", "male"); } catch {} }}>Adam / Orion</button>
             </div>
           </div>
-          <div className="nx-row-nowrap" style={{ gap: 6 }}>
-            <select
-              className="nx-select"
-              style={{ height: 30, fontSize: 11.5 }}
-              value={lang}
-              onChange={(e) => setLang(e.target.value)}
-            >
-              <option value="en">English / Hinglish</option>
-              <option value="hi">Hindi (हिन्दी)</option>
-            </select>
-            <button
-              type="button"
-              className={`nx-chip${handsFree ? " active" : ""}`}
-              onClick={() => setHandsFree((v) => !v)}
-              title="Auto-send after silence & continuous conversation"
-            >
-              <Radio size={11} /> {handsFree ? "Auto" : "Manual"}
-            </button>
-            <button type="button" className="nx-icon-btn" onClick={() => setShowLog((v) => !v)} title="Toggle transcript">
-              <Volume2 size={15} />
-            </button>
-            <button type="button" className="nx-icon-btn" onClick={onClose} aria-label="Close voice chat">
-              <X size={17} />
-            </button>
+          <div className="nx-vchat-pop-row">
+            <span>Language</span>
+            <div className="nx-plugins-seg">
+              {(["auto", "hi", "en"] as const).map((l) => (
+                <button key={l} type="button" className={lang === l ? "active" : ""} onClick={() => setLang(l)}>
+                  {l === "auto" ? "Auto" : l === "hi" ? "हिंदी" : "EN"}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="nx-vchat-pop-row">
+            <span>Speed ({speed.toFixed(2)}×)</span>
+            <input type="range" min="0.8" max="1.35" step="0.05" value={speed} onChange={(e) => {
+              const v = Number(e.target.value);
+              setSpeed(v);
+              try { localStorage.setItem("nx_voice_speed", String(v)); } catch {}
+            }} />
+          </div>
+          <div className="nx-vchat-pop-row">
+            <span>Continuous Live Call</span>
+            <button type="button" className={`nx-mini-switch${handsFree ? " on" : ""}`} onClick={() => setHandsFree((v) => !v)}><span /></button>
+          </div>
+          <div className="nx-vchat-pop-row">
+            <span>Text-only replies</span>
+            <button type="button" className={`nx-mini-switch${textOnly ? " on" : ""}`} onClick={() => setTextOnly((v) => !v)}><span /></button>
           </div>
         </div>
+      )}
 
-        <div className="nx-voice-stage">
-          <button
-            type="button"
-            className={`nx-voice-orb state-${state}`}
-            style={{ transform: `scale(${orbScale.toFixed(3)})` }}
-            onClick={handleOrbTap}
-            aria-label={state === "speaking" ? "Interrupt and speak" : state === "listening" ? "Send voice now" : "Start speaking"}
-          >
-            <span className="nx-voice-orb-ring r1" />
-            <span className="nx-voice-orb-ring r2" />
-            <span className="nx-voice-orb-core">
-              {state === "listening" ? <Mic size={30} /> : state === "speaking" ? <Volume2 size={30} /> : <Mic size={28} />}
-            </span>
-          </button>
-
-          <div className="nx-voice-status">
-            <strong>
-              {state === "listening"
-                ? "Listening… (tap orb to send)"
-                : state === "thinking"
-                  ? "Thinking & generating voice…"
-                  : state === "speaking"
-                    ? "NEXUS is speaking (tap to interrupt)"
-                    : "Tap the orb to start talking"}
-            </strong>
-            {liveCaption && <p className="nx-voice-caption">{liveCaption}</p>}
-            {errorNote && <p className="nx-voice-err">{errorNote}</p>}
-          </div>
-        </div>
-
-        {showLog && turns.length > 0 && (
-          <div className="nx-voice-log">
+      <main className="nx-vchat-stage" ref={scrollRef}>
+        {showTranscript && turns.length > 0 ? (
+          <div className="nx-vchat-feed">
             {turns.map((t, i) => (
-              <div key={i} className={`nx-voice-turn ${t.role}`}>
-                <span className="nx-voice-turn-role">{t.role === "user" ? "You" : "NEXUS"}</span>
-                <span>{t.text}</span>
+              <div key={i} className={`nx-vchat-turn ${t.role}${t.isEmergency ? " emergency" : ""}`}>
+                {t.role === "ai" && <AudioLines size={15} className="nx-vchat-wave-ico" />}
+                <div>
+                  <p>{t.text}</p>
+                  {t.toolsUsed && t.toolsUsed.length > 0 && (
+                    <div className="nx-vchat-tools">{t.toolsUsed.join(" · ")}</div>
+                  )}
+                </div>
               </div>
             ))}
           </div>
+        ) : (
+          <div className="nx-vchat-center-idle">
+            <div className={`nx-vchat-orb${state === "speaking" ? " speaking" : state === "listening" ? " listening" : state === "thinking" ? " thinking" : ""}`} style={{ transform: `scale(${1 + micLevel * 0.25})` }}>
+              <AudioLines size={32} />
+            </div>
+            <p className="nx-vchat-status-line">{liveStatus}</p>
+          </div>
+        )}
+        {notice && <div className="nx-vchat-notice">{notice}</div>}
+      </main>
+
+      <div className="nx-vchat-controls" onClick={(e) => e.stopPropagation()}>
+        {showTranscript && turns.length > 1 && (
+          <button type="button" className="nx-vchat-scroll-btn" onClick={scrollToBottom} aria-label="Scroll to latest">
+            <ArrowDown size={16} />
+          </button>
         )}
 
-        <div className="nx-voice-controls">
-          <button
-            type="button"
-            className={`nx-btn${muted ? " danger" : ""}`}
-            onClick={() => {
-              const next = !muted;
-              setMuted(next);
-              mutedRef.current = next;
-              if (next) {
+        <button
+          type="button"
+          className={`nx-vchat-mic-big${state === "listening" ? " active" : state === "speaking" ? " speaking" : ""}`}
+          onClick={() => {
+            if (state === "speaking" || state === "thinking") {
+              abortRef.current?.abort();
+              sendingRef.current = false;
+              mutedRef.current = false;
+              setMuted(false);
+              stopPlayback();
+              void startListening();
+            } else if (state === "listening") {
+              stopRecordingRaw(false);
+            } else {
+              mutedRef.current = false;
+              quietRef.current = 0;
+              sendingRef.current = false;
+              setMuted(false);
+              setQuietUntil(0);
+              void startListening();
+            }
+          }}
+          title={state === "speaking" ? "Interrupt & speak" : state === "listening" ? "Send now" : "Tap to speak"}
+        >
+          {muted ? <MicOff size={24} /> : <Mic size={24} />}
+        </button>
+
+        <div className="nx-vchat-bottom-bar">
+          <div className="nx-row-nowrap" style={{ gap: 8 }}>
+            <button
+              type="button"
+              className="nx-vchat-pill-ico"
+              title={muted ? "Unmute mic" : "Mute mic"}
+              onClick={() => {
+                const next = !muted;
+                mutedRef.current = next;
+                setMuted(next);
+                if (next) {
+                  stopRecordingRaw(true);
+                  setState("idle");
+                  setLiveStatus("Mic muted");
+                } else {
+                  quietRef.current = 0;
+                  sendingRef.current = false;
+                  setQuietUntil(0);
+                  void startListening();
+                }
+              }}
+            >
+              {muted ? <MicOff size={17} /> : <Mic size={17} />}
+            </button>
+
+            <div className="nx-model-dd-wrap">
+              <button type="button" className="nx-vchat-model-pill" onClick={() => setModelOpen((v) => !v)}>
+                <span>{modelTier}</span>
+                <ChevronDown size={13} />
+              </button>
+              {modelOpen && (
+                <div className="nx-vchat-model-pop">
+                  {(["Fast", "Balanced", "Deep"] as const).map((tier) => (
+                    <button key={tier} type="button" onClick={() => { setModelTier(tier); setModelOpen(false); }}>
+                      <span>{tier}</span>
+                      {modelTier === tier && <Check size={13} color="var(--accent)" />}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="nx-row-nowrap" style={{ gap: 10 }}>
+            <button
+              type="button"
+              className={`nx-vchat-pill-ico${speakerMuted ? " muted" : ""}`}
+              title={speakerMuted ? "Unmute speaker" : "Mute speaker"}
+              onClick={() => {
+                const next = !speakerMuted;
+                setSpeakerMuted(next);
+                if (next) stopPlayback();
+              }}
+            >
+              {speakerMuted ? <VolumeX size={17} /> : <Volume2 size={17} />}
+            </button>
+            <button
+              type="button"
+              className="nx-vchat-close-btn"
+              title="End voice chat"
+              aria-label="End voice chat"
+              onClick={() => {
+                abortRef.current?.abort();
+                stopPlayback();
                 stopRecordingRaw(true);
-                setState("idle");
-              } else {
-                void startListening();
-              }
-            }}
-          >
-            {muted ? <><MicOff size={15} /> Unmute</> : <><Mic size={15} /> Mute</>}
-          </button>
-
-          {state === "speaking" && (
-            <button type="button" className="nx-btn" onClick={togglePause}>
-              {paused ? <><Play size={15} /> Resume</> : <><Pause size={15} /> Pause</>}
+                onClose();
+              }}
+            >
+              <X size={20} />
             </button>
-          )}
-
-          {state === "listening" && (
-            <button type="button" className="nx-btn primary" onClick={() => stopRecordingRaw(false)}>
-              <Square size={13} /> Send now
-            </button>
-          )}
-
-          <button type="button" className="nx-btn danger" onClick={onClose}>
-            End voice
-          </button>
+          </div>
         </div>
       </div>
     </div>

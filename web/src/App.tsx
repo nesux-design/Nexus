@@ -21,6 +21,7 @@ import { WorkspaceDrawer } from "./components/WorkspaceDrawer";
 import { CommandPalette } from "./components/CommandPalette";
 import { ConfirmDialog, type ConfirmState } from "./components/ConfirmDialog";
 import { GroupChatView, type GroupChatRecord } from "./components/GroupChatView";
+import { TeammateUpgradeModal } from "./components/UpgradeModals";
 import { ChatView } from "./views/ChatView";
 import { NexusAgentView } from "./views/NexusAgentView";
 import { DiscoverView } from "./views/DiscoverView";
@@ -101,14 +102,31 @@ export function App() {
   const [settingsInitTab, setSettingsInitTab] = useState<string | null>(null);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [plansModalOpen, setPlansModalOpen] = useState(false);
+  const [teammateModalOpen, setTeammateModalOpen] = useState(false);
   const [planAudience, setPlanAudience] = useState<"personal" | "education" | "business">("personal");
   const [moreNavOpen, setMoreNavOpen] = useState(false);
+  const moreAnchorRef = useRef<HTMLDivElement | null>(null);
   const [teammatesOpen, setTeammatesOpen] = useState(true);
   const [projectsOpen, setProjectsOpen] = useState(true);
   const [sessionsOpen, setSessionsOpen] = useState(true);
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 900);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [chatSearch, setChatSearch] = useState("");
+
+  useEffect(() => {
+    if (!moreNavOpen) return;
+    const onOutside = (e: MouseEvent | TouchEvent) => {
+      if (moreAnchorRef.current && !moreAnchorRef.current.contains(e.target as Node)) {
+        setMoreNavOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onOutside);
+    document.addEventListener("touchstart", onOutside);
+    return () => {
+      document.removeEventListener("mousedown", onOutside);
+      document.removeEventListener("touchstart", onOutside);
+    };
+  }, [moreNavOpen]);
 
   // Auth & MCP OAuth return state
   const urlInit = (() => {
@@ -831,7 +849,7 @@ export function App() {
                 <span>{label}</span>
               </button>
             ))}
-            <div className="nx-more-anchor">
+            <div className="nx-more-anchor" ref={moreAnchorRef}>
               <button
                 type="button"
                 className={`nx-nav-item nx-ppx-nav-item nx-ppx-more-btn${moreNavOpen ? " open" : ""}`}
@@ -887,23 +905,49 @@ export function App() {
                 <button type="button" className="nx-sb-sec-ico" title="Open Teammates" onClick={() => navigate("automate")}>
                   <ArrowUpRight size={12} />
                 </button>
-                <button type="button" className="nx-sb-sec-ico" title="Create new teammate" onClick={() => navigate("automate")}>
+                <button
+                  type="button"
+                  className="nx-sb-sec-ico"
+                  title="Create new teammate"
+                  onClick={() => {
+                    const isPaid = Boolean(quota?.isVerifiedAdmin || quota?.unlimited || (quota?.plan && quota.plan !== "free"));
+                    if (isPaid) navigate("automate");
+                    else setTeammateModalOpen(true);
+                  }}
+                >
                   <Plus size={12} />
                 </button>
               </span>
             </div>
             {teammatesOpen && (
-              <div className="nx-teammate-card">
+              <div
+                className="nx-teammate-card"
+                onClick={() => {
+                  const isPaid = Boolean(quota?.isVerifiedAdmin || quota?.unlimited || (quota?.plan && quota.plan !== "free"));
+                  if (isPaid) navigate("automate");
+                  else setTeammateModalOpen(true);
+                }}
+              >
                 <div className="nx-teammate-card-art" aria-hidden="true">
-                  <span className="nx-tm-blob a" />
-                  <span className="nx-tm-blob b" />
-                  <span className="nx-tm-blob c" />
+                  <span className="nx-tm-petal p1" />
+                  <span className="nx-tm-petal p2" />
+                  <span className="nx-tm-petal p3" />
+                  <span className="nx-tm-flower">✦</span>
                 </div>
                 <div className="nx-teammate-card-copy">
                   <strong>Create your first teammate</strong>
                   <p>Persistent agents that work for you.</p>
                 </div>
-                <button type="button" className="nx-teammate-card-btn" onClick={() => navigate("automate")}>
+                <button
+                  type="button"
+                  className="nx-teammate-card-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const isPaid = Boolean(quota?.isVerifiedAdmin || quota?.unlimited || (quota?.plan && quota.plan !== "free"));
+                    if (isPaid) navigate("automate");
+                    else setTeammateModalOpen(true);
+                  }}
+                >
                   Create new teammate
                 </button>
               </div>
@@ -1397,7 +1441,7 @@ export function App() {
                 {section === "studio" && <StudioView initialEditImage={studioEditImage} clearInitialEditImage={() => setStudioEditImage(null)} toast={toast} />}
                 {section === "terminal" && <TerminalView sessionId={activeLocalId} toast={toast} />}
                 {section === "lab" && <ApexLabView onRunInChat={runInChat} toast={toast} />}
-                {section === "connect" && <ConnectView onRunInChat={runInChat} onOpenSkills={() => navigate("automate")} refreshSignal={mcpRefresh} toast={toast} />}
+                {section === "connect" && <ConnectView onRunInChat={runInChat} refreshSignal={mcpRefresh} toast={toast} />}
                 {section === "settings" && (
                   <SettingsView
                     prefs={prefs}
@@ -1752,18 +1796,17 @@ export function App() {
               </div>
             </div>
 
-            <div className="nx-ppx-plan-grid">
-              <div className="nx-ppx-plan-card featured">
-                <div className="nx-ppx-plan-ribbon">+500 bonus monthly credits</div>
-                <div className="nx-ppx-plan-body">
-                  <div className="nx-ppx-plan-title-row">
-                    <strong>NEXUS Pro</strong>
-                    <span className="nx-ppx-popular">Popular</span>
+            {planAudience === "education" ? (
+              <div className="nx-edu-plan-wrap">
+                <div className="nx-edu-plan-card">
+                  <div className="nx-edu-plan-head">
+                    <strong>education pro</strong>
+                    <span className="nx-edu-off-badge">50% off</span>
                   </div>
-                  <div className="nx-ppx-plan-sub">Advanced answers, live MCP apps &amp; top AI models</div>
+                  <div className="nx-edu-plan-sub">Discounted Pro plan for verified students and educators</div>
                   <div className="nx-ppx-plan-price">
-                    <span>{planAudience === "personal" ? "₹499" : planAudience === "education" ? "₹299" : "₹999"}</span>
-                    <small>per month<br />{planAudience === "personal" ? "billed monthly" : "per seat / month"}</small>
+                    <span>₹249</span>
+                    <small>per month<br />verified student / educator</small>
                   </div>
                   <div className="nx-ppx-plan-list-hdr">Everything in Free and:</div>
                   <ul className="nx-ppx-plan-list">
@@ -1771,53 +1814,99 @@ export function App() {
                     <li><Check size={14} /> Deep multi-source research &amp; RAG</li>
                     <li><Check size={14} /> Unlimited custom MCP &amp; OAuth plugins</li>
                     <li><Check size={14} /> God-level long-term Memory Vault</li>
-                    <li><Check size={14} /> Group chats with live AI streaming</li>
+                    <li><Check size={14} /> Priority academic &amp; citation synthesis</li>
                   </ul>
                   <button
                     type="button"
-                    className="nx-ppx-plan-cta"
-                    onClick={() => { setPlansModalOpen(false); openSettingsModal("plans"); }}
+                    className="nx-ppx-plan-cta nx-edu-cta-primary"
+                    onClick={() => { setPlansModalOpen(false); openSettingsModal("plans"); toast("Select Education verification in Plans & Billing", "info"); }}
                   >
-                    Get Pro
+                    Verify as student
+                  </button>
+                  <button
+                    type="button"
+                    className="nx-edu-cta-subtle"
+                    onClick={() => { setPlansModalOpen(false); openSettingsModal("plans"); toast("Select Educator verification in Plans & Billing", "info"); }}
+                  >
+                    Verify as educator
                   </button>
                 </div>
               </div>
+            ) : (
+              <div className="nx-ppx-plan-grid">
+                <div className="nx-ppx-plan-card featured">
+                  <div className="nx-ppx-plan-ribbon">+500 bonus monthly credits</div>
+                  <div className="nx-ppx-plan-body">
+                    <div className="nx-ppx-plan-title-row">
+                      <strong>NEXUS Pro</strong>
+                      <span className="nx-ppx-popular">Popular</span>
+                    </div>
+                    <div className="nx-ppx-plan-sub">Advanced answers, live MCP apps &amp; top AI models</div>
+                    <div className="nx-ppx-plan-price">
+                      <span>{planAudience === "personal" ? "₹499" : "₹999"}</span>
+                      <small>per month<br />{planAudience === "personal" ? "billed monthly" : "per seat / month"}</small>
+                    </div>
+                    <div className="nx-ppx-plan-list-hdr">Everything in Free and:</div>
+                    <ul className="nx-ppx-plan-list">
+                      <li><Check size={14} /> Expanded NEXUS Agent &amp; sandbox runs</li>
+                      <li><Check size={14} /> Deep multi-source research &amp; RAG</li>
+                      <li><Check size={14} /> Unlimited custom MCP &amp; OAuth plugins</li>
+                      <li><Check size={14} /> God-level long-term Memory Vault</li>
+                      <li><Check size={14} /> Group chats with live AI streaming</li>
+                    </ul>
+                    <button
+                      type="button"
+                      className="nx-ppx-plan-cta"
+                      onClick={() => { setPlansModalOpen(false); openSettingsModal("plans"); }}
+                    >
+                      Get Pro
+                    </button>
+                  </div>
+                </div>
 
-              <div className="nx-ppx-plan-card">
-                <div className="nx-ppx-plan-ribbon subtle">+2,500 bonus monthly credits</div>
-                <div className="nx-ppx-plan-body">
-                  <div className="nx-ppx-plan-title-row">
-                    <strong>NEXUS Ultra</strong>
+                <div className="nx-ppx-plan-card">
+                  <div className="nx-ppx-plan-ribbon subtle">+2,500 bonus monthly credits</div>
+                  <div className="nx-ppx-plan-body">
+                    <div className="nx-ppx-plan-title-row">
+                      <strong>NEXUS Ultra</strong>
+                    </div>
+                    <div className="nx-ppx-plan-sub">Maximum usage, priority routing &amp; frontier models</div>
+                    <div className="nx-ppx-plan-price">
+                      <span>{planAudience === "personal" ? "₹1,999" : "₹3,499"}</span>
+                      <small>per month<br />{planAudience === "personal" ? "highest limits" : "team workspace"}</small>
+                    </div>
+                    <div className="nx-ppx-plan-list-hdr">Everything in Pro and:</div>
+                    <ul className="nx-ppx-plan-list">
+                      <li><Check size={14} /> Maximum rolling 5h &amp; weekly quotas</li>
+                      <li><Check size={14} /> Priority frontier reasoning &amp; Council</li>
+                      <li><Check size={14} /> Unlimited Automations &amp; Pulse briefings</li>
+                      <li><Check size={14} /> Dedicated cloud sandbox &amp; terminal</li>
+                      <li><Check size={14} /> Priority access to new NEXUS features</li>
+                    </ul>
+                    <button
+                      type="button"
+                      className="nx-ppx-plan-cta"
+                      onClick={() => { setPlansModalOpen(false); openSettingsModal("plans"); }}
+                    >
+                      Get Ultra
+                    </button>
                   </div>
-                  <div className="nx-ppx-plan-sub">Maximum usage, priority routing &amp; frontier models</div>
-                  <div className="nx-ppx-plan-price">
-                    <span>{planAudience === "personal" ? "₹1,999" : planAudience === "education" ? "₹1,299" : "₹3,499"}</span>
-                    <small>per month<br />{planAudience === "personal" ? "highest limits" : "team workspace"}</small>
-                  </div>
-                  <div className="nx-ppx-plan-list-hdr">Everything in Pro and:</div>
-                  <ul className="nx-ppx-plan-list">
-                    <li><Check size={14} /> Maximum rolling 5h &amp; weekly quotas</li>
-                    <li><Check size={14} /> Priority frontier reasoning &amp; Council</li>
-                    <li><Check size={14} /> Unlimited Automations &amp; Pulse briefings</li>
-                    <li><Check size={14} /> Dedicated cloud sandbox &amp; terminal</li>
-                    <li><Check size={14} /> Priority access to new NEXUS features</li>
-                  </ul>
-                  <button
-                    type="button"
-                    className="nx-ppx-plan-cta"
-                    onClick={() => { setPlansModalOpen(false); openSettingsModal("plans"); }}
-                  >
-                    Get Ultra
-                  </button>
                 </div>
               </div>
-            </div>
+            )}
             <div className="nx-ppx-plans-foot">
               Current plan: <strong>{quota?.plan || authUser?.plan || "free"}</strong> · {quota?.credits?.remaining ?? crTotal} credits remaining
             </div>
           </div>
         </div>
       )}
+
+      <TeammateUpgradeModal
+        open={teammateModalOpen}
+        onClose={() => setTeammateModalOpen(false)}
+        onUpgrade={() => openSettingsModal("plans")}
+        onComparePlans={() => setPlansModalOpen(true)}
+      />
 
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
       <div className="nx-toast-stack" aria-live="polite">

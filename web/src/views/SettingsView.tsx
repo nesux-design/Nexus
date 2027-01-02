@@ -15,6 +15,7 @@ import {
 } from "../lib/prefs";
 import type { AuthConfig, AuthUser, ClientCredentials, NavSection, QuotaSummary, ToastFn } from "../lib/types";
 import { AccountPanel } from "../components/AccountPanel";
+import { CustomSelect } from "../components/CustomSelect";
 
 type SettingsTab =
   | "account"
@@ -664,20 +665,27 @@ export function SettingsView({
                   <div className="nx-set-subhead">Language &amp; Interaction</div>
                   <div className="nx-set-card">
                     <SettingRow title="Preferred response language" desc="The language used for AI responses across new chats">
-                      <select className="nx-select" value={prefs.defaultLanguage} onChange={(e) => { updatePrefs({ defaultLanguage: e.target.value }); toast("Response language updated", "ok"); }}>
-                        <option value="auto">Automatic (detect input)</option>
-                        <option value="en">English</option>
-                        <option value="hinglish">Hinglish (Roman)</option>
-                        <option value="hi">Hindi (हिन्दी)</option>
-                        <option value="ta">Tamil</option>
-                        <option value="te">Telugu</option>
-                        <option value="bn">Bengali</option>
-                        <option value="mr">Marathi</option>
-                        <option value="gu">Gujarati</option>
-                        <option value="es">Spanish</option>
-                        <option value="fr">French</option>
-                        <option value="ja">Japanese</option>
-                      </select>
+                      <CustomSelect
+                        value={prefs.defaultLanguage}
+                        options={[
+                          { value: "auto", label: "Automatic (detect input)" },
+                          { value: "en", label: "English" },
+                          { value: "hinglish", label: "Hinglish (Roman)" },
+                          { value: "hi", label: "Hindi (हिन्दी)" },
+                          { value: "ta", label: "Tamil" },
+                          { value: "te", label: "Telugu" },
+                          { value: "bn", label: "Bengali" },
+                          { value: "mr", label: "Marathi" },
+                          { value: "gu", label: "Gujarati" },
+                          { value: "es", label: "Spanish" },
+                          { value: "fr", label: "French" },
+                          { value: "ja", label: "Japanese" }
+                        ]}
+                        onChange={(v) => { updatePrefs({ defaultLanguage: v }); toast("Response language updated", "ok"); }}
+                        size="sm"
+                        align="right"
+                        ariaLabel="Preferred response language"
+                      />
                     </SettingRow>
                     <SettingRow title="Autosuggest" desc="Show smart follow-up question suggestions under answers">
                       <Toggle checked={prefs.autosuggest !== false && prefs.showFollowUps} onChange={(v) => updatePrefs({ autosuggest: v, showFollowUps: v })} label="Autosuggest" />
@@ -740,14 +748,17 @@ export function SettingsView({
                       <Toggle checked={prefs.showModelTier} onChange={(v) => updatePrefs({ showModelTier: v })} label="Show tier badge" />
                     </SettingRow>
                     <SettingRow title="Keyboard shortcut hints" desc="Display shortcuts as symbols (⌘⇧) or full key names (Ctrl+Shift)">
-                      <select
-                        className="nx-input nx-set-select"
+                      <CustomSelect
                         value={prefs.keyboardHintStyle || "text"}
-                        onChange={(e) => updatePrefs({ keyboardHintStyle: e.target.value as KeyboardHintStyleId })}
-                      >
-                        <option value="text">Text</option>
-                        <option value="symbols">Symbols</option>
-                      </select>
+                        options={[
+                          { value: "text", label: "Text" },
+                          { value: "symbols", label: "Symbols" }
+                        ]}
+                        onChange={(v) => updatePrefs({ keyboardHintStyle: v as KeyboardHintStyleId })}
+                        size="sm"
+                        align="right"
+                        ariaLabel="Keyboard shortcut hints"
+                      />
                     </SettingRow>
                     <SettingRow title="Opt out of advertising tracking" desc="Save an advertising tracking opt-out preference for your account">
                       <Toggle checked={prefs.adTrackingOptOut !== false} onChange={(v) => updatePrefs({ adTrackingOptOut: v })} label="Opt out of advertising tracking" />
@@ -866,50 +877,57 @@ export function SettingsView({
                   <p className="nx-muted" style={{ margin: "-6px 0 8px", fontSize: 12.2 }}>Set the style of how NEXUS responds to general queries. Automatically synced to chat.</p>
                   <div className="nx-set-card">
                     <SettingRow title="Response Length" desc="Control default verbosity of answers">
-                      <select
-                        className="nx-select nx-set-field"
+                      <CustomSelect
                         value={prefs.responseLength || "default"}
-                        onChange={(e) => {
-                          const v = e.target.value as ResponseLengthId;
-                          const next = { ...prefs, responseLength: v };
-                          updatePrefs({ responseLength: v });
+                        options={[
+                          { value: "default", label: "Default" },
+                          { value: "concise", label: "Concise & Direct" },
+                          { value: "detailed", label: "Detailed & Thorough" }
+                        ]}
+                        onChange={(v) => {
+                          const next = { ...prefs, responseLength: v as ResponseLengthId };
+                          updatePrefs({ responseLength: v as ResponseLengthId });
                           void syncPersonalizationToCloud(next);
                         }}
-                      >
-                        <option value="default">Default</option>
-                        <option value="concise">Concise &amp; Direct</option>
-                        <option value="detailed">Detailed &amp; Thorough</option>
-                      </select>
+                        size="sm"
+                        align="right"
+                        ariaLabel="Response length"
+                      />
                     </SettingRow>
                     <SettingRow title="Headers and Lists" desc="Choose structured headings/bullets or flowing paragraphs">
-                      <select
-                        className="nx-select nx-set-field"
+                      <CustomSelect
                         value={prefs.headersAndLists || "default"}
-                        onChange={(e) => {
-                          const v = e.target.value as HeadersListsId;
-                          const next = { ...prefs, headersAndLists: v };
-                          updatePrefs({ headersAndLists: v });
+                        options={[
+                          { value: "default", label: "Default" },
+                          { value: "structured", label: "Structured (Headings & Lists)" },
+                          { value: "minimal", label: "Minimal (Flowing Prose)" }
+                        ]}
+                        onChange={(v) => {
+                          const next = { ...prefs, headersAndLists: v as HeadersListsId };
+                          updatePrefs({ headersAndLists: v as HeadersListsId });
                           void syncPersonalizationToCloud(next);
                         }}
-                      >
-                        <option value="default">Default</option>
-                        <option value="structured">Structured (Headings &amp; Lists)</option>
-                        <option value="minimal">Minimal (Flowing Prose)</option>
-                      </select>
+                        size="sm"
+                        align="right"
+                        ariaLabel="Headers and lists"
+                      />
                     </SettingRow>
                     <SettingRow title="Base Style &amp; Tone" desc="Applied automatically to every new message">
-                      <select
-                        className="nx-select nx-set-field"
+                      <CustomSelect
                         value={prefs.defaultStyle}
-                        onChange={(e) => { updatePrefs({ defaultStyle: e.target.value as any }); toast("Base style updated", "ok"); }}
-                      >
-                        <option value="normal">Balanced (Default)</option>
-                        <option value="concise">Concise &amp; Direct</option>
-                        <option value="explanatory">Explanatory Tutor</option>
-                        <option value="formal">Formal Executive</option>
-                        <option value="developer">Developer / Staff Eng</option>
-                        <option value="study">Study Notes Mode</option>
-                      </select>
+                        options={[
+                          { value: "normal", label: "Balanced (Default)" },
+                          { value: "concise", label: "Concise & Direct" },
+                          { value: "explanatory", label: "Explanatory Tutor" },
+                          { value: "formal", label: "Formal Executive" },
+                          { value: "developer", label: "Developer / Staff Eng" },
+                          { value: "study", label: "Study Notes Mode" }
+                        ]}
+                        onChange={(v) => { updatePrefs({ defaultStyle: v as any }); toast("Base style updated", "ok"); }}
+                        size="sm"
+                        align="right"
+                        ariaLabel="Base style and tone"
+                      />
                     </SettingRow>
                   </div>
                 </div>
@@ -1260,23 +1278,25 @@ export function SettingsView({
                       { key: "product", title: "Product updates", desc: "Get notified about new features, tips, and occasional updates" }
                     ] as Array<{ key: keyof NotifChannelsPref; title: string; desc: string }>).map((row) => (
                       <SettingRow key={row.key} title={row.title} desc={row.desc}>
-                        <select
-                          className="nx-input nx-set-select"
+                        <CustomSelect
                           value={prefs.notifChannels?.[row.key] || "email"}
-                          onChange={(e) => {
-                            const nextMode = e.target.value as NotifChannelMode;
+                          options={[
+                            { value: "email", label: "Email" },
+                            { value: "push", label: "Push" },
+                            { value: "off", label: "Off" }
+                          ]}
+                          onChange={(nextMode) => {
                             updatePrefs({
                               notifChannels: {
                                 ...(prefs.notifChannels || { activity: "email", automations: "email", shared: "email", usage: "email", product: "email" }),
-                                [row.key]: nextMode
+                                [row.key]: nextMode as NotifChannelMode
                               }
                             });
                           }}
-                        >
-                          <option value="email">Email</option>
-                          <option value="push">Push</option>
-                          <option value="off">Off</option>
-                        </select>
+                          size="sm"
+                          align="right"
+                          ariaLabel={row.title}
+                        />
                       </SettingRow>
                     ))}
                     <SettingRow title="Daily Pulse Digest" desc="Curate morning updates automatically from your interests &amp; projects">
@@ -1384,13 +1404,20 @@ export function SettingsView({
                       </div>
                     </SettingRow>
                     <SettingRow title="Default Chat Mode" desc="Starting mode when you open a fresh chat">
-                      <select className="nx-select" value={prefs.defaultMode} onChange={(e) => updatePrefs({ defaultMode: e.target.value as any })}>
-                        <option value="chat">Auto (Smart Router)</option>
-                        <option value="big_brain">Think (Deep Verify)</option>
-                        <option value="deeper_search">Deep Search (Web + Pulse)</option>
-                        <option value="deep_research">Research Report</option>
-                        <option value="council">4-Agent Council</option>
-                      </select>
+                      <CustomSelect
+                        value={prefs.defaultMode}
+                        options={[
+                          { value: "chat", label: "Auto (Smart Router)" },
+                          { value: "big_brain", label: "Think (Deep Verify)" },
+                          { value: "deeper_search", label: "Deep Search (Web + Pulse)" },
+                          { value: "deep_research", label: "Research Report" },
+                          { value: "council", label: "4-Agent Council" }
+                        ]}
+                        onChange={(v) => updatePrefs({ defaultMode: v as any })}
+                        size="sm"
+                        align="right"
+                        ariaLabel="Default chat mode"
+                      />
                     </SettingRow>
                     <SettingRow title="Web Search Engine Mode" desc="Fusion runs multi-source parallel search; Deep also reads the top webpage in full">
                       <div className="nx-seg">
@@ -1490,12 +1517,19 @@ export function SettingsView({
                     </div>
                   </SettingRow>
                   <SettingRow title="Preferred Voice" desc="Used for instant playback &amp; offline fallback">
-                    <select className="nx-select" style={{ maxWidth: 260 }} value={prefs.voiceUri} onChange={(e) => updatePrefs({ voiceUri: e.target.value })}>
-                      <option value="">System Default (Auto HI/EN)</option>
-                      {voices.slice(0, 40).map((v) => (
-                        <option key={v.voiceURI} value={v.voiceURI}>{v.name} ({v.lang})</option>
-                      ))}
-                    </select>
+                    <div style={{ maxWidth: 260, minWidth: 180 }}>
+                      <CustomSelect
+                        value={prefs.voiceUri}
+                        options={[
+                          { value: "", label: "System Default (Auto HI/EN)" },
+                          ...voices.slice(0, 40).map((v) => ({ value: v.voiceURI, label: `${v.name} (${v.lang})` }))
+                        ]}
+                        onChange={(v) => updatePrefs({ voiceUri: v })}
+                        size="sm"
+                        align="right"
+                        ariaLabel="Preferred voice"
+                      />
+                    </div>
                   </SettingRow>
                   <SettingRow title={`Speaking Speed (${prefs.voiceRate.toFixed(2)}×)`} desc="Adjust reading pace">
                     <input className="nx-range" type="range" min={0.75} max={1.5} step={0.05} value={prefs.voiceRate} onChange={(e) => updatePrefs({ voiceRate: Number(e.target.value) })} />
@@ -1504,12 +1538,19 @@ export function SettingsView({
                     <input className="nx-range" type="range" min={0.8} max={1.2} step={0.05} value={prefs.voicePitch} onChange={(e) => updatePrefs({ voicePitch: Number(e.target.value) })} />
                   </SettingRow>
                   <SettingRow title="Dictation Language" desc="Hint language for voice playback &amp; speech input">
-                    <select className="nx-select" value={prefs.dictationLang} onChange={(e) => updatePrefs({ dictationLang: e.target.value })}>
-                      <option value="en-IN">English (India)</option>
-                      <option value="hi-IN">Hindi (India)</option>
-                      <option value="en-US">English (US)</option>
-                      <option value="auto">Auto</option>
-                    </select>
+                    <CustomSelect
+                      value={prefs.dictationLang}
+                      options={[
+                        { value: "en-IN", label: "English (India)" },
+                        { value: "hi-IN", label: "Hindi (India)" },
+                        { value: "en-US", label: "English (US)" },
+                        { value: "auto", label: "Auto" }
+                      ]}
+                      onChange={(v) => updatePrefs({ dictationLang: v })}
+                      size="sm"
+                      align="right"
+                      ariaLabel="Dictation language"
+                    />
                   </SettingRow>
                   <SettingRow title="Auto-Read AI Replies" desc="Hands-free mode — automatically speak each finished reply">
                     <Toggle checked={prefs.voiceAutoRead} onChange={(v) => updatePrefs({ voiceAutoRead: v })} label="Auto-read replies" />
@@ -1557,11 +1598,18 @@ export function SettingsView({
                     {showAddCred && (
                       <div className="nx-set-card-block" style={{ borderTop: "1px solid var(--border)" }}>
                         <div className="nx-row" style={{ gap: 8, flexWrap: "wrap" }}>
-                          <select className="nx-select" style={{ maxWidth: 160 }} value={byokProvider} onChange={(e) => setByokProvider(e.target.value)}>
-                            {["gemini", "groq", "openrouter", "sambanova", "anthropic", "openai"].map((p) => (
-                              <option key={p} value={p}>{p.charAt(0).toUpperCase() + p.slice(1)}</option>
-                            ))}
-                          </select>
+                          <div style={{ minWidth: 140, maxWidth: 180 }}>
+                            <CustomSelect
+                              value={byokProvider}
+                              options={["gemini", "groq", "openrouter", "sambanova", "anthropic", "openai"].map((p) => ({
+                                value: p,
+                                label: p.charAt(0).toUpperCase() + p.slice(1)
+                              }))}
+                              onChange={(v) => setByokProvider(v)}
+                              size="sm"
+                              ariaLabel="Provider"
+                            />
+                          </div>
                           <input
                             className="nx-input"
                             style={{ flex: 1, minWidth: 180 }}
@@ -1951,18 +1999,21 @@ export function SettingsView({
                       title="Let Computer use your local browsers"
                       desc="Via the local Browser Shell, connected CLI, or authorized runner."
                     >
-                      <select
-                        className="nx-input nx-set-select"
+                      <CustomSelect
                         value={prefs.browserUsePolicy || "ask"}
-                        onChange={(e) => {
-                          updatePrefs({ browserUsePolicy: e.target.value as BrowserUsePolicyId });
+                        options={[
+                          { value: "ask", label: "Ask for permission" },
+                          { value: "always", label: "Always allow" },
+                          { value: "never", label: "Never allow" }
+                        ]}
+                        onChange={(v) => {
+                          updatePrefs({ browserUsePolicy: v as BrowserUsePolicyId });
                           toast("Browser policy updated", "ok");
                         }}
-                      >
-                        <option value="ask">Ask for permission</option>
-                        <option value="always">Always allow</option>
-                        <option value="never">Never allow</option>
-                      </select>
+                        size="sm"
+                        align="right"
+                        ariaLabel="Browser use policy"
+                      />
                     </SettingRow>
                     <SettingRow
                       title="Control this browser"
@@ -2050,22 +2101,25 @@ export function SettingsView({
                       title="Default device"
                       desc="Where your new sessions run. You can choose another for each session."
                     >
-                      <select
-                        className="nx-input nx-set-select"
+                      <CustomSelect
                         value={prefs.defaultDevice || "cloud"}
-                        onChange={(e) => {
-                          const v = e.target.value as DefaultDeviceId;
+                        options={[
+                          { value: "cloud", label: "Cloud" },
+                          { value: "browser", label: "Local Browser Shell" },
+                          { value: "termux", label: "Termux / CLI Runner" }
+                        ]}
+                        onChange={(v) => {
+                          const dev = v as DefaultDeviceId;
                           updatePrefs({
-                            defaultDevice: v,
-                            terminalRuntime: v === "browser" ? "browser" : v === "termux" ? "cloud" : "auto"
+                            defaultDevice: dev,
+                            terminalRuntime: dev === "browser" ? "browser" : dev === "termux" ? "cloud" : "auto"
                           });
-                          toast(`Default device: ${v}`, "ok");
+                          toast(`Default device: ${dev}`, "ok");
                         }}
-                      >
-                        <option value="cloud">Cloud</option>
-                        <option value="browser">Local Browser Shell</option>
-                        <option value="termux">Termux / CLI Runner</option>
-                      </select>
+                        size="sm"
+                        align="right"
+                        ariaLabel="Default device"
+                      />
                     </SettingRow>
                   </div>
                 </div>

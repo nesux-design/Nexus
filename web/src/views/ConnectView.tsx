@@ -8,6 +8,8 @@ import { api, copyText } from "../lib/api";
 import { requestConfirm } from "../lib/confirm";
 import type { ToastFn } from "../lib/types";
 import { ConnectorLogo } from "../components/ConnectorLogo";
+import { CustomSelect } from "../components/CustomSelect";
+import { SkillsCatalogPanel } from "../components/SkillsCatalogPanel";
 
 interface Props {
   toast: ToastFn;
@@ -203,16 +205,16 @@ function ToolSchemaForm({
                 </span>
                 {schema.description && <span className="nx-schema-hint">{String(schema.description).slice(0, 120)}</span>}
                 {hasEnum ? (
-                  <select
-                    className="nx-input"
-                    value={values[key] ?? ""}
-                    onChange={(e) => setValues((p) => ({ ...p, [key]: e.target.value }))}
-                  >
-                    <option value="">Select…</option>
-                    {schema.enum.map((opt: any) => (
-                      <option key={String(opt)} value={String(opt)}>{String(opt)}</option>
-                    ))}
-                  </select>
+                  <CustomSelect
+                    value={String(values[key] ?? "")}
+                    options={[
+                      { value: "", label: "Select…" },
+                      ...schema.enum.map((opt: any) => ({ value: String(opt), label: String(opt) }))
+                    ]}
+                    onChange={(next) => setValues((p) => ({ ...p, [key]: next }))}
+                    size="sm"
+                    ariaLabel={key}
+                  />
                 ) : schema.type === "boolean" ? (
                   <label className="nx-row-nowrap" style={{ gap: 8, fontSize: 12.5 }}>
                     <input
@@ -307,8 +309,9 @@ function NormalizedToolOutput({ result }: { result: any }) {
   );
 }
 
-export function ConnectView({ toast, onRunInChat, onOpenSkills, refreshSignal = 0 }: Props) {
-  const [tab, setTab] = useState<"mcp" | "plugins" | "custom" | "telegram">("mcp");
+export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
+  const [tab, setTab] = useState<"mcp" | "skills" | "plugins" | "custom" | "telegram">("mcp");
+  const addMenuRef = useRef<HTMLDivElement | null>(null);
   const [mcpList, setMcpList] = useState<any[]>([]);
   const [mcpLoading, setMcpLoading] = useState(false);
   const [mcpFilter, setMcpFilter] = useState("");
@@ -750,14 +753,26 @@ export function ConnectView({ toast, onRunInChat, onOpenSkills, refreshSignal = 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (tgUninstallOpen && !tgUninstalling) setTgUninstallOpen(false);
+      if (addMenuOpen) setAddMenuOpen(false);
+      else if (tgUninstallOpen && !tgUninstalling) setTgUninstallOpen(false);
       else if (toolsModal) setToolsModal(null);
       else if (credEdit) setCredEdit(null);
       else if (setupModal) setSetupModal(null);
     };
+    const onDocDown = (e: MouseEvent | TouchEvent) => {
+      if (addMenuOpen && addMenuRef.current && !addMenuRef.current.contains(e.target as Node)) {
+        setAddMenuOpen(false);
+      }
+    };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [toolsModal, credEdit, setupModal, tgUninstallOpen, tgUninstalling]);
+    document.addEventListener("mousedown", onDocDown);
+    document.addEventListener("touchstart", onDocDown);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onDocDown);
+      document.removeEventListener("touchstart", onDocDown);
+    };
+  }, [addMenuOpen, toolsModal, credEdit, setupModal, tgUninstallOpen, tgUninstalling]);
 
   const openBuiltinTokenModal = (id: string, nm: string) => {
     setCredEdit({ id, name: nm, kind: "builtin" });
@@ -1190,19 +1205,21 @@ export function ConnectView({ toast, onRunInChat, onOpenSkills, refreshSignal = 
                   {permOpenRead ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                   <span>Read-only tools ({dConnected ? readTools.length : "—"})</span>
                 </button>
-                <select
-                  className="nx-pd-perm-sel"
+                <CustomSelect
                   value={readMode}
-                  onChange={(e) => {
-                    const v = e.target.value as "allow" | "ask" | "block";
+                  options={[
+                    { value: "allow", label: "Allow" },
+                    { value: "ask", label: "Ask" },
+                    { value: "block", label: "Block" }
+                  ]}
+                  onChange={(v) => {
                     setPermMode(`${dId}:read`, v);
                     toast(`Read-only tools set to ${v}`, "ok");
                   }}
-                >
-                  <option value="allow">Allow</option>
-                  <option value="ask">Ask</option>
-                  <option value="block">Block</option>
-                </select>
+                  size="sm"
+                  align="right"
+                  ariaLabel="Read-only tool policy"
+                />
               </div>
               {permOpenRead && (
                 <div className="nx-pd-perm-sub">
@@ -1219,15 +1236,18 @@ export function ConnectView({ toast, onRunInChat, onOpenSkills, refreshSignal = 
                           <code>{t.name}</code>
                           {t.description && <small>{String(t.description).slice(0, 120)}</small>}
                         </div>
-                        <select
-                          className="nx-pd-perm-sel sm"
+                        <CustomSelect
                           value={pluginPerms[`${dId}:tool:${t.name}`] || readMode}
-                          onChange={(e) => setPermMode(`${dId}:tool:${t.name}`, e.target.value as "allow" | "ask" | "block")}
-                        >
-                          <option value="allow">Allow</option>
-                          <option value="ask">Ask</option>
-                          <option value="block">Block</option>
-                        </select>
+                          options={[
+                            { value: "allow", label: "Allow" },
+                            { value: "ask", label: "Ask" },
+                            { value: "block", label: "Block" }
+                          ]}
+                          onChange={(v) => setPermMode(`${dId}:tool:${t.name}`, v)}
+                          size="sm"
+                          align="right"
+                          ariaLabel={`Policy for ${t.name}`}
+                        />
                       </div>
                     ))
                   )}
@@ -1239,19 +1259,21 @@ export function ConnectView({ toast, onRunInChat, onOpenSkills, refreshSignal = 
                   {permOpenWrite ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                   <span>Write / delete tools ({dConnected ? writeTools.length : "—"})</span>
                 </button>
-                <select
-                  className="nx-pd-perm-sel"
+                <CustomSelect
                   value={writeMode}
-                  onChange={(e) => {
-                    const v = e.target.value as "allow" | "ask" | "block";
+                  options={[
+                    { value: "allow", label: "Allow" },
+                    { value: "ask", label: "Ask" },
+                    { value: "block", label: "Block" }
+                  ]}
+                  onChange={(v) => {
                     setPermMode(`${dId}:write`, v);
                     toast(`Write/delete tools set to ${v}`, "ok");
                   }}
-                >
-                  <option value="allow">Allow</option>
-                  <option value="ask">Ask</option>
-                  <option value="block">Block</option>
-                </select>
+                  size="sm"
+                  align="right"
+                  ariaLabel="Write and delete tool policy"
+                />
               </div>
               {permOpenWrite && (
                 <div className="nx-pd-perm-sub">
@@ -1268,15 +1290,18 @@ export function ConnectView({ toast, onRunInChat, onOpenSkills, refreshSignal = 
                           <code>{t.name}</code>
                           {t.description && <small>{String(t.description).slice(0, 120)}</small>}
                         </div>
-                        <select
-                          className="nx-pd-perm-sel sm"
+                        <CustomSelect
                           value={pluginPerms[`${dId}:tool:${t.name}`] || writeMode}
-                          onChange={(e) => setPermMode(`${dId}:tool:${t.name}`, e.target.value as "allow" | "ask" | "block")}
-                        >
-                          <option value="allow">Allow</option>
-                          <option value="ask">Ask</option>
-                          <option value="block">Block</option>
-                        </select>
+                          options={[
+                            { value: "allow", label: "Allow" },
+                            { value: "ask", label: "Ask" },
+                            { value: "block", label: "Block" }
+                          ]}
+                          onChange={(v) => setPermMode(`${dId}:tool:${t.name}`, v)}
+                          size="sm"
+                          align="right"
+                          ariaLabel={`Policy for ${t.name}`}
+                        />
                       </div>
                     ))
                   )}
@@ -1313,7 +1338,7 @@ export function ConnectView({ toast, onRunInChat, onOpenSkills, refreshSignal = 
             <p className="nx-page-desc">Extend what NEXUS Computer can do with verified plugins, MCP servers, and skills.</p>
           </div>
           <div className="nx-row-nowrap" style={{ gap: 8, alignItems: "center" }}>
-            <div className="nx-add-custom-wrap">
+            <div className="nx-add-custom-wrap" ref={addMenuRef}>
               <button
                 type="button"
                 className="nx-btn primary sm"
@@ -1360,7 +1385,7 @@ export function ConnectView({ toast, onRunInChat, onOpenSkills, refreshSignal = 
             <input
               className="nx-input"
               style={{ width: "100%", paddingLeft: 38, height: 42, borderRadius: 12 }}
-              placeholder="Search plugins, skills, and connectors"
+              placeholder={tab === "skills" ? "Search skills, workflows, and publishers" : "Search plugins, skills, and connectors"}
               value={mcpFilter}
               onChange={(e) => setMcpFilter(e.target.value)}
             />
@@ -1372,24 +1397,24 @@ export function ConnectView({ toast, onRunInChat, onOpenSkills, refreshSignal = 
             <button type="button" className={tab === "mcp" ? "active" : ""} onClick={() => { setTab("mcp"); void loadMcp(); }}>
               Plugins
             </button>
-            <button type="button" onClick={() => onOpenSkills?.()}>
+            <button type="button" className={tab === "skills" ? "active" : ""} onClick={() => setTab("skills")}>
               Skills
             </button>
           </div>
           <div className="nx-plugins-seg">
             <button
               type="button"
-              className={pluginScope === "discover" && tab === "mcp" ? "active" : ""}
-              onClick={() => { setTab("mcp"); setPluginScope("discover"); setCategory("all"); }}
+              className={pluginScope === "discover" && (tab === "mcp" || tab === "skills") ? "active" : ""}
+              onClick={() => { setPluginScope("discover"); if (tab !== "skills") { setTab("mcp"); setCategory("all"); } }}
             >
               Discover
             </button>
             <button
               type="button"
-              className={pluginScope === "installed" && tab === "mcp" ? "active" : ""}
-              onClick={() => { setTab("mcp"); setPluginScope("installed"); setCategory("connected"); }}
+              className={pluginScope === "installed" && (tab === "mcp" || tab === "skills") ? "active" : ""}
+              onClick={() => { setPluginScope("installed"); if (tab !== "skills") { setTab("mcp"); setCategory("connected"); } }}
             >
-              Installed ({connectedApps.length})
+              {tab === "skills" ? "Installed" : `Installed (${connectedApps.length})`}
             </button>
           </div>
           <div className="nx-plugins-extra-tabs">
@@ -1402,17 +1427,27 @@ export function ConnectView({ toast, onRunInChat, onOpenSkills, refreshSignal = 
             <button type="button" className={`nx-subtab sm${tab === "telegram" ? " active" : ""}`} onClick={() => { setTab("telegram"); void loadPlugins(); void loadTgBotStatus(); }}>
               Telegram{tgConnected && <span className="nx-tg-tab-dot" aria-label="Connected" />}
             </button>
-            <select
-              className="nx-plugins-cat-sel"
-              value={category}
-              onChange={(e) => { setTab("mcp"); setCategory(e.target.value); setPluginScope(e.target.value === "connected" ? "installed" : "discover"); }}
-            >
-              {CATEGORIES.map((cat) => (
-                <option key={cat.id} value={cat.id}>{cat.id === "all" ? "All categories" : cat.label}</option>
-              ))}
-            </select>
+            {tab !== "skills" && (
+              <CustomSelect
+                value={category}
+                options={CATEGORIES.map((cat) => ({ value: cat.id, label: cat.id === "all" ? "All categories" : cat.label }))}
+                onChange={(val) => { setTab("mcp"); setCategory(val); setPluginScope(val === "connected" ? "installed" : "discover"); }}
+                size="sm"
+                align="right"
+                ariaLabel="Filter category"
+              />
+            )}
           </div>
         </div>
+
+        {tab === "skills" && (
+          <SkillsCatalogPanel
+            searchQuery={mcpFilter}
+            scope={pluginScope}
+            toast={toast}
+            onRunInChat={onRunInChat}
+          />
+        )}
 
         {tab === "mcp" && (
           <div className="nx-col" style={{ gap: 16 }}>
@@ -1692,20 +1727,22 @@ export function ConnectView({ toast, onRunInChat, onOpenSkills, refreshSignal = 
                 />
               </div>
               <div className="nx-row" style={{ gap: 8, flexWrap: "wrap" }}>
-                <select
-                  className="nx-input"
-                  style={{ minWidth: 245, maxWidth: 320 }}
-                  value={cAuthType}
-                  onChange={(e) => setCAuthType(e.target.value as any)}
-                >
-                  <option value="auto">OAuth / Auto Discovery (Recommended)</option>
-                  <option value="oauth_client">OAuth Client ID + Secret (Enterprise)</option>
-                  <option value="none">No Authentication (Open MCP)</option>
-                  <option value="bearer">Bearer Token (Authorization Header)</option>
-                  <option value="api_key">API Key (Custom Header)</option>
-                  <option value="header">Single Custom Header</option>
-                  <option value="headers">Multiple Headers (Key: Value lines)</option>
-                </select>
+                <div style={{ minWidth: 245, maxWidth: 340, flex: "0 1 280px" }}>
+                  <CustomSelect
+                    value={cAuthType}
+                    options={[
+                      { value: "auto", label: "OAuth / Auto Discovery", desc: "Recommended" },
+                      { value: "oauth_client", label: "OAuth Client ID + Secret", desc: "Enterprise" },
+                      { value: "none", label: "No Authentication", desc: "Open MCP" },
+                      { value: "bearer", label: "Bearer Token", desc: "Authorization header" },
+                      { value: "api_key", label: "API Key", desc: "Custom header" },
+                      { value: "header", label: "Single Custom Header" },
+                      { value: "headers", label: "Multiple Headers", desc: "Key: Value lines" }
+                    ]}
+                    onChange={(next) => setCAuthType(next as any)}
+                    ariaLabel="Custom MCP authentication type"
+                  />
+                </div>
                 {cAuthType === "oauth_client" && (
                   <>
                     <input
@@ -2674,13 +2711,18 @@ export function ConnectView({ toast, onRunInChat, onOpenSkills, refreshSignal = 
             </div>
             <div className="nx-col" style={{ padding: 16, gap: 10 }}>
               {credEdit.kind !== "builtin" && (
-                <select className="nx-input" value={credType} onChange={(e) => setCredType(e.target.value as any)}>
-                  <option value="bearer">Bearer Token (Authorization)</option>
-                  <option value="api_key">API Key (Custom Header)</option>
-                  <option value="header">Single Custom Header</option>
-                  <option value="headers">Multiple Headers (Key: Value lines)</option>
-                  <option value="oauth_client">OAuth Client ID + Secret (Enterprise)</option>
-                </select>
+                <CustomSelect
+                  value={credType}
+                  options={[
+                    { value: "bearer", label: "Bearer Token", desc: "Authorization header" },
+                    { value: "api_key", label: "API Key", desc: "Custom header" },
+                    { value: "header", label: "Single Custom Header" },
+                    { value: "headers", label: "Multiple Headers", desc: "Key: Value lines" },
+                    { value: "oauth_client", label: "OAuth Client ID + Secret", desc: "Enterprise" }
+                  ]}
+                  onChange={(next) => setCredType(next as any)}
+                  ariaLabel="Auth type"
+                />
               )}
               {credEdit.kind !== "builtin" && (credType === "api_key" || credType === "header") && (
                 <input className="nx-input" placeholder="Header name (e.g. X-API-Key)" value={credHeader} onChange={(e) => setCredHeader(e.target.value)} />

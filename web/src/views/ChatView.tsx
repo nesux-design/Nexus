@@ -25,6 +25,7 @@ import { parseTelegramChatIntent } from "../../../features/telegram-contacts.js"
 import { AgentComputerIcon, NexusMark, TempChatIcon } from "../components/Icons";
 import { DeviceSpeechBar, InlineAudioBar } from "../components/InlineAudioBar";
 import { VoiceChatModal } from "../components/VoiceChatModal";
+import { ComputerUpgradeModal } from "../components/UpgradeModals";
 import {
   ActionCardWidget, ClarifyWidget, ConnectorVisualCard, CouncilGrid, DiffBlock,
   FileDownloadCard, FlashcardsWidget, McpAuthCard, McpConfirmCard, PremiumUpgradeCard, QuizWidget, RealPhotoGrid, SourcesStrip, TelegramActionCard,
@@ -448,8 +449,42 @@ export function ChatView({
   const [holdMsg, setHoldMsg] = useState<ChatMessage | null>(null);
   const [lightboxImg, setLightboxImg] = useState<{ src: string; name?: string } | null>(null);
   const [voiceOpen, setVoiceOpen] = useState(false);
+  const [compUpgradeOpen, setCompUpgradeOpen] = useState(false);
+  const [answerTabById, setAnswerTabById] = useState<Record<string, "answer" | "links" | "images">>({});
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [speechPaused, setSpeechPaused] = useState(false);
+  const composerRootRef = useRef<HTMLDivElement | null>(null);
+  const compPillOffset = useMemo(() => Math.floor(Math.random() * 5), []);
+  useEffect(() => {
+    if (!plusMenuOpen && !modelMenuOpen && !outlineOpen && !refineOpenId && !moreOpenId) return;
+    const onDocDown = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node;
+      const el = target as HTMLElement | null;
+      if ((plusMenuOpen || modelMenuOpen) && composerRootRef.current && !composerRootRef.current.contains(target)) {
+        setPlusMenuOpen(false);
+        setModelMenuOpen(false);
+      }
+      if (outlineOpen && !el?.closest?.(".nx-outline-wrap")) setOutlineOpen(false);
+      if (refineOpenId && !el?.closest?.(".nx-refine-wrap")) setRefineOpenId(null);
+      if (moreOpenId && !el?.closest?.(".nx-more-wrap")) setMoreOpenId(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setPlusMenuOpen(false);
+      setModelMenuOpen(false);
+      setOutlineOpen(false);
+      setRefineOpenId(null);
+      setMoreOpenId(null);
+    };
+    document.addEventListener("mousedown", onDocDown);
+    document.addEventListener("touchstart", onDocDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocDown);
+      document.removeEventListener("touchstart", onDocDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [plusMenuOpen, modelMenuOpen, outlineOpen, refineOpenId, moreOpenId]);
   useEffect(() => {
     if (!lightboxImg) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setLightboxImg(null); };
@@ -897,6 +932,13 @@ export function ChatView({
     else if (displayText.startsWith("/deeper ")) { activeMode = "deeper_search"; displayText = displayText.slice(8).trim(); }
     else if (displayText.startsWith("/research ")) { activeMode = "deep_research"; displayText = displayText.slice(10).trim(); }
     else if (displayText.startsWith("/terminal ")) { activeMode = "terminal"; displayText = displayText.slice(10).trim(); }
+
+    const isComputerMode = agentWorkflow === "agent" || activeMode === "terminal";
+    const isPaidComputerUser = Boolean(isAdminTier || (quota?.plan && quota.plan !== "free"));
+    if (isComputerMode && !isPaidComputerUser) {
+      setCompUpgradeOpen(true);
+      return;
+    }
 
     const text = displayText;
     const apiMessage = hiddenPrefix ? (hiddenPrefix + displayText) : displayText;
@@ -2011,7 +2053,7 @@ export function ChatView({
         </div>
       )}
 
-      <div className={`nx-composer${(mode !== "chat" || selectedQuickTool || selectedApp || activeSkillId || agentWorkflow !== "ask" || attachment || editingMsgId || temporary) ? " has-selection" : ""}`}>
+      <div ref={composerRootRef} className={`nx-composer${(mode !== "chat" || selectedQuickTool || selectedApp || activeSkillId || agentWorkflow !== "ask" || attachment || editingMsgId || temporary) ? " has-selection" : ""}`}>
 
         {editingMsgId && (
           <div className="nx-editing-banner" role="status">
@@ -2072,14 +2114,14 @@ export function ChatView({
                     ? `Ask ${selectedApp.name} to ${CONNECTOR_COMPOSER_HINTS[selectedApp.id] || "inspect connected data or run an available action"}…`
                     : selectedQuickTool
                       ? QUICK_TOOL_META[selectedQuickTool].placeholder
-                      : mode !== "chat"
-                        ? MODE_PLACEHOLDERS[mode]
-                        : activeSkillId
-                          ? `Ask with skill "${savedSkills.find((s) => s.id === activeSkillId)?.name || activeSkillId}" active…`
-                          : agentWorkflow === "plan"
-                            ? "Describe what to build — NEXUS will write a structured plan first…"
-                            : agentWorkflow === "agent"
-                              ? "Assign an autonomous engineering task to execute step-by-step…"
+                      : (agentWorkflow === "agent" || mode === "terminal")
+                        ? "Do anything…"
+                        : mode !== "chat"
+                          ? MODE_PLACEHOLDERS[mode]
+                          : activeSkillId
+                            ? `Ask with skill "${savedSkills.find((s) => s.id === activeSkillId)?.name || activeSkillId}" active…`
+                            : agentWorkflow === "plan"
+                              ? "Describe what to build — NEXUS will write a structured plan first…"
                               : agentWorkflow === "review"
                                 ? "Paste code or diff for a multi-axis engineering review…"
                                 : temporary
@@ -2303,7 +2345,9 @@ export function ChatView({
                 }}
               >
                 <span>
-                  {effort === "low" ? "Fast" : effort === "high" ? "Pro" : effort === "xhigh" ? "Max" : "Model"}
+                  {(agentWorkflow === "agent" || mode === "terminal")
+                    ? (effort === "low" || effort === "medium" ? "Light" : effort === "high" ? "Pro" : "Max")
+                    : (effort === "low" ? "Fast" : effort === "high" ? "Pro" : effort === "xhigh" ? "Max" : "Model")}
                 </span>
                 <ChevronDown size={12} />
               </button>
@@ -2566,7 +2610,38 @@ export function ChatView({
     </div>
   );
 
+  const voiceModalEl = (
+    <VoiceChatModal
+      open={voiceOpen}
+      sessionId={sessionId}
+      conversationId={conversationId}
+      prefs={prefs}
+      onClose={() => setVoiceOpen(false)}
+      onTurnComplete={(userText, aiText, nextConvId) => {
+        if (nextConvId && !temporary) setConversationId(nextConvId);
+        const nowIso = new Date().toISOString();
+        const appended: ChatMessage[] = [
+          { id: uid("u"), role: "user", content: userText, createdAt: nowIso },
+          { id: uid("a"), role: "assistant", content: aiText, createdAt: nowIso, intent: "voice_chat", model: "NEXUS Voice" }
+        ];
+        const merged = [...messages, ...appended];
+        setMessages(merged);
+        if (!temporary) onChatSaved(deriveSmartTitle(userText, aiText), nextConvId || conversationId, merged);
+      }}
+    />
+  );
+
   if (messages.length === 0) {
+    const isCompHome = agentWorkflow === "agent" || mode === "terminal";
+    const ALL_COMP_TASKS = [
+      { label: "Build an interactive financial dashboard", prompt: "Build a responsive interactive financial dashboard HTML app with charts and dark/light theme." },
+      { label: "Audit repo security & API routes", prompt: "Audit my workspace code and API routes for OWASP vulnerabilities, auth bugs, and secret leaks." },
+      { label: "Create morning executive brief", prompt: "Prepare a concise morning executive brief covering top tech, AI, and market updates with citations." },
+      { label: "Ship a landing page prototype", prompt: "Design and build a modern product landing page prototype with crisp animations and mobile responsiveness." },
+      { label: "Automate weekly competitor scan", prompt: "Compare 5 top competitors, pricing shifts, and positioning gaps into a structured report." },
+      { label: "Refactor module with regression tests", prompt: "Plan and refactor a core module cleanly with unit tests verifying zero regressions." }
+    ];
+    const compPills = [0, 1, 2].map((i) => ALL_COMP_TASKS[(compPillOffset + i) % ALL_COMP_TASKS.length]);
     return (
       <div
         className="nx-hero"
@@ -2582,18 +2657,56 @@ export function ChatView({
             <span className="nx-muted">Screenshots, PDFs, code, CSV, Markdown</span>
           </div>
         )}
-        <div className="nx-hero-ref-wrap">
+        <div className="nx-hero-ref-wrap nx-fade-in">
           <div className="nx-hero-ref-mark" aria-hidden="true">
-            <NexusMark size={30} />
+            {isCompHome ? <AgentComputerIcon size={32} /> : <NexusMark size={30} />}
           </div>
-          <h1 className="nx-hero-ref-title">What do you want to know?</h1>
+          <h1 className="nx-hero-ref-title">
+            {isCompHome ? "What should we work on?" : "What do you want to know?"}
+          </h1>
           {composerEl}
+          {isCompHome && (
+            <>
+              <div className="nx-comp-ctx-strip">
+                <button type="button" onClick={() => { setPlusMenuOpen(true); setPlusPaneTab("projects"); }}>
+                  <FolderKanban size={12} /> Choose a project
+                </button>
+                <span className="nx-comp-ctx-dot">·</span>
+                <button type="button" onClick={() => onOpenConnect?.()}>
+                  <Plug size={12} /> Plugins
+                </button>
+                <span className="nx-comp-ctx-dot">·</span>
+                <span className="nx-comp-ctx-static">
+                  <Cloud size={12} /> Cloud
+                </span>
+              </div>
+              <div className="nx-comp-pills-row">
+                {compPills.map((task) => (
+                  <button
+                    key={task.label}
+                    type="button"
+                    className="nx-comp-task-pill"
+                    onClick={() => void sendMessage(task.prompt)}
+                  >
+                    <Sparkles size={12} />
+                    <span>{task.label}</span>
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
         </div>
         <div className="nx-hero-ref-foot">
           <a href="/terms" target="_blank" rel="noreferrer">Terms of Service</a>
           <span>·</span>
           <a href="/privacy" target="_blank" rel="noreferrer">Privacy Notice</a>
         </div>
+        <ComputerUpgradeModal
+          open={compUpgradeOpen}
+          onClose={() => setCompUpgradeOpen(false)}
+          onUpgrade={() => onOpenPlans?.()}
+        />
+        {voiceModalEl}
       </div>
     );
   }
@@ -2822,8 +2935,57 @@ export function ChatView({
                   </div>
                 )}
 
+                {(m.sources?.length || m.photos?.length) ? (() => {
+                  const ansTab = answerTabById[m.id] || "answer";
+                  const linksCount = m.sources?.length || 0;
+                  const imgsCount = m.photos?.length || 0;
+                  return (
+                    <div className="nx-ans-tabs" role="tablist" aria-label="Answer sections">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={ansTab === "answer"}
+                        className={ansTab === "answer" ? "active" : ""}
+                        onClick={() => setAnswerTabById((p) => ({ ...p, [m.id]: "answer" }))}
+                      >
+                        <Sparkles size={12} /> Answer
+                      </button>
+                      {linksCount > 0 && (
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={ansTab === "links"}
+                          className={ansTab === "links" ? "active" : ""}
+                          onClick={() => setAnswerTabById((p) => ({ ...p, [m.id]: "links" }))}
+                        >
+                          <Globe size={12} /> Links <span>{linksCount}</span>
+                        </button>
+                      )}
+                      {imgsCount > 0 && (
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={ansTab === "images"}
+                          className={ansTab === "images" ? "active" : ""}
+                          onClick={() => setAnswerTabById((p) => ({ ...p, [m.id]: "images" }))}
+                        >
+                          <ImageIcon size={12} /> Images <span>{imgsCount}</span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })() : null}
+
                 {m.streaming && !m.content && !m.imageUrl ? (
                   null
+                ) : (answerTabById[m.id] === "links" && m.sources?.length) ? (
+                  <div className="nx-ans-links-panel nx-fade-in">
+                    <SourcesStrip sources={m.sources} />
+                  </div>
+                ) : (answerTabById[m.id] === "images" && m.photos?.length) ? (
+                  <div className="nx-ans-imgs-panel nx-fade-in">
+                    <RealPhotoGrid photos={m.photos} />
+                  </div>
                 ) : m.photos && m.photos.length > 0 ? (
                   <>
                     <div style={{ fontSize: 13.5, color: "var(--text-secondary)", marginBottom: 4 }}>
@@ -3254,19 +3416,12 @@ export function ChatView({
           </div>
         </div>
       )}
-      <VoiceChatModal
-        open={voiceOpen}
-        sessionId={sessionId}
-        prefs={prefs}
-        onClose={() => setVoiceOpen(false)}
-        onTurnComplete={(userText, aiText) => {
-          setMessages((prev) => [
-            ...prev,
-            { id: uid("u"), role: "user", content: userText, createdAt: new Date().toISOString() },
-            { id: uid("a"), role: "assistant", content: aiText, createdAt: new Date().toISOString(), intent: "voice_chat", model: "NEXUS Voice" }
-          ]);
-        }}
+      <ComputerUpgradeModal
+        open={compUpgradeOpen}
+        onClose={() => setCompUpgradeOpen(false)}
+        onUpgrade={() => onOpenPlans?.()}
       />
+      {voiceModalEl}
     </div>
   );
 }

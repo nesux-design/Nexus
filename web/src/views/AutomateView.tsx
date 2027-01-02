@@ -10,6 +10,7 @@ import { requestConfirm } from "../lib/confirm";
 import type { ToastFn } from "../lib/types";
 import { Markdown } from "../components/Markdown";
 import { AgentIcon } from "../components/AgentIcon";
+import { CustomSelect } from "../components/CustomSelect";
 
 interface SpecialistAgent {
   id: string;
@@ -540,16 +541,18 @@ export function AutomateView({
                     <span className="nx-auto-chip"><Monitor size={12} /> Computer</span>
                   </div>
                   <div className="nx-row-nowrap" style={{ gap: 6 }}>
-                    <select
-                      className="nx-auto-effort"
+                    <CustomSelect
                       value={autoEffort}
-                      onChange={(e) => setAutoEffort(e.target.value as any)}
-                      aria-label="Automation depth"
-                    >
-                      <option value="Light">Light</option>
-                      <option value="Balanced">Balanced</option>
-                      <option value="Deep">Deep</option>
-                    </select>
+                      options={[
+                        { value: "Light", label: "Light", desc: "Fast everyday runs" },
+                        { value: "Balanced", label: "Balanced", desc: "Thoughtful multi-step" },
+                        { value: "Deep", label: "Deep", desc: "Full research & verification" }
+                      ]}
+                      onChange={(next) => setAutoEffort(next as any)}
+                      size="sm"
+                      align="right"
+                      ariaLabel="Automation depth"
+                    />
                     <button
                       type="button"
                       className="nx-send-btn nx-ref-orb"
