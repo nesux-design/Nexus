@@ -266,7 +266,15 @@ export function SkillsCatalogPanel({
               {items.map((s) => {
                 const isInst = installedIds.includes(s.id);
                 return (
-                  <div key={s.id} className="nx-skill-mkt-card" onClick={() => setDetailSkill(s)}>
+                  <div
+                    key={s.id}
+                    className="nx-skill-mkt-card"
+                    onClick={() => {
+                      setDetailSkill(s);
+                      document.querySelector(".nx-page")?.scrollTo({ top: 0, behavior: "smooth" });
+                      document.querySelector(".nx-stage")?.scrollTo({ top: 0, behavior: "smooth" });
+                    }}
+                  >
                     <div className="nx-skill-mkt-top">
                       <strong>{s.name}</strong>
                       <button

@@ -11165,9 +11165,9 @@ html[data-theme="light"] .nx-term-console-col {
   50% { transform: rotate(6deg); }
 }
 
-.nx-fade-in { animation: nxFadeIn 220ms var(--nx-ease-out) both; }
-.nx-scale-in { animation: nxScaleIn 260ms var(--nx-ease-spring) both; }
-.nx-view-enter { animation: nxFadeIn 240ms var(--nx-ease-out) both; }
+.nx-fade-in { animation: nxFadeIn 220ms var(--nx-ease-out) backwards; }
+.nx-scale-in { animation: nxScaleIn 260ms var(--nx-ease-spring) backwards; }
+.nx-view-enter { animation: nxFadeIn 240ms var(--nx-ease-out) backwards; }
 .nx-more-popover, .nx-model-dd-pop, .nx-plus-twopane, .nx-acct-pop, .nx-add-custom-menu {
   animation: nxMenuPop 160ms var(--nx-ease-out) both;
 }
