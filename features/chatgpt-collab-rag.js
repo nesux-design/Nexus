@@ -408,16 +408,137 @@ export async function handleProjectSharedList(env, auth) {
   return jsonRes({ success: true, action: "project_shared_list", projects, total: projects.length, schemaVersion: 2 });
 }
 
+async function resolveUserProfiles(env, userIds) {
+  const map = new Map();
+  const cleanIds = Array.from(new Set((userIds || []).map((id) => String(id || "").trim()).filter((id) => id && id !== "nexus-ai")));
+  if (!cleanIds.length || !env?.DB) return map;
+  try {
+    const placeholders = cleanIds.map(() => "?").join(", ");
+    const res = await env.DB.prepare(
+      `SELECT user_id, display_name, email, avatar_url FROM auth_accounts WHERE user_id IN (${placeholders})`
+    ).bind(...cleanIds).all().catch(() => ({ results: [] }));
+    for (const r of (res?.results || [])) {
+      const uidStr = String(r.user_id || "");
+      const emailPrefix = r.email ? String(r.email).split("@")[0] : "";
+      const displayName = String(r.display_name || "").trim() || emailPrefix || "";
+      if (uidStr) {
+        map.set(uidStr, {
+          userId: uidStr,
+          displayName,
+          email: String(r.email || ""),
+          avatarUrl: String(r.avatar_url || "")
+        });
+      }
+    }
+  } catch {}
+  return map;
+}
+
+function prettyFallbackName(uidStr, existingName = "") {
+  const clean = String(existingName || "").trim();
+  const id = String(uidStr || "").trim();
+  if (clean && clean !== id && !/^usr_[a-z0-9_-]{8,}$/i.test(clean) && !/^anon_/i.test(clean)) return clean;
+  if (!id) return "Member";
+  if (id === "nexus-ai") return "NEXUS";
+  if (id.includes("@")) return id.split("@")[0];
+  if (/^usr_/i.test(id)) return `Member ${id.slice(-4).toUpperCase()}`;
+  return id.slice(0, 24);
+}
+
 export async function handleProjectMembersList(env, auth, body) {
   if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
   const projectId = String(body.projectId || body.id || "").trim();
   const access = await getSharedProjectAndRole(env, projectId, auth.userId);
   if (!access || !access.role) return errRes("FORBIDDEN", "Not a member of this project", 403);
+  let rawMembers = [];
   if (await ensureCollabTables(env.DB)) {
     const res = await env.DB.prepare("SELECT user_id, role, joined_at FROM nexus_project_members WHERE project_id = ?").bind(projectId).all().catch(() => ({ results: [] }));
-    return jsonRes({ success: true, action: "project_members_list", projectId, members: res?.results || [], schemaVersion: 2 });
+    rawMembers = res?.results || [];
+  } else {
+    rawMembers = access.project?.members || [];
   }
-  return jsonRes({ success: true, action: "project_members_list", projectId, members: access.project?.members || [], schemaVersion: 2 });
+  const ids = rawMembers.map((m) => m.user_id || m.userId).filter(Boolean);
+  const profiles = await resolveUserProfiles(env, ids);
+  const members = rawMembers.map((m) => {
+    const uidStr = String(m.user_id || m.userId || "");
+    const prof = profiles.get(uidStr);
+    const displayName = prof?.displayName || prettyFallbackName(uidStr, m.displayName || m.display_name || m.nickname || m.name);
+    return {
+      user_id: uidStr,
+      userId: uidStr,
+      role: m.role || "editor",
+      joined_at: m.joined_at || m.joinedAt || null,
+      joinedAt: m.joinedAt || m.joined_at || null,
+      displayName,
+      nickname: displayName,
+      email: prof?.email || "",
+      avatarUrl: prof?.avatarUrl || ""
+    };
+  });
+  return jsonRes({ success: true, action: "project_members_list", projectId, members, myRole: access.role, schemaVersion: 2 });
+}
+
+export async function handleGroupThreadDelete(env, auth, body) {
+  if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const projectId = String(body.projectId || "").trim();
+  const threadId = String(body.threadId || body.id || "").trim();
+  if (!projectId || !threadId) return errRes("PARAMS_REQUIRED", "projectId and threadId required", 400);
+  const access = await getSharedProjectAndRole(env, projectId, auth.userId);
+  if (!access || !["owner", "editor"].includes(access.role)) return errRes("FORBIDDEN", "Editor or owner access required", 403);
+  if (await ensureCollabTables(env.DB)) {
+    await env.DB.prepare("DELETE FROM nexus_group_messages WHERE thread_id = ? AND project_id = ?").bind(threadId, projectId).run().catch(() => {});
+    await env.DB.prepare("DELETE FROM nexus_group_threads WHERE id = ? AND project_id = ?").bind(threadId, projectId).run().catch(() => {});
+  } else {
+    await env.KV.delete(`grp_msgs:${threadId}`).catch(() => {});
+    await removeFromIndex(env.KV, `grp_threads:${projectId}`, threadId, "id");
+  }
+  return jsonRes({ success: true, action: "group_thread_delete", projectId, threadId, schemaVersion: 2 });
+}
+
+export async function handleProjectRename(env, auth, body) {
+  if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const projectId = String(body.projectId || body.id || "").trim();
+  const name = sanitizeText(body.name || body.title || "", 80);
+  if (!projectId || !name) return errRes("PARAMS_REQUIRED", "projectId and name required", 400);
+  const access = await getSharedProjectAndRole(env, projectId, auth.userId);
+  if (!access || access.role !== "owner") return errRes("OWNER_ONLY", "Only group owner can rename", 403);
+  const now = nowIso();
+  if (await ensureCollabTables(env.DB)) {
+    await env.DB.prepare("UPDATE nexus_shared_projects SET name = ?, updated_at = ? WHERE id = ?").bind(name, now, projectId).run().catch(() => {});
+  } else if (access.project) {
+    access.project.name = name;
+    access.project.updatedAt = now;
+    await env.KV.put(`shared_proj:${projectId}`, JSON.stringify(access.project));
+  }
+  return jsonRes({ success: true, action: "project_rename", projectId, name, schemaVersion: 2 });
+}
+
+export async function handleProjectDelete(env, auth, body) {
+  if (!userOk(auth)) return errRes("USER_REQUIRED", "Valid X-User-ID required", 401);
+  const projectId = String(body.projectId || body.id || "").trim();
+  if (!projectId) return errRes("PARAMS_REQUIRED", "projectId required", 400);
+  const access = await getSharedProjectAndRole(env, projectId, auth.userId);
+  if (!access || access.role !== "owner") return errRes("OWNER_ONLY", "Only group owner can delete this group", 403);
+  if (await ensureCollabTables(env.DB)) {
+    const membersRes = await env.DB.prepare("SELECT user_id FROM nexus_project_members WHERE project_id = ?").bind(projectId).all().catch(() => ({ results: [] }));
+    await env.DB.prepare("DELETE FROM nexus_group_messages WHERE project_id = ?").bind(projectId).run().catch(() => {});
+    await env.DB.prepare("DELETE FROM nexus_group_threads WHERE project_id = ?").bind(projectId).run().catch(() => {});
+    await env.DB.prepare("DELETE FROM nexus_project_members WHERE project_id = ?").bind(projectId).run().catch(() => {});
+    await env.DB.prepare("DELETE FROM nexus_shared_projects WHERE id = ?").bind(projectId).run().catch(() => {});
+    for (const r of (membersRes?.results || [])) {
+      if (r?.user_id) await removeFromIndex(env.KV, `shared_projects:user:${r.user_id}`, projectId, "id").catch(() => {});
+    }
+  } else {
+    const sp = access.project || {};
+    for (const m of (sp.members || [])) {
+      const uidStr = m.userId || m.user_id;
+      if (uidStr) await removeFromIndex(env.KV, `shared_projects:user:${uidStr}`, projectId, "id").catch(() => {});
+    }
+    await env.KV.delete(`shared_proj:${projectId}`).catch(() => {});
+    await env.KV.delete(`grp_threads:${projectId}`).catch(() => {});
+  }
+  await removeFromIndex(env.KV, `shared_projects:user:${auth.userId}`, projectId, "id").catch(() => {});
+  return jsonRes({ success: true, action: "project_delete", projectId, deleted: true, schemaVersion: 2 });
 }
 
 export async function handleProjectMemberRole(env, auth, body) {
@@ -491,11 +612,31 @@ export async function handleGroupThreadMessages(env, auth, body) {
   const threadId = String(body.threadId || "").trim();
   const access = await getSharedProjectAndRole(env, projectId, auth.userId);
   if (!access || !access.role) return errRes("FORBIDDEN", "Project membership required", 403);
+  let rawMsgs = [];
   if (await ensureCollabTables(env.DB)) {
-    const res = await env.DB.prepare("SELECT id, thread_id, user_id, sender_name, role, content, created_at FROM nexus_group_messages WHERE thread_id = ? AND project_id = ? ORDER BY created_at ASC LIMIT 100").bind(threadId, projectId).all().catch(() => ({ results: [] }));
-    return jsonRes({ success: true, action: "group_thread_messages", messages: res?.results || [], schemaVersion: 2 });
+    const res = await env.DB.prepare("SELECT id, thread_id, user_id, sender_name, role, content, created_at FROM nexus_group_messages WHERE thread_id = ? AND project_id = ? ORDER BY created_at ASC LIMIT 120").bind(threadId, projectId).all().catch(() => ({ results: [] }));
+    rawMsgs = res?.results || [];
+  } else {
+    rawMsgs = await readIndex(env.KV, `grp_msgs:${threadId}`);
   }
-  const messages = await readIndex(env.KV, `grp_msgs:${threadId}`);
+  const uids = rawMsgs.map((m) => m.user_id || m.userId).filter((id) => id && id !== "nexus-ai");
+  const profiles = await resolveUserProfiles(env, uids);
+  const messages = rawMsgs.map((m) => {
+    const uidStr = String(m.user_id || m.userId || "");
+    const isAi = m.role === "assistant" || uidStr === "nexus-ai";
+    const prof = profiles.get(uidStr);
+    const resolvedName = isAi
+      ? "NEXUS"
+      : (prof?.displayName || prettyFallbackName(uidStr, m.sender_name || m.senderName));
+    return {
+      ...m,
+      user_id: uidStr,
+      userId: uidStr,
+      sender_name: resolvedName,
+      senderName: resolvedName,
+      avatarUrl: isAi ? "" : (prof?.avatarUrl || "")
+    };
+  });
   return jsonRes({ success: true, action: "group_thread_messages", messages, schemaVersion: 2 });
 }
 
@@ -508,14 +649,26 @@ export async function handleGroupThreadSend(env, auth, body, deps) {
   const access = await getSharedProjectAndRole(env, projectId, auth.userId);
   if (!access || !["owner", "editor"].includes(access.role)) return errRes("FORBIDDEN", "Editor or owner access required", 403);
 
-  const senderName = sanitizeText(body.senderName || auth.userId, 48);
+  const profMap = await resolveUserProfiles(env, [auth.userId]);
+  const myProf = profMap.get(String(auth.userId));
+  const reqName = sanitizeText(body.senderName || "", 48);
+  const senderName = (reqName && reqName !== auth.userId && !/^usr_[a-z0-9_-]{8,}$/i.test(reqName))
+    ? reqName
+    : (myProf?.displayName || prettyFallbackName(auth.userId, reqName));
   const now = nowIso();
-  const userMsg = { id: uid("gm"), threadId, projectId, userId: auth.userId, senderName, role: "user", content, createdAt: now };
+  const userMsg = {
+    id: uid("gm"), threadId, projectId,
+    userId: auth.userId, user_id: auth.userId,
+    senderName, sender_name: senderName,
+    avatarUrl: myProf?.avatarUrl || "",
+    role: "user", content, createdAt: now, created_at: now
+  };
 
   let history = [];
   const useDb = await ensureCollabTables(env.DB);
   if (useDb) {
     await env.DB.prepare("INSERT INTO nexus_group_messages (id, thread_id, project_id, user_id, sender_name, role, content, meta_json, created_at) VALUES (?, ?, ?, ?, ?, 'user', ?, '{}', ?)").bind(userMsg.id, threadId, projectId, auth.userId, senderName, content, now).run();
+    await env.DB.prepare("UPDATE nexus_group_threads SET updated_at = ? WHERE id = ?").bind(now, threadId).run().catch(() => {});
     const res = await env.DB.prepare("SELECT sender_name, role, content FROM nexus_group_messages WHERE thread_id = ? AND project_id = ? ORDER BY created_at DESC LIMIT 20").bind(threadId, projectId).all().catch(() => ({ results: [] }));
     history = (res?.results || []).reverse();
   } else {
@@ -525,28 +678,106 @@ export async function handleGroupThreadSend(env, auth, body, deps) {
     history = next.slice(-20).map((m) => ({ sender_name: m.senderName, role: m.role, content: m.content }));
   }
 
-  let aiMsg = null;
   const settings = await getGroupSettings(env, projectId);
   const mentionsAi = /@nexus\b/i.test(content);
   const shouldInvokeAi = body.invokeAi === true || (body.invokeAi !== false && (settings.aiAutoReply !== false || mentionsAi));
-  if (shouldInvokeAi) {
+
+  const buildPrompt = () => {
     const proj = access.project;
     const docsText = (proj?.docs || []).slice(-6).map((d) => `### ${d.title}\n${String(d.content || "").slice(0, 1200)}`).join("\n\n");
     const memHist = settings.memoryEnabled === false ? history.slice(-1) : history;
     const transcript = memHist.map((m) => `${m.role === "assistant" ? "NEXUS" : m.sender_name}: ${String(m.content || "").slice(0, 600)}`).join("\n");
     const styleNote = settings.defaultStyle && settings.defaultStyle !== "normal" ? `Preferred style: ${settings.defaultStyle}.` : "";
-    const prompt = `You are collaborating inside a shared project group chat: "${proj?.name || projectId}".\n${styleNote}\n${proj?.instructions ? `Project instructions:\n${proj.instructions}\n` : ""}${docsText ? `\nProject docs:\n${docsText}\n` : ""}\nConversation (multi-user — keep track of who said what):\n${transcript}\n\nRespond helpfully to the latest message by ${senderName}.`;
-    const aiOut = await deps.runLLM(prompt, [{ role: "user", content: prompt }], { webSearch: false, priority: "quality" });
-    const aiText = String(aiOut?.response || "");
+    return `You are collaborating inside a shared project group chat: "${proj?.name || projectId}".\n${styleNote}\n${proj?.instructions ? `Project instructions:\n${proj.instructions}\n` : ""}${docsText ? `\nProject docs:\n${docsText}\n` : ""}\nConversation (multi-user — keep track of who said what):\n${transcript}\n\nRespond helpfully to the latest message by ${senderName}.`;
+  };
+
+  const persistAiMsg = async (aiText, modelName) => {
     const aiNow = nowIso();
-    aiMsg = { id: uid("gm"), threadId, projectId, userId: "nexus-ai", senderName: "NEXUS", role: "assistant", content: aiText, model: aiOut?.model || "auto", createdAt: aiNow };
+    const msg = {
+      id: uid("gm"), threadId, projectId,
+      userId: "nexus-ai", user_id: "nexus-ai",
+      senderName: "NEXUS", sender_name: "NEXUS",
+      role: "assistant", content: aiText, model: modelName || "auto",
+      createdAt: aiNow, created_at: aiNow
+    };
     if (useDb) {
-      await env.DB.prepare("INSERT INTO nexus_group_messages (id, thread_id, project_id, user_id, sender_name, role, content, meta_json, created_at) VALUES (?, ?, ?, 'nexus-ai', 'NEXUS', 'assistant', ?, ?, ?)").bind(aiMsg.id, threadId, projectId, aiText, JSON.stringify({ model: aiMsg.model }), aiNow).run();
+      await env.DB.prepare("INSERT INTO nexus_group_messages (id, thread_id, project_id, user_id, sender_name, role, content, meta_json, created_at) VALUES (?, ?, ?, 'nexus-ai', 'NEXUS', 'assistant', ?, ?, ?)").bind(msg.id, threadId, projectId, aiText, JSON.stringify({ model: msg.model }), aiNow).run();
       await env.DB.prepare("UPDATE nexus_group_threads SET updated_at = ? WHERE id = ?").bind(aiNow, threadId).run();
     } else {
       const prev2 = await readIndex(env.KV, `grp_msgs:${threadId}`);
-      await env.KV.put(`grp_msgs:${threadId}`, JSON.stringify([...prev2, aiMsg].slice(-80)));
+      await env.KV.put(`grp_msgs:${threadId}`, JSON.stringify([...prev2, msg].slice(-80)));
     }
+    return msg;
+  };
+
+  // Real-time SSE streaming mode for Group Chat
+  if (body.stream === true) {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream({
+      async start(controller) {
+        const sendEvt = (payload) => {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+        };
+        try {
+          sendEvt({ type: "user_message", message: userMsg });
+          if (!shouldInvokeAi) {
+            sendEvt({ type: "done", userMessage: userMsg, assistantMessage: null, aiTriggered: false });
+            controller.close();
+            return;
+          }
+          const prompt = buildPrompt();
+          let fullText = "";
+          let usedModel = "auto";
+          if (typeof deps.streamLLM === "function") {
+            try {
+              const gen = deps.streamLLM([{ role: "user", content: prompt }], prompt, { webSearch: false, priority: "quality" });
+              for await (const part of gen) {
+                if (typeof part === "string" && part) {
+                  fullText += part;
+                  sendEvt({ type: "delta", text: part });
+                } else if (part && typeof part === "object") {
+                  const chunk = part.text || part.delta || part.content || "";
+                  if (part.model) usedModel = String(part.model);
+                  if (chunk) {
+                    fullText += chunk;
+                    sendEvt({ type: "delta", text: chunk });
+                  }
+                }
+              }
+            } catch {}
+          }
+          if (!fullText.trim()) {
+            const aiOut = await deps.runLLM(prompt, [{ role: "user", content: prompt }], { webSearch: false, priority: "quality" });
+            fullText = String(aiOut?.response || "");
+            usedModel = aiOut?.model || usedModel;
+            if (fullText) sendEvt({ type: "delta", text: fullText });
+          }
+          const aiMsg = await persistAiMsg(fullText, usedModel);
+          sendEvt({ type: "done", userMessage: userMsg, assistantMessage: aiMsg, aiTriggered: true });
+        } catch (err) {
+          sendEvt({ type: "error", error: String(err?.message || err || "Stream failed") });
+        } finally {
+          controller.close();
+        }
+      }
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        "Connection": "keep-alive",
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Headers": "Content-Type, Authorization, X-User-ID, X-API-Key, X-Session-ID"
+      }
+    });
+  }
+
+  let aiMsg = null;
+  if (shouldInvokeAi) {
+    const prompt = buildPrompt();
+    const aiOut = await deps.runLLM(prompt, [{ role: "user", content: prompt }], { webSearch: false, priority: "quality" });
+    aiMsg = await persistAiMsg(String(aiOut?.response || ""), aiOut?.model || "auto");
   }
   return jsonRes({ success: true, action: "group_thread_send", userMessage: userMsg, assistantMessage: aiMsg, aiTriggered: Boolean(aiMsg), response: aiMsg?.content || "", schemaVersion: 2 });
 }

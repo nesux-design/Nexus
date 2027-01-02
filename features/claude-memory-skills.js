@@ -277,44 +277,77 @@ export function mergeOrUpdateMemory(existingList, newEntry, maxKeep = 200) {
 /** Expanded natural Hinglish + English deterministic fact extractor (zero LLM latency). */
 export function extractNaturalFactCandidates(message) {
   const raw = String(message || "").trim();
-  if (!raw || raw.length < 6 || raw.length > 360) return [];
+  if (!raw || raw.length < 5 || raw.length > 600) return [];
   const looksLikeQuestion = /[?？]\s*$/.test(raw) || /^(?:kya|what|who|kaun|where|kahan|when|kab|why|kyon|how|kaise|do you remember|yaad hai|batao|tell me)\b/i.test(raw);
-  const explicitMatch = raw.match(/\b(?:remember(?:\s+that)?|yaad\s*rakh(?:na|o)?(?:\s+ki)?|note\s+that|save\s+(?:this\s+)?(?:to\s+)?memory)\s*[:,\-]?\s*(.+)$/i);
+  const explicitMatch = raw.match(/\b(?:remember(?:\s+that)?|yaad\s*rakh(?:na|o)?(?:\s+ki)?|note\s+that|save\s+(?:this\s+)?(?:to\s+)?memory|hamesha\s+yaad\s+rakh(?:na|o)?)\s*[:,\-]?\s*(.+)$/i);
   if (explicitMatch && explicitMatch[1] && explicitMatch[1].trim().length >= 4 && !/[?？]\s*$/.test(explicitMatch[1])) {
     return [{ fact: explicitMatch[1].replace(/[.!]+$/, "").trim(), source: "explicit" }];
   }
   if (looksLikeQuestion) return [];
 
-  const clauses = raw.split(/[\n;]|(?<=[.!])\s+/).map((c) => c.trim()).filter((c) => c.length >= 6 && c.length <= 220);
+  const clauses = raw.split(/[\n;]|(?<=[.!])\s+/).map((c) => c.trim()).filter((c) => c.length >= 5 && c.length <= 260);
   const patterns = [
-    /\b(?:mere|meri|mera)\s+(?:father|papa|dad|pitaji|mother|mummy|mom|mataji|brother|bhai|sister|behen|didi|wife|patni|husband|pati|friend|dost|naam|name|college|school|birthday|city|shehar)\b/i,
-    /\bmy\s+(?:father|dad|mother|mom|brother|sister|wife|husband|friend|name|birthday|city|college|school|university|company|job|role|fav(?:ou?rite)?\s+\w+)(?:'s\s+name)?\s+(?:is|are)\b/i,
-    /\b(?:i\s+(?:now\s+)?live\s+in|i\s+(?:just\s+)?(?:moved|shifted|relocated)\s+to|currently\s+(?:based\s+|living\s+)?in|ab\s+(?:main|mai)\s+\S+\s+m(?:e|ein)\s+reht[ai]|(?:main|mai)\s+\S+\s+m(?:e|ein)\s+reht[ai])\b/i,
-    /\b(?:i\s+work\s+(?:at|as)|i\s+joined|i\s+study\s+(?:at|in\s+class)|i\s+am\s+(?:a|an)\s+(?:student|founder|developer|engineer|designer|creator|writer|teacher|doctor)|i'm\s+(?:building|working\s+on|preparing\s+for))\b/i,
-    /\b(?:always\s+reply\s+in|prefer\s+(?:replies\s+in|hinglish|hindi|english|concise|bullet|typescript|python|kotlin|react|dark\s+mode|light\s+mode)|call\s+me\s+[a-z]+)/i,
-    /\b(?:mera\s+goal\s+hai|my\s+goal\s+is|i\s+want\s+to\s+learn|main\s+\S+\s+(?:seekh|bna|bana)\s+raha)\b/i
+    /\b(?:mere|meri|mera|hamare|hamari)\s+(?:father|papa|dad|pitaji|mother|mummy|mom|mataji|brother|bhai|sister|behen|didi|wife|patni|husband|pati|friend|dost|girlfriend|boyfriend|partner|naam|name|nickname|college|school|university|branch|course|birthday|bday|city|shehar|gaon|home|project|app|startup|company|kaam|job|laptop|phone|stack|language|hobby|passion)\b/i,
+    /\bmy\s+(?:father|dad|mother|mom|brother|sister|wife|husband|partner|friend|name|nickname|birthday|city|hometown|college|school|university|major|company|job|role|project|app|startup|stack|phone|laptop|hobby|fav(?:ou?rite)?\s+\w+)(?:'s\s+name)?\s+(?:is|are|was)\b/i,
+    /\b(?:i\s+(?:now\s+)?live\s+in|i\s+(?:just\s+)?(?:moved|shifted|relocated)\s+to|i\s+am\s+from|i'm\s+from|currently\s+(?:based\s+|living\s+)?in|ab\s+(?:main|mai)\s+\S+\s+m(?:e|ein)\s+reht[ai]|(?:main|mai)\s+\S+\s+(?:se\s+hu|se\s+hoon|m(?:e|ein)\s+reht[ai]))\b/i,
+    /\b(?:i\s+work\s+(?:at|as|on)|i\s+joined|i\s+study\s+(?:at|in)|i\s+am\s+(?:a|an)\s+(?:student|founder|developer|engineer|designer|creator|writer|teacher|doctor|freelancer|hacker|gamer)|i'm\s+(?:a|an|building|working\s+on|preparing\s+for|learning)|(?:main|mai)\s+(?:ek\s+)?(?:student|developer|engineer|designer|founder|coder)\s+(?:hu|hoon))\b/i,
+    /\b(?:always\s+reply\s+in|hamesha\s+(?:hinglish|hindi|english|short|detail)|prefer\s+(?:replies\s+in|hinglish|hindi|english|concise|bullet|typescript|python|kotlin|react|next|flutter|dark\s+mode|light\s+mode)|call\s+me\s+[a-z0-9_\-]+|mujhe\s+[a-z0-9_\-]+\s+(?:bulao|bolna|kahna))\b/i,
+    /\b(?:mera\s+goal\s+hai|my\s+goal\s+is|i\s+want\s+to\s+(?:learn|build|become)|(?:main|mai)\s+.{2,40}\s+(?:seekh|bna|bana|kar)\s+raha|i\s+(?:love|like|enjoy|hate|dislike)\s+(?:coding|building|playing|watching|eating|listening|reading|cricket|football|anime|music|gaming|design))\b/i
   ];
   const out = [];
   const seen = new Set();
   for (const c of clauses) {
     if (/[?？]\s*$/.test(c)) continue;
     if (patterns.some((re) => re.test(c))) {
-      const cleaned = c.replace(/^(?:actually|btw|by the way|waise|aur|also|so)[,\s]+/i, "").replace(/[.!]+$/, "").trim();
+      const cleaned = c.replace(/^(?:actually|btw|by the way|waise|aur|also|so|haan|sun|bro|bhai)[,\s]+/i, "").replace(/[.!]+$/, "").trim();
       const k = cleaned.toLowerCase();
-      if (cleaned.length >= 6 && !seen.has(k)) {
+      if (cleaned.length >= 5 && !seen.has(k)) {
         seen.add(k);
         out.push({ fact: cleaned, source: "auto" });
       }
     }
-    if (out.length >= 3) break;
+    if (out.length >= 4) break;
   }
   return out;
 }
 
-const CORE_SLOTS = new Set(["profile:name", "profile:city", "profile:role", "pref:reply_language"]);
+const CORE_SLOTS = new Set([
+  "profile:name", "profile:nickname", "profile:city", "profile:role",
+  "profile:workplace", "profile:education", "profile:birthday",
+  "pref:reply_language", "pref:coding_lang"
+]);
 
-/** Hybrid ranking for active memories: pinned + Vectorize semantic + lexical + core slots + recency. */
-export function rankMemoriesForQuery(rawMemories, settings, query = "", vectorHits = [], cap = 24) {
+/** Bilingual Hinglish <-> English expansion so Hindi/Hinglish queries match English facts & vice versa. */
+const BILINGUAL_SYNONYMS = [
+  ["naam", "name", "nickname", "call"],
+  ["papa", "pitaji", "father", "dad"],
+  ["mummy", "mataji", "mother", "mom"],
+  ["bhai", "brother", "behen", "didi", "sister"],
+  ["dost", "friend", "friends"],
+  ["shehar", "gaon", "city", "live", "lives", "living", "rehta", "rehti", "from", "location"],
+  ["kaam", "job", "work", "company", "role", "startup", "office"],
+  ["padhai", "college", "school", "university", "study", "student", "exam", "course"],
+  ["bday", "birthday", "janamdin", "born", "age", "umar"],
+  ["pasand", "favorite", "favourite", "like", "love", "hobby", "prefer"],
+  ["project", "app", "website", "build", "building", "banaya", "bana", "repo", "github", "nexus"],
+  ["language", "bhasha", "hinglish", "hindi", "english", "reply", "tone"],
+  ["goal", "target", "dream", "sapna", "plan", "seekhna", "learn"]
+];
+
+function expandBilingualQuery(q) {
+  const low = String(q || "").toLowerCase();
+  if (!low) return "";
+  const extra = new Set();
+  for (const group of BILINGUAL_SYNONYMS) {
+    if (group.some((w) => low.includes(w))) {
+      for (const w of group) extra.add(w);
+    }
+  }
+  return extra.size ? `${low} ${Array.from(extra).join(" ")}` : low;
+}
+
+/** God-Level Hybrid ranking: pinned + core + relations + bilingual lexical + Vectorize + guaranteed recall floor. */
+export function rankMemoriesForQuery(rawMemories, settings, query = "", vectorHits = [], cap = 28) {
   if (settings && settings.enabled === false) return [];
   const arr = Array.isArray(rawMemories) ? rawMemories : [];
   const active = arr.filter((m) => m && !m.paused && (m.fact || typeof m === "string"))
@@ -331,48 +364,81 @@ export function rankMemoriesForQuery(rawMemories, settings, query = "", vectorHi
   }
 
   const q = String(query || "").trim();
+  const qExpanded = q ? expandBilingualQuery(q) : "";
+  const isMemoryMetaQuery = /\b(remember|yaad|about me|mere baare|know about|kya pata|memory|profile|who am i|main kaun)\b/i.test(q);
   const nowMs = Date.now();
+
   const scored = active.map((m, idx) => {
     const factStr = String(m.fact || "");
     const slot = m.slotKey || extractMemorySlot(factStr);
+    const isCore = Boolean(
+      slot && (CORE_SLOTS.has(slot) || slot.startsWith("relation:") || slot.startsWith("profile:") || slot.startsWith("pref:"))
+    );
     let score = 0;
     let vectorScore = 0;
     let lexical = 0;
-    if (m.pinned) score += 3.5;
-    if (slot && CORE_SLOTS.has(slot)) score += 1.25;
+    if (m.pinned) score += 4.0;
+    if (isCore) score += 1.6;
+    if (m.category === "profile" || m.category === "preference" || m.category === "project") score += 0.55;
     if (m.id && vecById.has(String(m.id))) {
       vectorScore = vecById.get(String(m.id));
-      score += 2.6 * vectorScore;
-    }
-    else if (vecTexts.length) {
+      score += 2.8 * vectorScore;
+    } else if (vecTexts.length) {
       const fLow = factStr.toLowerCase().slice(0, 60);
       const hit = vecTexts.find((vt) => vt.text.includes(fLow) || fLow.includes(vt.text.slice(0, 40)));
       if (hit) {
         vectorScore = hit.score;
-        score += 2.0 * hit.score;
+        score += 2.2 * hit.score;
       }
     }
-    if (q) {
-      lexical = lexicalScore(q, `${factStr} ${m.category || ""}`);
-      if (lexical > 0) score += Math.min(lexical * 0.8, 3.0);
+    if (qExpanded) {
+      lexical = Math.max(
+        lexicalScore(q, `${factStr} ${m.category || ""}`),
+        lexicalScore(qExpanded, `${factStr} ${m.category || ""}`)
+      );
+      if (lexical > 0) score += Math.min(lexical * 1.15, 3.5);
     }
     const ts = Date.parse(m.updatedAt || m.savedAt || "") || 0;
     if (ts > 0) {
       const ageDays = Math.max(0, (nowMs - ts) / 86400000);
-      score += Math.max(0, 0.65 * (1 - ageDays / 45));
+      score += Math.max(0, 0.75 * (1 - ageDays / 90));
     }
-    if (m.source === "explicit") score += 0.35;
-    return { m, score, idx, vectorScore, lexical };
+    if (m.source === "explicit") score += 0.5;
+    return { m, score, idx, vectorScore, lexical, isCore };
   });
 
   scored.sort((a, b) => (b.m.pinned ? 1 : 0) - (a.m.pinned ? 1 : 0) || b.score - a.score || b.idx - a.idx);
-  const relevant = q
-    ? scored.filter(({ m, vectorScore, lexical }) => {
-      const slot = m.slotKey || extractMemorySlot(m.fact || "");
-      return !!m.pinned || CORE_SLOTS.has(slot) || vectorScore >= 0.55 || lexical >= 0.42;
-    })
-    : scored;
-  return relevant.slice(0, cap).map((s) => s.m);
+
+  // If vault is small/medium (<= 24) OR user asks "what do you remember about me", inject ALL active memories (up to cap)
+  if (!q || isMemoryMetaQuery || active.length <= Math.min(cap, 24)) {
+    return scored.slice(0, cap).map((s) => s.m);
+  }
+
+  // Otherwise take all high-relevance hits + guaranteed recall floor of top-ranked/recent memories
+  const picked = [];
+  const seen = new Set();
+  for (const item of scored) {
+    if (item.m.pinned || item.isCore || item.vectorScore >= 0.30 || item.lexical >= 0.16) {
+      const key = item.m.id || item.m.fact;
+      if (!seen.has(key)) {
+        seen.add(key);
+        picked.push(item.m);
+      }
+    }
+    if (picked.length >= cap) break;
+  }
+  const minFloor = Math.min(cap, Math.min(active.length, 20));
+  if (picked.length < minFloor) {
+    for (const item of scored) {
+      const key = item.m.id || item.m.fact;
+      if (!seen.has(key)) {
+        seen.add(key);
+        picked.push(item.m);
+      }
+      if (picked.length >= minFloor) break;
+    }
+  }
+  return picked.slice(0, cap);
 }
 
 /** Generic chat context may recall durable user facts, never prior chat transcripts. */
@@ -396,11 +462,11 @@ export async function extractFactsWithLLMBackground(env, userId, userMessage, as
   try {
     if (!env?.KV || !userId || userId === "anonymous" || !deps?.runLLM) return { saved: 0 };
     const msg = String(userMessage || "").trim();
-    if (msg.length < 18 || msg.length > 1500) return { saved: 0 };
+    if (msg.length < 10 || msg.length > 1800) return { saved: 0 };
     // Skip code dumps, pure math, questions without personal info
     if (/```/.test(msg)) return { saved: 0 };
-    if (/[?？]\s*$/.test(msg) && !/\b(i |my |mera|meri|mere|main |i'm |actually |moved )\b/i.test(msg)) return { saved: 0 };
-    if (!/\b(i |i'm|i've|my |me |mine|main |mai |mera|meri|mere|mujhe|hum|hamara|actually|prefer|always|never|live|moved|shifted|work|study|build|building|project|goal|exam|college|school|company|role|founder|developer|designer|student|name|father|mother|papa|mummy|birthday|favourite|favorite|pasand)\b/i.test(msg)) {
+    if (/[?？]\s*$/.test(msg) && !/\b(i |my |mera|meri|mere|main |mai |i'm |actually |moved |yaad )\b/i.test(msg)) return { saved: 0 };
+    if (!/\b(i |i'm|i've|my |me |mine|main |mai |mera|meri|mere|mujhe|hum|hamara|actually|prefer|always|never|live|moved|shifted|work|study|build|building|project|app|repo|goal|exam|college|school|company|role|founder|developer|designer|student|name|naam|nickname|father|mother|papa|mummy|bhai|sister|friend|dost|birthday|bday|favourite|favorite|pasand|hobby|phone|laptop|termux|android|github|yaad|remember|call me)\b/i.test(msg)) {
       return { saved: 0 };
     }
     const settings = await getMemorySettings(env, userId);
@@ -413,10 +479,10 @@ ${existing.slice(-20).map((m) => "- " + m.fact).join("\n") || "(none)"}
 
 User message: "${msg.slice(0, 800)}"
 Return ONLY valid JSON: {"facts":[{"fact":"short third-person or first-person durable fact","category":"profile|preference|project|goal|fact"}]}
-Return {"facts":[]} if nothing durable was stated. Max 2 facts.`;
+Return {"facts":[]} if nothing durable was stated. Max 4 facts.`;
     const out = await deps.runLLM(prompt, [{ role: "user", content: prompt }], { webSearch: false, priority: "speed" });
     const parsed = safeParseJson(out?.response, { facts: [] }) || {};
-    const cands = Array.isArray(parsed.facts) ? parsed.facts.slice(0, 2) : [];
+    const cands = Array.isArray(parsed.facts) ? parsed.facts.slice(0, 4) : [];
     if (!cands.length) return { saved: 0 };
 
     return await withMemoryWriteLock(userId, async () => {

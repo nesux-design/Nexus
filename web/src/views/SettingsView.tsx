@@ -47,6 +47,8 @@ interface Props {
   onOpenAuth?: () => void;
   onAuthUserUpdated?: (user: AuthUser) => void;
   onSignOut?: () => void;
+  isModal?: boolean;
+  onClose?: () => void;
 }
 
 const CATEGORIES: Array<{ id: SettingsTab; group: SettingsGroup; label: string; icon: any; keywords: string }> = [
@@ -198,7 +200,7 @@ function SettingRow({ title, desc, children }: { title: string; desc?: string; c
 
 export function SettingsView({
   prefs, updatePrefs, quota, onRefreshQuota, chats, onClearLocalChats, sessionId, toast,
-  authUser = null, authConfig = null, initialTab = null, clearInitialTab, onOpenAuth, onAuthUserUpdated, onSignOut
+  authUser = null, authConfig = null, initialTab = null, clearInitialTab, onOpenAuth, onAuthUserUpdated, onSignOut, isModal = false, onClose
 }: Props) {
   const [tab, setTab] = useState<SettingsTab>(() => mapInitialTab(initialTab));
   const [filter, setFilter] = useState("");
@@ -449,19 +451,26 @@ export function SettingsView({
   const isDarkTheme = prefs.theme === "obsidian" || prefs.theme === "oled" || prefs.theme === "slate";
 
   return (
-    <div className="nx-page">
-      <div className="nx-page-inner" style={{ maxWidth: 1120 }}>
-        <div className="nx-page-header">
-          <div>
-            <h1 className="nx-page-title">Settings</h1>
-            <p className="nx-page-desc">Organized workspace control center — preferences, cloud-synced personalization, memory, credential vault &amp; billing.</p>
+    <div className={isModal ? "nx-ppx-settings-modal" : "nx-page"}>
+      <div className={isModal ? "nx-ppx-settings-inner" : "nx-page-inner"} style={isModal ? undefined : { maxWidth: 1120 }}>
+        {!isModal && (
+          <div className="nx-page-header">
+            <div>
+              <h1 className="nx-page-title">Settings</h1>
+              <p className="nx-page-desc">Organized workspace control center — preferences, cloud-synced personalization, memory, credential vault &amp; billing.</p>
+            </div>
+            <span className="nx-badge ok">Auto-saved</span>
           </div>
-          <span className="nx-badge ok">Auto-saved</span>
-        </div>
+        )}
+        {isModal && onClose && (
+          <button type="button" className="nx-ppx-modal-close" onClick={onClose} aria-label="Close settings" title="Close (Esc)">
+            <X size={16} />
+          </button>
+        )}
 
-        <div className="nx-settings-layout">
+        <div className={isModal ? "nx-ppx-settings-grid" : "nx-settings-layout"}>
           {/* Left Grouped Category Rail */}
-          <aside className="nx-settings-rail">
+          <aside className={isModal ? "nx-ppx-set-rail" : "nx-settings-rail"}>
             <div className="nx-row-nowrap" style={{ position: "relative" }}>
               <Search size={13} style={{ position: "absolute", left: 10, color: "var(--text-muted)", pointerEvents: "none" }} />
               <input
@@ -497,7 +506,7 @@ export function SettingsView({
           </aside>
 
           {/* Right Settings Content */}
-          <div className="nx-settings-body" key={tab}>
+          <div className={isModal ? "nx-ppx-set-pane" : "nx-settings-body"} key={tab}>
             {tab === "account" && (
               <AccountPanel
                 authUser={authUser}

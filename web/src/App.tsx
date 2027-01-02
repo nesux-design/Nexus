@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Bot, Check, CheckSquare, Compass, Cpu, Download, EyeOff, FolderOpen, Headphones, LogIn, LogOut, MessageSquare,
-  Moon, MoreHorizontal, PanelLeft, Pencil, Pin, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Sun, TerminalSquare, Trash2, UserCheck, Users, Wrench, X
+  Bell, Bot, Check, CheckSquare, ChevronDown, ChevronRight, Compass, Cpu, Download, EyeOff, FolderOpen, Headphones, LogIn, LogOut, MessageSquare,
+  Moon, MoreHorizontal, PanelLeft, Pencil, Pin, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Sparkles, Sun, TerminalSquare, Trash2, UserCheck, Users, Wrench, X, Zap
 } from "lucide-react";
 import { api, downloadTextFile, loadCredentials, loadLocalChats, saveLocalChats, uid } from "./lib/api";
 import {
@@ -51,7 +51,21 @@ const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: any }> = [
   { id: "studio", label: "Voice & Studio", icon: Headphones },
   { id: "terminal", label: "Terminal", icon: TerminalSquare },
   { id: "lab", label: "Apex Lab", icon: Wrench },
-  { id: "connect", label: "Connect", icon: Plug }
+  { id: "connect", label: "Plugins", icon: Plug }
+];
+
+const PRIMARY_NAV: Array<{ id: NavSection; label: string; icon: any }> = [
+  { id: "automate", label: "Automations", icon: Zap },
+  { id: "library", label: "Artifacts", icon: FolderOpen },
+  { id: "connect", label: "Plugins", icon: Plug }
+];
+
+const MORE_NAV: Array<{ id: NavSection; label: string; icon: any }> = [
+  { id: "agent", label: "NEXUS Agent", icon: AgentComputerIcon },
+  { id: "discover", label: "Discover", icon: Compass },
+  { id: "studio", label: "Voice & Studio", icon: Headphones },
+  { id: "terminal", label: "Terminal", icon: TerminalSquare },
+  { id: "lab", label: "Apex Lab", icon: Wrench }
 ];
 
 const TITLES: Record<NavSection, string> = {
@@ -75,6 +89,10 @@ export function App() {
   });
   const [section, setSection] = useState<NavSection>("chat");
   const [settingsInitTab, setSettingsInitTab] = useState<string | null>(null);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [plansModalOpen, setPlansModalOpen] = useState(false);
+  const [planAudience, setPlanAudience] = useState<"personal" | "team">("personal");
+  const [moreNavOpen, setMoreNavOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 900);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [chatSearch, setChatSearch] = useState("");
@@ -697,7 +715,20 @@ export function App() {
     startNewChat();
   };
 
+  const openSettingsModal = (tab?: string) => {
+    if (tab) setSettingsInitTab(tab);
+    setSettingsModalOpen(true);
+    setAcctMenuOpen(false);
+    if (window.innerWidth <= 900) setSidebarOpen(false);
+  };
+
   const navigate = (sec: NavSection) => {
+    if (sec === "settings") {
+      openSettingsModal();
+      return;
+    }
+    if (sec !== "chat") setActiveGroupChat(null);
+    if (MORE_NAV.some((item) => item.id === sec)) setMoreNavOpen(true);
     setSection(sec);
     if (window.innerWidth <= 900) setSidebarOpen(false);
   };
@@ -743,43 +774,69 @@ export function App() {
       <div className={`nx-mobile-backdrop${sidebarOpen ? " open" : ""}`} onClick={() => setSidebarOpen(false)} />
 
       <aside className={`nx-sidebar${sidebarOpen ? "" : " collapsed"}`}>
-        <div className="nx-sidebar-head">
+        <div className="nx-sidebar-head nx-ppx-sb-head">
           <button className="nx-brand" onClick={startNewChat}>
-            <NexusMark size={24} />
+            <NexusMark size={22} />
             <span>NEXUS</span>
-            <span className="nx-brand-dot">Apex</span>
           </button>
-          <button className="nx-icon-btn" title="Collapse sidebar" onClick={() => setSidebarOpen(false)}>
-            <PanelLeft size={16} />
-          </button>
-        </div>
-
-        <div className="nx-sidebar-actions">
-          <button className="nx-new-btn" onClick={startNewChat}>
-            <Plus size={15} />
-            <span>New chat</span>
-          </button>
-          <button className="nx-kbd-btn" onClick={() => setPaletteOpen(true)}>
-            <span className="nx-row-nowrap" style={{ gap: 8 }}>
-              <Search size={14} /> Search &amp; Tools
-            </span>
-            <span className="nx-kbd">Ctrl K</span>
-          </button>
+          <div className="nx-row-nowrap" style={{ gap: 2 }}>
+            <button className="nx-icon-btn" title="Notifications & Scheduled Search" onClick={() => openSettingsModal("notifications")}>
+              <Bell size={15} />
+            </button>
+            <button className="nx-icon-btn" title="Search & Command Palette (⌘K)" onClick={() => setPaletteOpen(true)}>
+              <Search size={15} />
+            </button>
+            <button className="nx-icon-btn" title="Collapse sidebar" onClick={() => setSidebarOpen(false)}>
+              <PanelLeft size={15} />
+            </button>
+          </div>
         </div>
 
         <div className="nx-sidebar-scroll">
-          <div className="nx-nav-group">
-            <div className="nx-nav-label">Workspace</div>
-            {NAV_ITEMS.map(({ id, label, icon: Icon }) => (
+          <div className="nx-nav-group nx-ppx-nav">
+            <button
+              className={`nx-nav-item nx-ppx-nav-item${section === "chat" && !activeGroupChat && messages.length === 0 ? " active" : ""}`}
+              onClick={startNewChat}
+            >
+              <Plus size={16} strokeWidth={1.9} />
+              <span>New chat</span>
+            </button>
+            {PRIMARY_NAV.map(({ id, label, icon: Icon }) => (
               <button
                 key={id}
-                className={`nx-nav-item${section === id ? " active" : ""}`}
+                className={`nx-nav-item nx-ppx-nav-item${section === id ? " active" : ""}`}
                 onClick={() => navigate(id)}
               >
-                <Icon size={16} strokeWidth={1.7} />
+                <Icon size={15} strokeWidth={1.75} />
                 <span>{label}</span>
               </button>
             ))}
+            <button
+              type="button"
+              className={`nx-nav-item nx-ppx-nav-item nx-ppx-more-btn${moreNavOpen ? " open" : ""}`}
+              onClick={() => setMoreNavOpen((v) => !v)}
+              aria-expanded={moreNavOpen}
+            >
+              <MoreHorizontal size={15} strokeWidth={1.75} />
+              <span>More</span>
+              <span className="nx-ppx-more-chev">
+                {moreNavOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              </span>
+            </button>
+            {moreNavOpen && (
+              <div className="nx-ppx-more-panel">
+                {MORE_NAV.map(({ id, label, icon: Icon }) => (
+                  <button
+                    key={id}
+                    className={`nx-nav-item nx-ppx-nav-sub${section === id ? " active" : ""}`}
+                    onClick={() => navigate(id)}
+                  >
+                    <Icon size={14} strokeWidth={1.7} />
+                    <span>{label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {(chats.length > 0 || authUser) && (
@@ -985,31 +1042,27 @@ export function App() {
           </div>
         </div>
 
-        <div className="nx-sidebar-foot">
-          <div className="nx-quota-mini" onClick={() => navigate("settings")} title="View usage & settings (⌘,)">
-            <div className="nx-quota-mini-top">
-              <span>{quota?.credits?.remaining ?? crTotal} credits left</span>
-              <span>{quota?.rolling5h ? `${quota.rolling5h.remaining} / 5h` : "20 / 5h"}</span>
-            </div>
-            <div className={`nx-progress${crPct > 80 ? " warn" : ""}`}>
-              <i style={{ width: `${crPct}%` }} />
-            </div>
-          </div>
-
+        <div className="nx-sidebar-foot nx-ppx-foot">
           <div className="nx-profile-wrap" ref={profileWrapRef}>
             {acctMenuOpen && (
               <div className="nx-acct-menu" role="menu">
                 <div className="nx-acct-menu-head">
                   <div className="nx-acct-menu-name">{displayName}</div>
                   <div className="nx-acct-menu-email">{authUser ? (authUser.email || authUser.id) : "Guest mode · Local only"}</div>
+                  <div className="nx-muted" style={{ fontSize: 11, marginTop: 4 }}>
+                    {quota?.credits?.remaining ?? crTotal} credits left · {quota?.rolling5h ? `${quota.rolling5h.remaining}/5h` : "20/5h"}
+                  </div>
                 </div>
                 {authUser ? (
                   <>
-                    <button className="nx-acct-menu-item" role="menuitem" onClick={openAccountSettings}>
+                    <button className="nx-acct-menu-item" role="menuitem" onClick={() => openSettingsModal("account")}>
                       <UserCheck size={14} /> Account &amp; Security
                     </button>
-                    <button className="nx-acct-menu-item" role="menuitem" onClick={() => { setAcctMenuOpen(false); navigate("settings"); }}>
+                    <button className="nx-acct-menu-item" role="menuitem" onClick={() => openSettingsModal("preferences")}>
                       <Settings size={14} /> Settings
+                    </button>
+                    <button className="nx-acct-menu-item" role="menuitem" onClick={() => { setAcctMenuOpen(false); toggleTheme(); }}>
+                      {isLight ? <Moon size={14} /> : <Sun size={14} />} {isLight ? "Dark theme" : "Light theme"}
                     </button>
                     <button className="nx-acct-menu-item danger" role="menuitem" onClick={() => void handleSignOut()}>
                       <LogOut size={14} /> Sign out
@@ -1020,32 +1073,34 @@ export function App() {
                     <button className="nx-acct-menu-item" role="menuitem" onClick={() => { setAcctMenuOpen(false); setShowAuthModal(true); }}>
                       <LogIn size={14} /> Sign in / Create account
                     </button>
-                    <button className="nx-acct-menu-item" role="menuitem" onClick={() => { setAcctMenuOpen(false); navigate("settings"); }}>
+                    <button className="nx-acct-menu-item" role="menuitem" onClick={() => openSettingsModal("preferences")}>
                       <Settings size={14} /> Settings
+                    </button>
+                    <button className="nx-acct-menu-item" role="menuitem" onClick={() => { setAcctMenuOpen(false); toggleTheme(); }}>
+                      {isLight ? <Moon size={14} /> : <Sun size={14} />} {isLight ? "Dark theme" : "Light theme"}
                     </button>
                   </>
                 )}
               </div>
             )}
-            <div className="nx-profile-row">
+            <div className="nx-ppx-user-bar">
               <button className="nx-user-btn" onClick={() => setAcctMenuOpen((v) => !v)} aria-expanded={acctMenuOpen}>
-                <div className="nx-avatar">
+                <div className="nx-avatar sm">
                   {authUser?.avatarUrl ? (
                     <img className="nx-avatar-img" src={authUser.avatarUrl} alt={displayName} />
                   ) : (
                     (displayName || "U").slice(0, 1).toUpperCase()
                   )}
                 </div>
-                <div className="nx-user-meta">
-                  <div className="nx-user-name">{displayName}</div>
-                  <div className="nx-user-plan">{subLabel}</div>
-                </div>
+                <span className="nx-user-name">{displayName}</span>
               </button>
-              <button className="nx-icon-btn" title="Quick toggle Dark / Light theme" onClick={toggleTheme}>
-                {isLight ? <Moon size={15} /> : <Sun size={15} />}
-              </button>
-              <button className={`nx-icon-btn${section === "settings" ? " active" : ""}`} title="Settings" onClick={() => navigate("settings")}>
-                <Settings size={15} />
+              <button
+                type="button"
+                className="nx-ppx-upgrade-pill"
+                onClick={() => setPlansModalOpen(true)}
+                title="Compare plans & credits"
+              >
+                Upgrade
               </button>
             </div>
           </div>
@@ -1133,6 +1188,7 @@ export function App() {
                 <GroupChatView
                   group={activeGroupChat}
                   currentUserName={displayName}
+                  currentUserId={authUser?.id || creds.userId}
                   toast={toast}
                   onBack={() => setActiveGroupChat(null)}
                   onThreadCreated={(group) => {
@@ -1140,6 +1196,16 @@ export function App() {
                     setGroupChats((current) => current.map((item) =>
                       item.projectId === group.projectId && !item.threadId ? group : item
                     ));
+                    void refreshGroupChats();
+                  }}
+                  onGroupUpdated={(patch) => {
+                    if (patch.deleted) {
+                      setGroupChats((cur) => cur.filter((g) => g.projectId !== patch.projectId));
+                      setActiveGroupChat(null);
+                    } else if (patch.projectName) {
+                      setGroupChats((cur) => cur.map((g) => g.projectId === patch.projectId ? { ...g, projectName: patch.projectName! } : g));
+                      setActiveGroupChat((cur) => cur && cur.projectId === patch.projectId ? { ...cur, projectName: patch.projectName! } : cur);
+                    }
                     void refreshGroupChats();
                   }}
                 />
@@ -1164,7 +1230,7 @@ export function App() {
                 onOpenConnect={() => navigate("connect")}
                 onOpenAuth={() => setShowAuthModal(true)}
                 isAuthenticated={Boolean(authUser)}
-                onOpenPlans={() => { setSettingsInitTab("plans"); navigate("settings"); }}
+                onOpenPlans={() => setPlansModalOpen(true)}
                 mcpRefresh={mcpRefresh}
                 onWorkspaceChanged={() => setWsRefresh((n) => n + 1)}
                 onBranchChat={(branchedMsgs, title) => {
@@ -1184,7 +1250,7 @@ export function App() {
                 {section === "agent" && (
                   <NexusAgentView
                     quota={quota}
-                    onOpenPlans={() => { setSettingsInitTab("plans"); navigate("settings"); }}
+                    onOpenPlans={() => setPlansModalOpen(true)}
                     onOpenArtifact={setArtifact}
                     onRunInChat={runInChat}
                     toast={toast}
@@ -1473,6 +1539,138 @@ export function App() {
                   </div>
                 </>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {settingsModalOpen && (
+        <div
+          className="nx-ppx-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Settings"
+          onClick={() => setSettingsModalOpen(false)}
+        >
+          <div className="nx-ppx-modal-frame" onClick={(e) => e.stopPropagation()}>
+            <SettingsView
+              prefs={prefs}
+              updatePrefs={updatePrefs}
+              quota={quota}
+              onRefreshQuota={refreshQuota}
+              chats={chats}
+              onClearLocalChats={clearLocalChats}
+              sessionId={activeLocalId}
+              toast={toast}
+              authUser={authUser}
+              authConfig={authConfig}
+              initialTab={settingsInitTab}
+              clearInitialTab={() => setSettingsInitTab(null)}
+              onOpenAuth={() => { setSettingsModalOpen(false); setShowAuthModal(true); }}
+              onAuthUserUpdated={(u) => setAuthUser(u)}
+              onSignOut={() => { setSettingsModalOpen(false); void handleSignOut(); }}
+              isModal={true}
+              onClose={() => setSettingsModalOpen(false)}
+            />
+          </div>
+        </div>
+      )}
+
+      {plansModalOpen && (
+        <div
+          className="nx-ppx-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Select your plan"
+          onClick={() => setPlansModalOpen(false)}
+        >
+          <div className="nx-ppx-plans-modal" onClick={(e) => e.stopPropagation()}>
+            <button type="button" className="nx-ppx-modal-close" onClick={() => setPlansModalOpen(false)} aria-label="Close">
+              <X size={16} />
+            </button>
+            <div className="nx-ppx-plans-head">
+              <h2>Select your plan</h2>
+              <p>Upgrade for higher AI limits, faster reasoning models, and full NEXUS Agent power.</p>
+              <div className="nx-ppx-plan-seg">
+                <button
+                  type="button"
+                  className={planAudience === "personal" ? "active" : ""}
+                  onClick={() => setPlanAudience("personal")}
+                >
+                  Personal
+                </button>
+                <button
+                  type="button"
+                  className={planAudience === "team" ? "active" : ""}
+                  onClick={() => setPlanAudience("team")}
+                >
+                  Team &amp; Pro
+                </button>
+              </div>
+            </div>
+
+            <div className="nx-ppx-plan-grid">
+              <div className="nx-ppx-plan-card featured">
+                <div className="nx-ppx-plan-ribbon">+500 bonus monthly credits</div>
+                <div className="nx-ppx-plan-body">
+                  <div className="nx-ppx-plan-title-row">
+                    <strong>NEXUS Pro</strong>
+                    <span className="nx-ppx-popular">Popular</span>
+                  </div>
+                  <div className="nx-ppx-plan-sub">Advanced answers, live MCP apps &amp; top AI models</div>
+                  <div className="nx-ppx-plan-price">
+                    <span>{planAudience === "personal" ? "₹499" : "₹999"}</span>
+                    <small>per month<br />{planAudience === "personal" ? "billed monthly" : "per seat / month"}</small>
+                  </div>
+                  <div className="nx-ppx-plan-list-hdr">Everything in Free and:</div>
+                  <ul className="nx-ppx-plan-list">
+                    <li><Check size={14} /> Expanded NEXUS Agent &amp; sandbox runs</li>
+                    <li><Check size={14} /> Deep multi-source research &amp; RAG</li>
+                    <li><Check size={14} /> Unlimited custom MCP &amp; OAuth plugins</li>
+                    <li><Check size={14} /> God-level long-term Memory Vault</li>
+                    <li><Check size={14} /> Group chats with live AI streaming</li>
+                  </ul>
+                  <button
+                    type="button"
+                    className="nx-ppx-plan-cta"
+                    onClick={() => { setPlansModalOpen(false); openSettingsModal("plans"); }}
+                  >
+                    Get Pro
+                  </button>
+                </div>
+              </div>
+
+              <div className="nx-ppx-plan-card">
+                <div className="nx-ppx-plan-ribbon subtle">+2,500 bonus monthly credits</div>
+                <div className="nx-ppx-plan-body">
+                  <div className="nx-ppx-plan-title-row">
+                    <strong>NEXUS Ultra</strong>
+                  </div>
+                  <div className="nx-ppx-plan-sub">Maximum usage, priority routing &amp; frontier models</div>
+                  <div className="nx-ppx-plan-price">
+                    <span>{planAudience === "personal" ? "₹1,999" : "₹3,499"}</span>
+                    <small>per month<br />{planAudience === "personal" ? "highest limits" : "team workspace"}</small>
+                  </div>
+                  <div className="nx-ppx-plan-list-hdr">Everything in Pro and:</div>
+                  <ul className="nx-ppx-plan-list">
+                    <li><Check size={14} /> Maximum rolling 5h &amp; weekly quotas</li>
+                    <li><Check size={14} /> Priority frontier reasoning &amp; Council</li>
+                    <li><Check size={14} /> Unlimited Automations &amp; Pulse briefings</li>
+                    <li><Check size={14} /> Dedicated cloud sandbox &amp; terminal</li>
+                    <li><Check size={14} /> Priority access to new NEXUS features</li>
+                  </ul>
+                  <button
+                    type="button"
+                    className="nx-ppx-plan-cta"
+                    onClick={() => { setPlansModalOpen(false); openSettingsModal("plans"); }}
+                  >
+                    Get Ultra
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div className="nx-ppx-plans-foot">
+              Current plan: <strong>{quota?.plan || authUser?.plan || "free"}</strong> · {quota?.credits?.remaining ?? crTotal} credits remaining
             </div>
           </div>
         </div>

@@ -376,6 +376,9 @@ import {
   handleGroupThreadList,
   handleGroupThreadMessages,
   handleGroupThreadSend,
+  handleGroupThreadDelete,
+  handleProjectRename,
+  handleProjectDelete,
   handlePulseSettings,
   handlePulseGenerate,
   handlePulseFeed,
@@ -12378,6 +12381,12 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       return await handleGroupThreadMessages(env2, auth, body);
     case "group_thread_send":
       return await handleGroupThreadSend(env2, auth, body, buildFrontierV2Deps(env2));
+    case "group_thread_delete":
+      return await handleGroupThreadDelete(env2, auth, body);
+    case "group_project_rename":
+      return await handleProjectRename(env2, auth, body);
+    case "group_project_delete":
+      return await handleProjectDelete(env2, auth, body);
     case "pulse_settings":
       return await handlePulseSettings(env2, auth, body);
     case "pulse_generate":
@@ -18876,6 +18885,7 @@ async function handleWorkflowDelete(env2, auth, body) {
 function buildFrontierV2Deps(env2) {
   return {
     runLLM: (prompt, messages, opts) => quantumAIOrchestrator(prompt, messages, { ...(opts || {}), env2 }),
+    streamLLM: (messages, prompt, opts) => quantumStreamGenerator(messages, prompt, { ...(opts || {}), env2 }),
     search: (q) => performWebSearch(q),
     ragSearch: (e, userId, query, topK, docIds) => queryRagForUser(e, userId, query, topK, docIds),
     saveApproval: (e, userId, appr) => saveApprovalRecord(e, userId, appr),
