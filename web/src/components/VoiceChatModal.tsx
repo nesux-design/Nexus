@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   ArrowDown, AudioLines, Check, ChevronDown, Equal, Mic, MicOff, Settings, Volume2, VolumeX, X
 } from "lucide-react";
@@ -481,7 +482,7 @@ export function VoiceChatModal({
 
   const isQuiet = Date.now() < quietUntil;
 
-  return (
+  const modalNode = (
     <div
       className={`nx-vchat-screen state-${state}`}
       role="dialog"
@@ -687,4 +688,5 @@ export function VoiceChatModal({
       </div>
     </div>
   );
+  return typeof document !== "undefined" ? createPortal(modalNode, document.body) : modalNode;
 }

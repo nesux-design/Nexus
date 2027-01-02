@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { Check, Clock, Loader2, Sparkles, X } from "lucide-react";
 import { ConnectorLogo } from "./ConnectorLogo";
 
@@ -33,7 +34,7 @@ export function ComputerUpgradeModal({
 
   if (!open) return null;
 
-  return (
+  const node = (
     <div className="nx-ppx-modal-backdrop nx-fade-in" role="dialog" aria-modal="true" aria-label="Get more done with Computer" onClick={onClose}>
       <div className="nx-comp-upg-modal nx-scale-in" onClick={(e) => e.stopPropagation()}>
         <button type="button" className="nx-ppx-modal-close" onClick={onClose} aria-label="Close">
@@ -87,6 +88,7 @@ export function ComputerUpgradeModal({
       </div>
     </div>
   );
+  return typeof document !== "undefined" ? createPortal(node, document.body) : node;
 }
 
 const STORYBOARDS = [
@@ -175,7 +177,7 @@ export function TeammateUpgradeModal({
   const scene = STORYBOARDS[sceneIdx];
   const isFinished = stepCount > scene.steps.length;
 
-  return (
+  const modalNode = (
     <div className="nx-ppx-modal-backdrop nx-fade-in" role="dialog" aria-modal="true" aria-label="Upgrade to access Teammate" onClick={onClose}>
       <div className="nx-tm-upg-modal nx-scale-in" onClick={(e) => e.stopPropagation()}>
         <button type="button" className="nx-ppx-modal-close" onClick={onClose} aria-label="Close">
@@ -246,4 +248,5 @@ export function TeammateUpgradeModal({
       </div>
     </div>
   );
+  return typeof document !== "undefined" ? createPortal(modalNode, document.body) : modalNode;
 }
