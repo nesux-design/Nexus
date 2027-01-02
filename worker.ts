@@ -9937,7 +9937,7 @@ function detectVoiceControlIntent(transcript) {
   const t = String(transcript || "").trim();
   const low = t.toLowerCase();
   if (!t || t.length < 2) return { type: "clarify", reply: "Sorry, I didn't catch that. Could you repeat it once?" };
-  if (/\b(heart attack|chest pain|not breathing|bleeding badly|unconscious|stroke|choking|poison|suicide|kill myself|hurt myself|house on fire|accident|emergency|call ambulance|bachao|jaan khatre|bahut khoon|behosh|saans nahi)\b/i.test(low)) {
+  if (/\b(heart attack|chest pain|not breathing|bleeding badly|unconscious|stroke|choking|poison|suicide|kill myself|hurt myself|house on fire|car accident|road accident|bad accident|severe accident|had an accident|met with an accident|emergency|call ambulance|bachao|jaan khatre|bahut khoon|behosh|saans nahi)\b/i.test(low)) {
     const isHi = /[\u0900-\u097F]|\b(bachao|khoon|behosh|saans)\b/i.test(t);
     return {
       type: "emergency",
@@ -9946,7 +9946,7 @@ function detectVoiceControlIntent(transcript) {
         : "Call emergency services immediately at 112 (or 108 for an ambulance in India, 911 in the US). Stay calm, keep the person safe and still, do not move them if injured unless there is immediate danger, and stay on the line with the dispatcher."
     };
   }
-  if (/\b(be quiet|stop talking|just listen|shutup|chup raho|shant raho)\b/i.test(low)) {
+  if (/\b(be quiet|stop talking(?!\s+about\b)|just listen|shutup|shut up|chup raho|shant raho)\b/i.test(low)) {
     const m = low.match(/(\d+)\s*(min|minute|minutes|sec|second)/i);
     const minutes = m ? Math.max(1, Math.min(30, parseInt(m[1], 10))) : 5;
     return { type: "quiet", minutes, reply: `Okay, I'll stay quiet for ${minutes} minutes and just listen.` };
@@ -9991,6 +9991,7 @@ async function divineVoiceToText(audioBlob, language) {
     const key = getNextKey("groq");
     if (!key || attempted.has(key)) break;
     attempted.add(key);
+    let timeout;
     try {
       console.log(`[voice_stt] attempt=${attempt + 1} lang=${useLang || "auto"} type=${audioBlob.type} size=${audioBlob.size}`);
       const formData = new FormData();
@@ -10000,14 +10001,13 @@ async function divineVoiceToText(audioBlob, language) {
       formData.append("prompt", "Namaste! Aaj mujhe weather, code, aur AI news ke baare mein बताइए। Natural Hinglish speech with English in Roman letters and Hindi in Devanagari.");
       formData.append("response_format", "json");
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 8e3);
+      timeout = setTimeout(() => controller.abort(), 8e3);
       const response = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
         method: "POST",
         headers: { "Authorization": "Bearer " + key },
         body: formData,
         signal: controller.signal
       });
-      clearTimeout(timeout);
       if (response.ok) {
         const data = await response.json();
         const text = String(data.text || "").trim();
@@ -10018,10 +10018,14 @@ async function divineVoiceToText(audioBlob, language) {
       }
       const errorText = await response.text().catch(() => "");
       console.error(`[voice_stt] groq_err status=${response.status} body=${errorText.slice(0, 120)}`);
-      if (response.status === 429 || response.status >= 500) markKeyFailed("groq", key, 60);
+      if (response.status === 401 || response.status === 403 || response.status === 429 || response.status >= 500) {
+        markKeyFailed("groq", key, 60);
+      }
     } catch (error) {
       console.error(`[voice_stt] attempt=${attempt + 1} err=${error.message}`);
       markKeyFailed("groq", key, 30);
+    } finally {
+      if (timeout) clearTimeout(timeout);
     }
   }
   return { success: false, error: "Voice recognition service timed out or unavailable", sttMs: Date.now() - t0 };
@@ -10049,12 +10053,13 @@ async function divineTextToVoice(text, language, opts = {}) {
   for (let i = 0; i < elevenKeys.length; i++) {
     const key = elevenKeys[i]?.trim();
     if (!key || isCooldown(key, "elevenlabs")) continue;
+    let timeout;
     try {
       const customId = opts.elevenlabsVoiceId || (opts.voiceId && /^[A-Za-z0-9]{15,}$/.test(opts.voiceId) ? opts.voiceId : null);
       const voiceId = customId || (wantMale ? VOICE_CONFIG.synthesis.voices[voiceLang]?.elevenlabs_male : VOICE_CONFIG.synthesis.voices[voiceLang]?.elevenlabs);
       if (!voiceId) continue;
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 4e3);
+      timeout = setTimeout(() => controller.abort(), 4e3);
       const response = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}/stream?output_format=mp3_22050_32&optimize_streaming_latency=3`, {
         method: "POST",
         headers: { "xi-api-key": key, "Content-Type": "application/json", "Accept": "audio/mpeg" },
@@ -10065,7 +10070,6 @@ async function divineTextToVoice(text, language, opts = {}) {
         }),
         signal: controller.signal
       });
-      clearTimeout(timeout);
       if (response.ok) {
         const audio = await response.arrayBuffer();
         if (audio.byteLength > 300) {
@@ -10074,7 +10078,7 @@ async function divineTextToVoice(text, language, opts = {}) {
         }
       } else {
         console.error(`[voice_tts] ElevenLabs status=${response.status}`);
-        if (response.status === 401 || response.status === 429 || response.status >= 500) {
+        if (response.status === 401 || response.status === 403 || response.status === 429 || response.status >= 500) {
           markKeyFailed("elevenlabs", key, 60);
           FAILED_KEYS.set(`elevenlabs:${key}`, Date.now() + 60e3);
         }
@@ -10082,6 +10086,8 @@ async function divineTextToVoice(text, language, opts = {}) {
     } catch (e) {
       console.error(`[voice_tts] ElevenLabs err=${e.message}`);
       FAILED_KEYS.set(`elevenlabs:${key}`, Date.now() + 60e3);
+    } finally {
+      if (timeout) clearTimeout(timeout);
     }
   }
 
@@ -10090,11 +10096,12 @@ async function divineTextToVoice(text, language, opts = {}) {
   for (let i = 0; i < cartesiaKeys.length; i++) {
     const currentKey = cartesiaKeys[i]?.trim();
     if (!currentKey || isCooldown(currentKey, "cartesia")) continue;
+    let timeout;
     try {
       const voiceId = wantMale ? VOICE_CONFIG.synthesis.voices[voiceLang]?.cartesia_male : VOICE_CONFIG.synthesis.voices[voiceLang]?.cartesia;
       if (!voiceId) continue;
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 4e3);
+      timeout = setTimeout(() => controller.abort(), 4e3);
       const response = await fetch("https://api.cartesia.ai/tts/bytes", {
         method: "POST",
         headers: { "X-API-Key": currentKey, "Cartesia-Version": "2024-06-10", "Content-Type": "application/json" },
@@ -10106,7 +10113,6 @@ async function divineTextToVoice(text, language, opts = {}) {
         }),
         signal: controller.signal
       });
-      clearTimeout(timeout);
       if (response.ok) {
         const audio = await response.arrayBuffer();
         if (audio.byteLength > 300) {
@@ -10115,7 +10121,7 @@ async function divineTextToVoice(text, language, opts = {}) {
         }
       } else {
         console.error(`[voice_tts] Cartesia status=${response.status}`);
-        if (response.status === 401 || response.status === 429 || response.status >= 500) {
+        if (response.status === 401 || response.status === 403 || response.status === 429 || response.status >= 500) {
           markKeyFailed("cartesia", currentKey, 60);
           FAILED_KEYS.set(`cartesia:${currentKey}`, Date.now() + 60e3);
         }
@@ -10123,42 +10129,50 @@ async function divineTextToVoice(text, language, opts = {}) {
     } catch (e) {
       console.error(`[voice_tts] Cartesia err=${e.message}`);
       FAILED_KEYS.set(`cartesia:${currentKey}`, Date.now() + 60e3);
+    } finally {
+      if (timeout) clearTimeout(timeout);
     }
   }
 
-  // 3) Deepgram Aura (4s timeout)
-  const dgKeys = CONFIG.TTS_KEYS?.deepgram || [];
-  for (let i = 0; i < dgKeys.length; i++) {
-    const currentKey = dgKeys[i]?.trim();
-    if (!currentKey || isCooldown(currentKey, "deepgram")) continue;
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 4e3);
-      const model = wantMale ? "aura-orion-en" : "aura-asteria-en";
-      const response = await fetch(`https://api.deepgram.com/v1/speak?model=${model}`, {
-        method: "POST",
-        headers: { "Authorization": "Token " + currentKey, "Content-Type": "application/json" },
-        body: JSON.stringify({ text: cleanText }),
-        signal: controller.signal
-      });
-      clearTimeout(timeout);
-      if (response.ok) {
-        const audio = await response.arrayBuffer();
-        if (audio.byteLength > 300) {
-          console.log(`[voice_tts] provider=Deepgram ms=${Date.now() - t0} bytes=${audio.byteLength}`);
-          return { success: true, audio, type: "audio/mpeg", provider: "Deepgram", voice: wantMale ? "Orion" : "Asteria", quality: "good" };
+  // 3) Deepgram Aura (English-only — skip for Devanagari Hindi so device hi-IN voice speaks it cleanly)
+  if (!isHindi) {
+    const dgKeys = CONFIG.TTS_KEYS?.deepgram || [];
+    for (let i = 0; i < dgKeys.length; i++) {
+      const currentKey = dgKeys[i]?.trim();
+      if (!currentKey || isCooldown(currentKey, "deepgram")) continue;
+      let timeout;
+      try {
+        const controller = new AbortController();
+        timeout = setTimeout(() => controller.abort(), 4e3);
+        const model = wantMale ? "aura-orion-en" : "aura-asteria-en";
+        const response = await fetch(`https://api.deepgram.com/v1/speak?model=${model}`, {
+          method: "POST",
+          headers: { "Authorization": "Token " + currentKey, "Content-Type": "application/json" },
+          body: JSON.stringify({ text: cleanText }),
+          signal: controller.signal
+        });
+        if (response.ok) {
+          const audio = await response.arrayBuffer();
+          if (audio.byteLength > 300) {
+            console.log(`[voice_tts] provider=Deepgram ms=${Date.now() - t0} bytes=${audio.byteLength}`);
+            return { success: true, audio, type: "audio/mpeg", provider: "Deepgram", voice: wantMale ? "Orion" : "Asteria", quality: "good" };
+          }
+        } else {
+          console.error(`[voice_tts] Deepgram status=${response.status}`);
+          if (response.status === 401 || response.status === 403 || response.status === 429 || response.status >= 500) {
+            markKeyFailed("deepgram", currentKey, 60);
+            FAILED_KEYS.set(`deepgram:${currentKey}`, Date.now() + 60e3);
+          }
         }
-      } else {
-        console.error(`[voice_tts] Deepgram status=${response.status}`);
-        if (response.status === 401 || response.status === 429 || response.status >= 500) {
-          markKeyFailed("deepgram", currentKey, 60);
-          FAILED_KEYS.set(`deepgram:${currentKey}`, Date.now() + 60e3);
-        }
+      } catch (e) {
+        console.error(`[voice_tts] Deepgram err=${e.message}`);
+        FAILED_KEYS.set(`deepgram:${currentKey}`, Date.now() + 60e3);
+      } finally {
+        if (timeout) clearTimeout(timeout);
       }
-    } catch (e) {
-      console.error(`[voice_tts] Deepgram err=${e.message}`);
-      FAILED_KEYS.set(`deepgram:${currentKey}`, Date.now() + 60e3);
     }
+  } else {
+    console.warn("[voice_tts] Skipping English-only Deepgram fallback for Hindi reply");
   }
   return { success: false, error: "All fast TTS providers failed" };
 }
@@ -10180,7 +10194,7 @@ async function handleVoiceStream(request, env2, auth, sessionId, ctx) {
   const { readable, writable } = new TransformStream();
   const writer = writable.getWriter();
   const emit = async (obj) => {
-    try { await writer.write(enc.encode(JSON.stringify(obj) + "\n")); } catch {}
+    try { await writer.write(enc.encode(JSON.stringify(obj) + "\n")); } catch (e) { console.warn("[voice_stream] write closed:", e && e.message); }
   };
 
   let formData;
@@ -10193,19 +10207,26 @@ async function handleVoiceStream(request, env2, auth, sessionId, ctx) {
   const reqLang = String(formData.get("language") || "auto");
   const voiceGender = String(formData.get("voiceGender") || "female");
   const speed = Math.min(1.4, Math.max(0.75, Number(formData.get("speed")) || 1.0));
+  const modelTierRaw = String(formData.get("modelTier") || "balanced").trim().toLowerCase();
+  const effortLevel = modelTierRaw === "fast" ? "low" : modelTierRaw === "deep" ? "high" : "medium";
   const textOnly = formData.get("textOnly") === "1" || formData.get("textOnly") === "true";
   const incomingConvId = String(formData.get("conversationId") || "").trim() || null;
   let clientHistory = [];
   try {
     const rawH = formData.get("history");
-    if (rawH) clientHistory = JSON.parse(String(rawH));
-  } catch {}
+    if (rawH) {
+      const parsed = JSON.parse(String(rawH));
+      if (Array.isArray(parsed)) clientHistory = parsed;
+    }
+  } catch (e) {
+    console.warn("[voice_stream] invalid client history JSON:", e && e.message);
+  }
   if (!audioFile) {
     return new Response(JSON.stringify({ error: "No audio file provided" }), { status: 400, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   }
 
   const userId = auth.userId || "anonymous";
-  const stableSess = resolveStableSessionId(userId, incomingConvId, sessionId, false);
+  const stableSess = resolveStableSessionId(userId, incomingConvId, sessionId || null, false);
   const ip = request.headers.get("CF-Connecting-IP") || "unknown";
 
   const job = (async () => {
@@ -10227,13 +10248,15 @@ async function handleVoiceStream(request, env2, auth, sessionId, ctx) {
       const ctrl = detectVoiceControlIntent(transcript);
       if (ctrl.type !== "normal" && ctrl.type !== "read_aloud") {
         await emit({ type: "meta", conversationId: incomingConvId, toolsUsed: [], control: ctrl, fullReply: ctrl.reply, spokenReply: ctrl.reply, llmMs: 0 });
+        let ttsOk = false;
         if (!textOnly && ctrl.reply) {
           const tts = await divineTextToVoice(ctrl.reply, activeLang, { voiceGender, speed });
           if (tts.success) {
+            ttsOk = true;
             await emit({ type: "audio", index: 0, mime: tts.type, provider: tts.provider, voice: tts.voice, data: arrayBufferToBase64(tts.audio) });
           }
         }
-        await emit({ type: "done", timings: { sttMs: stt.sttMs, llmMs: 0, ttsFirstByteMs: 0, totalMs: Date.now() - tStart }, fallbackTts: textOnly ? false : true });
+        await emit({ type: "done", timings: { sttMs: stt.sttMs, llmMs: 0, ttsFirstByteMs: 0, totalMs: Date.now() - tStart }, fallbackTts: !textOnly && !ttsOk });
         return;
       }
 
@@ -10243,6 +10266,8 @@ async function handleVoiceStream(request, env2, auth, sessionId, ctx) {
       let convIdOut = incomingConvId;
       let toolsUsed = [];
       let requiresConfirmation = false;
+      let chatTimer;
+      let chatTimedOut = false;
       try {
         const syntheticBody = {
           action: "chat",
@@ -10250,25 +10275,37 @@ async function handleVoiceStream(request, env2, auth, sessionId, ctx) {
           conversationId: incomingConvId || undefined,
           conversationHistory: clientHistory,
           targetLanguage: activeLang,
+          effort: effortLevel,
           stream: false,
           maxTokens: 220,
           autoRoute: true
         };
+        const fwdHeaders = {
+          "Content-Type": "application/json",
+          "X-Session-ID": stableSess,
+          "X-Target-Language": activeLang,
+          "CF-Connecting-IP": ip
+        };
+        for (const h of ["Authorization", "Cookie", "Origin"]) {
+          const v = request.headers.get(h);
+          if (v) fwdHeaders[h] = v;
+        }
         const syntheticReq = new Request(request.url, {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Session-ID": stableSess,
-            "X-Target-Language": activeLang,
-            "CF-Connecting-IP": ip
-          },
+          headers: fwdHeaders,
           body: JSON.stringify(syntheticBody)
+        });
+        const timeoutPromise = new Promise((_, rej) => {
+          chatTimer = setTimeout(() => {
+            chatTimedOut = true;
+            rej(new Error("voice_chat_timeout"));
+          }, 12000);
         });
         const chatRes = await Promise.race([
           handleAction(env2, syntheticReq, auth, "chat", syntheticBody, { sessionId: stableSess, ip }, ctx),
-          new Promise((_, rej) => setTimeout(() => rej(new Error("voice_chat_timeout")), 12000))
+          timeoutPromise
         ]);
-        if (chatRes && chatRes.ok) {
+        if (chatRes && chatRes.ok && !chatTimedOut) {
           const data = await chatRes.json().catch(() => null);
           if (data && (data.response || data.reply)) {
             fullReply = String(data.response || data.reply || "").trim();
@@ -10280,6 +10317,8 @@ async function handleVoiceStream(request, env2, auth, sessionId, ctx) {
         }
       } catch (toolErr) {
         console.error("[voice_stream] tool pipeline fallback:", toolErr && toolErr.message);
+      } finally {
+        if (chatTimer) clearTimeout(chatTimer);
       }
 
       if (!fullReply) {
@@ -16882,9 +16921,7 @@ var worker_default = {
       return await handleAction(env2, request, auth, "chat", body, params, ctx);
     }
     if (path === "/voice/stream" && request.method === "POST") {
-      const params = Object.fromEntries(url.searchParams);
-      params.sessionId = resolveStableSessionId(auth.userId, null, request.headers.get("X-Session-ID"), false);
-      return await handleVoiceStream(request, env2, auth, params.sessionId, ctx);
+      return await handleVoiceStream(request, env2, auth, request.headers.get("X-Session-ID") || "", ctx);
     }
     if (path === "/voice-chat" && request.method === "POST") {
       const params = Object.fromEntries(url.searchParams);

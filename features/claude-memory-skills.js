@@ -59,7 +59,7 @@ export function mergeConversationHistory(savedHistory, clientHistory, options = 
   const client = normalizeConversationHistory(clientHistory, { maxChars, maxMessages: options.maxMessages || 24 });
   if (!client.length) return saved;
   if (!saved.length) return client;
-  const key = (entry) => `${entry?.role || ""}\n${String(entry?.content || "").trim().slice(0, 1200)}`;
+  const key = (entry) => `${entry?.role || ""}\n${String(entry?.content || "").trim().slice(0, maxChars)}`;
   const maxOverlap = Math.min(saved.length, client.length);
   for (let overlap = maxOverlap; overlap > 0; overlap--) {
     const savedTail = saved.slice(-overlap);
@@ -71,8 +71,19 @@ export function mergeConversationHistory(savedHistory, clientHistory, options = 
   const lastSavedInClient = client.findLastIndex((entry) => key(entry) === lastSavedKey);
   if (lastSavedInClient >= 0) return [...saved, ...client.slice(lastSavedInClient + 1)];
   if (options.appendUnmatched && saved.length >= 24) {
-    const existingKeys = new Set(saved.map(key));
-    const additions = client.filter((entry) => !existingKeys.has(key(entry)));
+    // Track saved key counts so legitimate repeated short replies ("yes", "ok") aren't dropped
+    const counts = new Map();
+    for (const s of saved) {
+      const k = key(s);
+      counts.set(k, (counts.get(k) || 0) + 1);
+    }
+    const additions = [];
+    for (const c of client) {
+      const k = key(c);
+      const rem = counts.get(k) || 0;
+      if (rem > 0) counts.set(k, rem - 1);
+      else additions.push(c);
+    }
     return additions.length ? [...saved, ...additions] : saved;
   }
   return saved.length < 24 ? client : saved;
