@@ -9912,3 +9912,81 @@ html[data-theme="light"] .nx-term-console-col {
     display: none;
   }
 }
+
+
+/* ── Perplexity Signature Teal Switches, Autosuggest Dropdown & Voice Orb Pro ── */
+.nx-switch.on {
+  background: #1b818e !important;
+  border-color: #1b818e !important;
+}
+.nx-ppx-autosuggest {
+  display: flex;
+  flex-direction: column;
+  margin: 6px -6px 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+  animation: fadeInUp 110ms var(--ease-out);
+}
+.nx-ppx-as-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  background: transparent;
+  border-radius: 9px;
+  text-align: left;
+  font-size: 13.5px;
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background 110ms var(--ease);
+}
+.nx-ppx-as-item:hover,
+.nx-ppx-as-item.active {
+  background: var(--bg-hover);
+}
+.nx-ppx-as-ico {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+.nx-ppx-as-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nx-ppx-as-tag {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 560;
+  flex-shrink: 0;
+}
+.nx-voice-card-pro {
+  border-radius: 22px;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.45);
+}
+.nx-voice-orb {
+  transition: transform 90ms linear, box-shadow 200ms var(--ease);
+}
+.nx-voice-orb.state-listening {
+  box-shadow: 0 0 0 12px color-mix(in srgb, #1b818e 18%, transparent), 0 0 44px color-mix(in srgb, #1b818e 42%, transparent);
+}
+.nx-voice-orb.state-speaking {
+  box-shadow: 0 0 0 14px color-mix(in srgb, var(--accent) 18%, transparent), 0 0 48px color-mix(in srgb, var(--accent) 44%, transparent);
+}
+.nx-ppx-plan-ribbon {
+  color: #167a87;
+  background: rgba(27, 129, 142, 0.09);
+}
+.nx-ppx-popular {
+  background: rgba(27, 129, 142, 0.12);
+  color: #167a87;
+}
+.nx-ppx-plan-list svg {
+  color: #1b818e;
+}

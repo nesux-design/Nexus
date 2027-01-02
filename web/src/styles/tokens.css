@@ -131,8 +131,8 @@ html[data-theme="slate"] {
 
 html[data-theme="parchment"],
 html[data-theme="light"] {
-  --bg-app: #faf9f6;
-  --bg-sidebar: #f2f0ea;
+  --bg-app: #ffffff;
+  --bg-sidebar: #f7f7f5;
   --bg-surface: #ffffff;
   --bg-elevated: #f6f4ef;
   --bg-hover: #ebe8e0;

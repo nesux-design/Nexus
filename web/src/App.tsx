@@ -91,7 +91,7 @@ export function App() {
   const [settingsInitTab, setSettingsInitTab] = useState<string | null>(null);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [plansModalOpen, setPlansModalOpen] = useState(false);
-  const [planAudience, setPlanAudience] = useState<"personal" | "team">("personal");
+  const [planAudience, setPlanAudience] = useState<"personal" | "education" | "business">("personal");
   const [moreNavOpen, setMoreNavOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 900);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -1601,10 +1601,17 @@ export function App() {
                 </button>
                 <button
                   type="button"
-                  className={planAudience === "team" ? "active" : ""}
-                  onClick={() => setPlanAudience("team")}
+                  className={planAudience === "education" ? "active" : ""}
+                  onClick={() => setPlanAudience("education")}
                 >
-                  Team &amp; Pro
+                  Education
+                </button>
+                <button
+                  type="button"
+                  className={planAudience === "business" ? "active" : ""}
+                  onClick={() => setPlanAudience("business")}
+                >
+                  Business
                 </button>
               </div>
             </div>
@@ -1619,7 +1626,7 @@ export function App() {
                   </div>
                   <div className="nx-ppx-plan-sub">Advanced answers, live MCP apps &amp; top AI models</div>
                   <div className="nx-ppx-plan-price">
-                    <span>{planAudience === "personal" ? "₹499" : "₹999"}</span>
+                    <span>{planAudience === "personal" ? "₹499" : planAudience === "education" ? "₹299" : "₹999"}</span>
                     <small>per month<br />{planAudience === "personal" ? "billed monthly" : "per seat / month"}</small>
                   </div>
                   <div className="nx-ppx-plan-list-hdr">Everything in Free and:</div>
@@ -1648,7 +1655,7 @@ export function App() {
                   </div>
                   <div className="nx-ppx-plan-sub">Maximum usage, priority routing &amp; frontier models</div>
                   <div className="nx-ppx-plan-price">
-                    <span>{planAudience === "personal" ? "₹1,999" : "₹3,499"}</span>
+                    <span>{planAudience === "personal" ? "₹1,999" : planAudience === "education" ? "₹1,299" : "₹3,499"}</span>
                     <small>per month<br />{planAudience === "personal" ? "highest limits" : "team workspace"}</small>
                   </div>
                   <div className="nx-ppx-plan-list-hdr">Everything in Pro and:</div>

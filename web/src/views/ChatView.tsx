@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown, ArrowUp, BookOpen, Check, Copy, Database, Download, ExternalLink, Pencil,
   Eye, EyeOff, FileSpreadsheet, FileText, Globe, Headphones, Image as ImageIcon,
@@ -351,6 +351,61 @@ const CONNECTOR_COMPOSER_HINTS: Record<string, string> = {
   hubspot: "search contacts, deals, or CRM activity"
 };
 
+function buildLiveAutosuggestions(
+  raw: string,
+  connectedApps: Array<{ id: string; name: string }>,
+  savedSkills: Array<{ id: string; name: string }>
+): Array<{ text: string; tag?: string }> {
+  const q = raw.trim();
+  if (q.length < 2 || q.startsWith("/") || q.startsWith("@") || q.includes("\n")) return [];
+  const low = q.toLowerCase();
+  const isHinglish = /\b(kya|kaise|mera|meri|mere|batao|banao|karo|bhai|hindi|hinglish|kyu|kyon|kahan|kab|kaun|wala|hai|hain|chahiye)\b/i.test(low);
+  const out: Array<{ text: string; tag?: string }> = [];
+  const add = (text: string, tag?: string) => {
+    const clean = text.trim();
+    if (!clean || clean.toLowerCase() === low) return;
+    if (!out.some((x) => x.text.toLowerCase() === clean.toLowerCase())) out.push({ text: clean, tag });
+  };
+
+  // Match connected MCP apps
+  for (const app of connectedApps) {
+    if (app.name.toLowerCase().includes(low) || low.includes(app.name.toLowerCase())) {
+      add(isHinglish ? `${app.name} me mere latest items dikhao` : `Show my latest items in ${app.name}`, app.name);
+    }
+  }
+  // Match saved skills
+  for (const sk of savedSkills) {
+    if (sk.name.toLowerCase().includes(low)) {
+      add(`Use ${sk.name} skill for ${q}`, "Skill");
+    }
+  }
+
+  if (isHinglish) {
+    if (!low.endsWith("?")) {
+      add(`${q} — step by step detail me batao`);
+      add(`${q} ka best aur fastest tarika kya hai?`);
+      add(`${q} ke pros, cons aur real examples batao`);
+      add(`${q} latest 2027 update ke saath samjhao`);
+    } else {
+      add(`${q.replace(/\?+$/, "")} — simple Hinglish me samjhao`);
+      add(`${q.replace(/\?+$/, "")} with practical examples`);
+    }
+  } else {
+    const wordCount = q.split(/\s+/).length;
+    if (wordCount <= 3) {
+      add(`${q} explained simply with examples`);
+      add(`${q} latest updates and news`);
+      add(`Best alternatives and comparison for ${q}`);
+      add(`How to build or use ${q} step by step`);
+    } else {
+      add(`${q} — give a concise breakdown with key trade-offs`);
+      add(`${q} with real-world code and examples`);
+      add(`${q} — latest 2027 best practices`);
+    }
+  }
+  return out.slice(0, 5);
+}
+
 export function ChatView({
   messages, setMessages, sessionId, conversationId, setConversationId,
   temporary, setTemporary, projectId, onClearProject, onSendToStudio,
@@ -400,6 +455,8 @@ export function ChatView({
   }, [lightboxImg]);
   const msgHoldTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [menuIdx, setMenuIdx] = useState(0);
+  const [suggestIdx, setSuggestIdx] = useState(-1);
+  const [suggestDismissed, setSuggestDismissed] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [showScrollPill, setShowScrollPill] = useState(false);
   const [attachment, setAttachment] = useState<PendingAttachment | null>(null);
@@ -1522,6 +1579,11 @@ export function ChatView({
       ? AT_MENTIONS.filter((c) => c.label.toLowerCase().includes(input.toLowerCase()) || c.desc.toLowerCase().includes(input.slice(1).toLowerCase()))
       : [];
   const menuOpen = activeMenuItems.length > 0;
+  const liveSuggestions = useMemo(() => {
+    if (prefs.autosuggest === false || menuOpen || suggestDismissed || loading || editingMsgId) return [];
+    return buildLiveAutosuggestions(input, connectedApps, savedSkills);
+  }, [prefs.autosuggest, menuOpen, suggestDismissed, loading, editingMsgId, input, connectedApps, savedSkills]);
+  const showAutosuggest = liveSuggestions.length > 0;
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const items = e.clipboardData?.items;
@@ -2021,7 +2083,7 @@ export function ChatView({
                                   ? "Incognito message (not saved to history or memory)…"
                                   : "Ask anything…"
           }
-          onChange={(e) => { setInput(e.target.value); setMenuIdx(0); }}
+          onChange={(e) => { setInput(e.target.value); setMenuIdx(0); setSuggestIdx(-1); setSuggestDismissed(false); }}
           onPaste={handlePaste}
           onKeyDown={(e) => {
             if (menuOpen) {
@@ -2048,12 +2110,68 @@ export function ChatView({
                 return;
               }
             }
+            if (showAutosuggest && !menuOpen) {
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                setSuggestIdx((i) => (i + 1) % liveSuggestions.length);
+                return;
+              }
+              if (e.key === "ArrowUp") {
+                e.preventDefault();
+                setSuggestIdx((i) => (i <= 0 ? liveSuggestions.length - 1 : i - 1));
+                return;
+              }
+              if (e.key === "Tab" && suggestIdx >= 0 && liveSuggestions[suggestIdx]) {
+                e.preventDefault();
+                setInput(liveSuggestions[suggestIdx].text);
+                setSuggestDismissed(true);
+                setSuggestIdx(-1);
+                return;
+              }
+              if (e.key === "Escape") {
+                setSuggestDismissed(true);
+                setSuggestIdx(-1);
+                return;
+              }
+              if (e.key === "Enter" && !e.shiftKey && suggestIdx >= 0 && liveSuggestions[suggestIdx]) {
+                e.preventDefault();
+                const pickedText = liveSuggestions[suggestIdx].text;
+                setSuggestDismissed(true);
+                setSuggestIdx(-1);
+                void sendMessage(pickedText);
+                return;
+              }
+            }
             if (prefs.enterToSend ? (e.key === "Enter" && !e.shiftKey) : (e.key === "Enter" && (e.metaKey || e.ctrlKey))) {
               e.preventDefault();
               void sendMessage();
             }
           }}
         />
+        {showAutosuggest && (
+          <div className="nx-ppx-autosuggest" role="listbox" aria-label="Suggested questions">
+            {liveSuggestions.map((item, idx) => (
+              <button
+                key={item.text}
+                type="button"
+                role="option"
+                aria-selected={suggestIdx === idx}
+                className={`nx-ppx-as-item${suggestIdx === idx ? " active" : ""}`}
+                onMouseEnter={() => setSuggestIdx(idx)}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  setSuggestDismissed(true);
+                  setSuggestIdx(-1);
+                  void sendMessage(item.text);
+                }}
+              >
+                <Search size={13} className="nx-ppx-as-ico" />
+                <span className="nx-ppx-as-text">{item.text}</span>
+                {item.tag && <span className="nx-ppx-as-tag">{item.tag}</span>}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="nx-composer-bar">
           <div className="nx-composer-tools">
             <input ref={fileRef} type="file" hidden accept="image/*,.txt,.md,.csv,.json,.js,.ts,.tsx,.jsx,.py,.html,.css,.sql,.xml,.yaml,.yml,.go,.rs,.java,.pdf" onChange={(e) => { void handleAttach(e.target.files?.[0]); e.target.value = ""; }} />

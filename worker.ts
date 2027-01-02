@@ -8181,10 +8181,38 @@ async function* quantumSambaNovaStream(messages, streamState = null) {
 __name(quantumSambaNovaStream, "quantumSambaNovaStream");
 __name2(quantumSambaNovaStream, "quantumSambaNovaStream");
 __name22(quantumSambaNovaStream, "quantumSambaNovaStream");
-async function* quantumThinkingStream(query, context) {
-  if (String(query || "").trim()) {
-    yield "Preparing your response using the relevant conversation context.";
-  }
+async function* quantumThinkingStream(query, context, opts = {}) {
+  const q = String(query || "").trim();
+  if (!q || q.length < 4) return;
+  const effort = String(opts.effort || "medium").toLowerCase();
+  const hasCtx = Boolean(context && String(context).trim().length > 20);
+  const thinkPrompt = [
+    "You are the internal reasoning engine of NEXUS AI.",
+    "Write a concise, genuine step-by-step thinking trace (3 to 5 short bullet points, max 95 words total) analyzing:",
+    "1) What the user truly wants and any subtle constraints or language (Hinglish/English/Hindi).",
+    "2) Which knowledge, memory, MCP tools, skills, or web search context is needed.",
+    "3) How to structure the clearest, highest-value final answer.",
+    "Write ONLY the internal reasoning bullets. Do NOT write the final answer or greeting.",
+    hasCtx ? `Available context summary: ${String(context).slice(0, 600)}` : "",
+    `User query: "${q.slice(0, 500)}"`
+  ].filter(Boolean).join("\n");
+  try {
+    const out = await callGeminiOrGroq(thinkPrompt, [{ role: "user", content: thinkPrompt }], {
+      temperature: 0.25,
+      maxTokens: effort === "high" || effort === "xhigh" ? 260 : 170,
+      fast: true,
+      useWebSearch: false
+    });
+    const text = String(out?.response || "").replace(/<\/?think>/gi, "").trim();
+    if (text && text.length > 12) {
+      const lines = text.split(/\n+/).map((l) => l.trim()).filter(Boolean);
+      for (const line of lines) {
+        yield line + "\n";
+      }
+      return;
+    }
+  } catch {}
+  yield `Analyzing request intent and checking relevant memory, tools, and context for: "${q.slice(0, 90)}"`;
 }
 __name(quantumThinkingStream, "quantumThinkingStream");
 __name2(quantumThinkingStream, "quantumThinkingStream");
@@ -9191,7 +9219,7 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
         return;
       }
       if (!_preIsPureGreeting) {
-        for await (const thoughtChunk of quantumThinkingStream(message, context)) {
+        for await (const thoughtChunk of quantumThinkingStream(message, context, { effort: options.effort || "medium" })) {
           if (thoughtChunk)
             ultra.thinking(thoughtChunk);
         }
@@ -9214,6 +9242,34 @@ async function ultimateChatHandler(env2, message, context, userId, sessionId, ip
           }
         }
       } catch (eMem) { console.error("PHASE9 stream memory", eMem && eMem.message); }
+      // AUTONOMOUS SKILLS INJECT — AI automatically detects & applies relevant saved user skills mid-chat
+      try {
+        if (userId && userId !== "anonymous" && env2?.KV) {
+          const rawSkills = await env2.KV.get("skills:user:" + userId, { type: "json" }).catch(() => null);
+          const skillList = Array.isArray(rawSkills) ? rawSkills : [];
+          if (skillList.length > 0) {
+            const msgLow = String(message || "").toLowerCase();
+            const msgTokens = new Set(msgLow.split(/[^a-z0-9]+/).filter((w) => w.length >= 3));
+            const matchedSkills = skillList.filter((sk) => {
+              if (!sk || (!sk.instructions && !sk.prompt)) return false;
+              const hay = `${sk.name || ""} ${sk.description || ""} ${sk.slashCommand || ""} ${(sk.tags || []).join(" ")}`.toLowerCase();
+              if (sk.slashCommand && msgLow.includes(String(sk.slashCommand).toLowerCase())) return true;
+              let hits = 0;
+              for (const tok of msgTokens) {
+                if (hay.includes(tok)) hits++;
+              }
+              return hits >= 2 || (sk.name && msgLow.includes(String(sk.name).toLowerCase()));
+            }).slice(0, 2);
+            if (matchedSkills.length > 0) {
+              const skillBlock = matchedSkills.map((sk) => `### Active Skill: ${sk.name}\n${String(sk.instructions || sk.prompt || "").slice(0, 1400)}`).join("\n\n");
+              enrichedContext = "\n\n**Autonomous User Skills Activated:**\n" + skillBlock + "\n\n" + enrichedContext;
+              const skNames = matchedSkills.map((s) => s.name).join(", ");
+              streamThinkingSteps.push({ title: "Auto-Skill", detail: skNames, status: "done" });
+              ultra.thinking(`Activated skill automatically: ${skNames}`);
+            }
+          }
+        }
+      } catch (eSk) { console.error("auto skill inject", eSk && eSk.message); }
       // PHASE9_STREAM_PARITY — live weather bypass
       try {
         if (typeof fetchLiveWeather === "function" && /\b(weather|temperature|temp|baarish|mausam|forecast|humidity)\b/i.test(String(message || ""))) {
@@ -10035,6 +10091,7 @@ async function handleVoiceChatSupreme(request, env2, userId, sessionId) {
     if (voice.success) {
       return new Response(voice.audio, {
         headers: {
+          ...CORS_HEADERS,
           "Content-Type": voice.type,
           "X-Transcript": encodeURIComponent(transcript.text),
           "X-Response": encodeURIComponent(aiResult.response),
@@ -10049,7 +10106,7 @@ async function handleVoiceChatSupreme(request, env2, userId, sessionId) {
       transcript: transcript.text,
       response: aiResult.response,
       voiceError: voice.error
-    }), { headers: { "Content-Type": "application/json" } });
+    }), { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
   } catch (error) {
     return new Response(JSON.stringify({ error: error.message }), {
       status: 500,
