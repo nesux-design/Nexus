@@ -212,8 +212,16 @@ html[data-theme="paper"] {
   --glass-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.90);
 }
 
-/* ── 6 Handcrafted Accents (Zero Cliché Purple) ── */
-:root, html[data-accent="terracotta"] {
+/* ── 7 Handcrafted Accents (Studio Teal + Terracotta + 5 Classics) ── */
+:root, html[data-accent="teal"] {
+  --accent: #22a6ac; --accent-hover: #2ebec4; --accent-fg: #042527; --accent-soft: rgba(34, 166, 172, 0.14); --accent-border: rgba(34, 166, 172, 0.38);
+}
+html[data-theme="parchment"][data-accent="teal"],
+html[data-theme="light"][data-accent="teal"],
+html[data-theme="paper"][data-accent="teal"] {
+  --accent: #138287; --accent-hover: #0f6d71; --accent-fg: #ffffff; --accent-soft: rgba(19, 130, 135, 0.10); --accent-border: rgba(19, 130, 135, 0.34);
+}
+html[data-accent="terracotta"] {
   --accent: #d97757; --accent-hover: #e38667; --accent-fg: #ffffff; --accent-soft: rgba(217, 119, 87, 0.13); --accent-border: rgba(217, 119, 87, 0.34);
 }
 html[data-accent="emerald"] {

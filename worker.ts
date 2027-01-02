@@ -8183,36 +8183,16 @@ __name2(quantumSambaNovaStream, "quantumSambaNovaStream");
 __name22(quantumSambaNovaStream, "quantumSambaNovaStream");
 async function* quantumThinkingStream(query, context, opts = {}) {
   const q = String(query || "").trim();
-  if (!q || q.length < 4) return;
+  if (!q || q.length < 2) return;
   const effort = String(opts.effort || "medium").toLowerCase();
   const hasCtx = Boolean(context && String(context).trim().length > 20);
-  const thinkPrompt = [
-    "You are the internal reasoning engine of NEXUS AI.",
-    "Write a concise, genuine step-by-step thinking trace (3 to 5 short bullet points, max 95 words total) analyzing:",
-    "1) What the user truly wants and any subtle constraints or language (Hinglish/English/Hindi).",
-    "2) Which knowledge, memory, MCP tools, skills, or web search context is needed.",
-    "3) How to structure the clearest, highest-value final answer.",
-    "Write ONLY the internal reasoning bullets. Do NOT write the final answer or greeting.",
-    hasCtx ? `Available context summary: ${String(context).slice(0, 600)}` : "",
-    `User query: "${q.slice(0, 500)}"`
-  ].filter(Boolean).join("\n");
-  try {
-    const out = await callGeminiOrGroq(thinkPrompt, [{ role: "user", content: thinkPrompt }], {
-      temperature: 0.25,
-      maxTokens: effort === "high" || effort === "xhigh" ? 260 : 170,
-      fast: true,
-      useWebSearch: false
-    });
-    const text = String(out?.response || "").replace(/<\/?think>/gi, "").trim();
-    if (text && text.length > 12) {
-      const lines = text.split(/\n+/).map((l) => l.trim()).filter(Boolean);
-      for (const line of lines) {
-        yield line + "\n";
-      }
-      return;
-    }
-  } catch {}
-  yield `Analyzing request intent and checking relevant memory, tools, and context for: "${q.slice(0, 90)}"`;
+  if (hasCtx) {
+    yield "Reviewing relevant memory, tools, and context...\n";
+  }
+  if (effort === "high" || effort === "xhigh") {
+    yield "Checking deeper angles and structuring a thorough answer...\n";
+  }
+  yield "Preparing your response...\n";
 }
 __name(quantumThinkingStream, "quantumThinkingStream");
 __name2(quantumThinkingStream, "quantumThinkingStream");

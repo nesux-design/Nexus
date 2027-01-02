@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  BookOpen, Brain, Check, Copy, Database, FolderKanban, History, LayoutGrid,
-  Link2, MessageSquare, Plus, RefreshCw, Send, Settings, Share2, Sparkles,
+  BookOpen, Brain, Check, Copy, Database, FileCode2, FileText, FolderKanban, History, LayoutGrid, LayoutList,
+  Link2, MessageSquare, Plus, RefreshCw, Search, Send, Settings, Share2, Shapes, Sparkles,
   Table2, Trash2, Upload, UserMinus, Users, X
 } from "lucide-react";
 import { api, copyText } from "../lib/api";
@@ -16,7 +16,10 @@ interface Props {
 }
 
 export function LibraryView({ onOpenArtifact, onUseProject, toast }: Props) {
-  const [tab, setTab] = useState<"projects" | "wikis" | "rag" | "apps" | "memory">("projects");
+  const [tab, setTab] = useState<"artifacts" | "projects" | "wikis" | "rag" | "apps" | "memory">("artifacts");
+  const [artSearch, setArtSearch] = useState("");
+  const [artType, setArtType] = useState<"all" | "app" | "wiki" | "doc">("all");
+  const [artView, setArtView] = useState<"grid" | "list">("grid");
 
   // Projects & Group Chats
   const [projects, setProjects] = useState<any[]>([]);
@@ -256,26 +259,135 @@ export function LibraryView({ onOpenArtifact, onUseProject, toast }: Props) {
 
   useEffect(() => {
     void loadProjects();
+    void loadApps();
+    void loadWikis();
+    void loadRag();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const unifiedArtifacts = [
+    ...apps.map((a: any) => ({
+      id: `app:${a.id || a.title}`,
+      kind: "app" as const,
+      title: a.title || a.name || "Untitled App",
+      desc: a.description || "Interactive live web app",
+      raw: a
+    })),
+    ...wikis.map((w: any) => ({
+      id: `wiki:${w.id || w.topic}`,
+      kind: "wiki" as const,
+      title: w.topic || w.title || "Untitled Wiki",
+      desc: String(w.content || w.markdown || "Living knowledge wiki").slice(0, 120),
+      raw: w
+    })),
+    ...ragDocs.map((d: any) => ({
+      id: `doc:${d.id || d.title}`,
+      kind: "doc" as const,
+      title: d.title || d.name || "Untitled Document",
+      desc: String(d.content || "Indexed RAG document").slice(0, 120),
+      raw: d
+    }))
+  ].filter((item) => {
+    if (artType !== "all" && item.kind !== artType) return false;
+    const q = artSearch.trim().toLowerCase();
+    if (!q) return true;
+    return `${item.title} ${item.desc}`.toLowerCase().includes(q);
+  });
 
   return (
     <div className="nx-page">
       <div className="nx-page-inner">
         <div className="nx-page-header">
           <div>
-            <h1 className="nx-page-title">Library</h1>
-            <p className="nx-page-desc">Shared Group Chats with invite links, Living Wikis, table-aware RAG docs, live stateful apps, and memory control.</p>
+            <h1 className="nx-page-title">Artifacts</h1>
+            <p className="nx-page-desc">Files, live apps, wikis, and documents NEXUS creates for you.</p>
           </div>
         </div>
 
         <div className="nx-subtabs">
+          <button className={`nx-subtab${tab === "artifacts" ? " active" : ""}`} onClick={() => setTab("artifacts")}>Artifacts ({unifiedArtifacts.length})</button>
           <button className={`nx-subtab${tab === "projects" ? " active" : ""}`} onClick={() => { setTab("projects"); void loadProjects(); }}>Projects &amp; Groups</button>
           <button className={`nx-subtab${tab === "wikis" ? " active" : ""}`} onClick={() => { setTab("wikis"); void loadWikis(); }}>Living Wikis</button>
           <button className={`nx-subtab${tab === "rag" ? " active" : ""}`} onClick={() => { setTab("rag"); void loadRag(); }}>RAG Docs</button>
           <button className={`nx-subtab${tab === "apps" ? " active" : ""}`} onClick={() => { setTab("apps"); void loadApps(); }}>Live Apps &amp; Studio</button>
           <button className={`nx-subtab${tab === "memory" ? " active" : ""}`} onClick={() => { setTab("memory"); void loadMemories(); }}>Memory &amp; Dreaming</button>
         </div>
+
+        {tab === "artifacts" && (
+          <div className="nx-art-page">
+            <div className="nx-art-search">
+              <Search size={15} />
+              <input
+                placeholder="Search artifacts"
+                value={artSearch}
+                onChange={(e) => setArtSearch(e.target.value)}
+              />
+            </div>
+            <div className="nx-art-toolbar">
+              <div className="nx-row-nowrap" style={{ gap: 8 }}>
+                <select className="nx-art-sel" value={artType} onChange={(e) => setArtType(e.target.value as any)}>
+                  <option value="all">All types</option>
+                  <option value="app">Apps</option>
+                  <option value="wiki">Wikis</option>
+                  <option value="doc">Documents</option>
+                </select>
+              </div>
+              <div className="nx-art-view-seg" role="group" aria-label="View layout">
+                <button type="button" className={artView === "grid" ? "active" : ""} onClick={() => setArtView("grid")} title="Grid view">
+                  <LayoutGrid size={14} />
+                </button>
+                <button type="button" className={artView === "list" ? "active" : ""} onClick={() => setArtView("list")} title="List view">
+                  <LayoutList size={14} />
+                </button>
+              </div>
+            </div>
+
+            {unifiedArtifacts.length === 0 ? (
+              <div className="nx-art-empty">
+                <Shapes size={28} strokeWidth={1.6} />
+                <h3>No artifacts</h3>
+                <p>Reports, apps, images, presentations, and other artifacts you create or upload will appear here</p>
+                <button type="button" className="nx-btn primary sm" onClick={() => setTab("apps")}>
+                  Create an artifact
+                </button>
+              </div>
+            ) : (
+              <div className={artView === "grid" ? "nx-art-grid" : "nx-art-list"}>
+                {unifiedArtifacts.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="nx-art-card"
+                    onClick={() => {
+                      if (item.kind === "app") {
+                        onOpenArtifact({
+                          id: item.id,
+                          title: item.title,
+                          kind: "html",
+                          language: "html",
+                          content: String(item.raw.html || item.raw.code || item.raw.content || "")
+                        });
+                      } else if (item.kind === "wiki") {
+                        setTab("wikis");
+                      } else {
+                        setTab("rag");
+                      }
+                    }}
+                  >
+                    <span className="nx-art-card-ico">
+                      {item.kind === "app" ? <FileCode2 size={16} /> : item.kind === "wiki" ? <BookOpen size={16} /> : <FileText size={16} />}
+                    </span>
+                    <div className="nx-art-card-copy">
+                      <strong>{item.title}</strong>
+                      <small>{item.desc}</small>
+                    </div>
+                    <span className="nx-art-kind-pill">{item.kind === "app" ? "App" : item.kind === "wiki" ? "Wiki" : "Doc"}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {tab === "projects" && (
           <div className="nx-grid-2">

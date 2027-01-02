@@ -1,18 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  Activity, ArrowUp, Bell, Brain, Check, Code2, CreditCard, Download, Eye, EyeOff,
-  Keyboard, KeyRound, Lock, MapPin, Palette, Pause, Pencil, Pin, Play, Plus, RefreshCw, RotateCcw,
-  Search, Shield, SlidersHorizontal, Sparkles, Square, TerminalSquare, Trash2, User, UserCheck, Volume2, X
+  Activity, ArrowUp, Bell, BookOpen, Brain, Check, Cloud, Code2, CreditCard, Download, Eye, EyeOff,
+  Globe, Keyboard, KeyRound, Lock, MapPin, Monitor, Palette, Pause, Pencil, Pin, Play, Plug, Plus, RefreshCw, RotateCcw,
+  Search, Shield, SlidersHorizontal, Smartphone, Sparkles, Square, TerminalSquare, Trash2, User, UserCheck, Volume2, X
 } from "lucide-react";
 import { api, copyText, downloadTextFile, getJson, loadCredentials, saveCredentials } from "../lib/api";
 import {
-  type AccentId, type ChatWidthId, type DensityId, type HeadersListsId, type MotionId,
-  type NexusPrefs, type ProseFontId, type ResponseLengthId, type SearchModeId, type SearchRegionId,
+  type AccentId, type BrowserUsePolicyId, type ChatWidthId, type DefaultDeviceId, type DensityId, type HeadersListsId,
+  type KeyboardHintStyleId, type MotionId, type NexusPrefs, type NotifChannelMode, type NotifChannelsPref,
+  type ProseFontId, type ResponseLengthId, type SearchModeId, type SearchRegionId,
   type SurfaceStyleId, type TerminalApprovalId, type TerminalRuntimeId, type ThemeId,
   buildChatsMarkdown, composePersonalizationInstructions, playCompletionChime, resetPrefs,
   speakWithPrefs, stripProfileHeader
 } from "../lib/prefs";
-import type { AuthConfig, AuthUser, ClientCredentials, QuotaSummary, ToastFn } from "../lib/types";
+import type { AuthConfig, AuthUser, ClientCredentials, NavSection, QuotaSummary, ToastFn } from "../lib/types";
 import { AccountPanel } from "../components/AccountPanel";
 
 type SettingsTab =
@@ -22,14 +23,19 @@ type SettingsTab =
   | "memory"
   | "notifications"
   | "configuration"
-  | "voice"
+  | "browser"
+  | "devices"
   | "vault"
+  | "plugins"
+  | "skills"
+  | "voice"
   | "privacy"
   | "plans"
+  | "api_platform"
   | "diag"
   | "admin";
 
-type SettingsGroup = "Account" | "Workspace" | "Other";
+type SettingsGroup = "Account" | "Computer" | "Other";
 
 interface Props {
   prefs: NexusPrefs;
@@ -49,24 +55,30 @@ interface Props {
   onSignOut?: () => void;
   isModal?: boolean;
   onClose?: () => void;
+  onNavigate?: (section: NavSection) => void;
 }
 
 const CATEGORIES: Array<{ id: SettingsTab; group: SettingsGroup; label: string; icon: any; keywords: string }> = [
   { id: "account", group: "Account", label: "Account", icon: UserCheck, keywords: "account login sign in sign out password email google github oauth profile devices sessions revoke delete" },
-  { id: "preferences", group: "Account", label: "Preferences", icon: Palette, keywords: "theme dark light auto oled slate parchment paper accent color font serif sans mono density width motion glass surface language autosuggest follow up enter chime artifacts" },
+  { id: "preferences", group: "Account", label: "Preferences", icon: Palette, keywords: "theme dark light auto oled slate parchment paper accent teal color font serif sans mono density width motion glass surface language autosuggest follow up enter chime artifacts shortcuts tracking" },
   { id: "personalization", group: "Account", label: "Personalization", icon: User, keywords: "profile name occupation company role location share response length headers lists preset instructions persona hinglish coder designer" },
-  { id: "memory", group: "Account", label: "Memory", icon: Brain, keywords: "memory vault list edit search dreaming review inbox auto save sensitive guard health politics religion export clear pin pause" },
-  { id: "notifications", group: "Account", label: "Notifications", icon: Bell, keywords: "pulse notifications briefing digest hour mute boost telegram scheduled search reminders" },
-  { id: "configuration", group: "Workspace", label: "Configuration", icon: SlidersHorizontal, keywords: "extended context window queue messages rag cache effort mode web search exa fusion deep fast region terminal bash shell python pyodide sandbox runner cloud linux approval policy timeout" },
-  { id: "voice", group: "Workspace", label: "Voice & Speech", icon: Volume2, keywords: "voice speech tts speed pitch dictation auto read test audio" },
-  { id: "vault", group: "Workspace", label: "Credential vault", icon: KeyRound, keywords: "credential vault byok api key gemini groq anthropic openai secrets shortcuts keyboard curl endpoint credentials user key admin token copy fenced" },
-  { id: "privacy", group: "Workspace", label: "Privacy & Data", icon: Lock, keywords: "privacy incognito temporary training opt out export backup clear session delete chats reset" },
+  { id: "memory", group: "Account", label: "Memory", icon: Brain, keywords: "memory vault list edit search dreaming review inbox auto save sensitive guard health politics religion export clear pin pause history" },
+  { id: "notifications", group: "Account", label: "Notifications", icon: Bell, keywords: "pulse notifications briefing digest hour mute boost telegram scheduled search reminders email push" },
+  { id: "configuration", group: "Computer", label: "Configuration", icon: SlidersHorizontal, keywords: "extended context window queue messages rag cache effort mode web search exa fusion deep fast region terminal bash shell python pyodide sandbox runner cloud linux approval policy timeout" },
+  { id: "browser", group: "Computer", label: "Browser use", icon: Globe, keywords: "browser use local extension site permissions allow block ask computer control" },
+  { id: "devices", group: "Computer", label: "Devices", icon: Smartphone, keywords: "devices remote control cloud termux runner cli install desktop download" },
+  { id: "vault", group: "Computer", label: "Credential vault", icon: KeyRound, keywords: "credential vault byok api key gemini groq anthropic openai secrets shortcuts keyboard curl endpoint credentials user key admin token copy fenced" },
+  { id: "plugins", group: "Computer", label: "Plugins", icon: Plug, keywords: "plugins connectors mcp oauth custom" },
+  { id: "skills", group: "Computer", label: "Skills", icon: Sparkles, keywords: "skills packs prompts workflows automation" },
+  { id: "voice", group: "Computer", label: "Voice & Speech", icon: Volume2, keywords: "voice speech tts speed pitch dictation auto read test audio" },
+  { id: "privacy", group: "Computer", label: "Privacy & Data", icon: Lock, keywords: "privacy incognito temporary training opt out export backup clear session delete chats reset" },
   { id: "plans", group: "Other", label: "Plans & Billing", icon: CreditCard, keywords: "billing plans quota rolling 5h weekly credits pricing upgrade pro ultra" },
+  { id: "api_platform", group: "Other", label: "API Platform", icon: Code2, keywords: "api platform endpoint cli sdk docs install curl" },
   { id: "diag", group: "Other", label: "Diagnostics", icon: Activity, keywords: "health self test diagnostics bindings latency json" },
   { id: "admin", group: "Other", label: "Admin", icon: Shield, keywords: "admin security audit events token issue revoke credits flags" }
 ];
 
-const GROUPS: SettingsGroup[] = ["Account", "Workspace", "Other"];
+const GROUPS: SettingsGroup[] = ["Account", "Computer", "Other"];
 
 function mapInitialTab(raw?: string | null): SettingsTab {
   if (!raw) return "preferences";
@@ -87,6 +99,7 @@ const THEMES: Array<{ id: ThemeId; name: string; desc: string; bg: string; surfa
 ];
 
 const ACCENTS: Array<{ id: AccentId; name: string; hex: string }> = [
+  { id: "teal", name: "Studio Teal", hex: "#138287" },
   { id: "terracotta", name: "Terracotta", hex: "#d97757" },
   { id: "emerald", name: "Emerald", hex: "#10b981" },
   { id: "sapphire", name: "Sapphire", hex: "#3b82f6" },
@@ -200,10 +213,11 @@ function SettingRow({ title, desc, children }: { title: string; desc?: string; c
 
 export function SettingsView({
   prefs, updatePrefs, quota, onRefreshQuota, chats, onClearLocalChats, sessionId, toast,
-  authUser = null, authConfig = null, initialTab = null, clearInitialTab, onOpenAuth, onAuthUserUpdated, onSignOut, isModal = false, onClose
+  authUser = null, authConfig = null, initialTab = null, clearInitialTab, onOpenAuth, onAuthUserUpdated, onSignOut, isModal = false, onClose, onNavigate
 }: Props) {
   const [tab, setTab] = useState<SettingsTab>(() => mapInitialTab(initialTab));
   const [filter, setFilter] = useState("");
+  const [siteDraft, setSiteDraft] = useState("");
   const [creds, setCreds] = useState<ClientCredentials>(loadCredentials());
   const [showKey, setShowKey] = useState(false);
   const [showAdm, setShowAdm] = useState(false);
@@ -725,6 +739,38 @@ export function SettingsView({
                     <SettingRow title="Show NEXUS Tier Badge" desc="Show NEXUS Core / Fast / Pro indicator above replies">
                       <Toggle checked={prefs.showModelTier} onChange={(v) => updatePrefs({ showModelTier: v })} label="Show tier badge" />
                     </SettingRow>
+                    <SettingRow title="Keyboard shortcut hints" desc="Display shortcuts as symbols (⌘⇧) or full key names (Ctrl+Shift)">
+                      <select
+                        className="nx-input nx-set-select"
+                        value={prefs.keyboardHintStyle || "text"}
+                        onChange={(e) => updatePrefs({ keyboardHintStyle: e.target.value as KeyboardHintStyleId })}
+                      >
+                        <option value="text">Text</option>
+                        <option value="symbols">Symbols</option>
+                      </select>
+                    </SettingRow>
+                    <SettingRow title="Opt out of advertising tracking" desc="Save an advertising tracking opt-out preference for your account">
+                      <Toggle checked={prefs.adTrackingOptOut !== false} onChange={(v) => updatePrefs({ adTrackingOptOut: v })} label="Opt out of advertising tracking" />
+                    </SettingRow>
+                  </div>
+                </div>
+
+                <div className="nx-set-section">
+                  <div className="nx-set-subhead">Artificial Intelligence</div>
+                  <div className="nx-set-card">
+                    <SettingRow title="Image generation model" desc="Select high-speed or studio-quality visual synthesis">
+                      <button type="button" className="nx-btn sm" onClick={() => setTab("plans")}>
+                        {quota?.plan && quota.plan !== "free" ? "Active (Pro)" : "Upgrade to select"}
+                      </button>
+                    </SettingRow>
+                    <SettingRow title="Video generation model" desc="Studio motion synthesis (coming to Max tier)">
+                      <button type="button" className="nx-btn sm" onClick={() => setTab("plans")}>
+                        Upgrade to Max
+                      </button>
+                    </SettingRow>
+                    <SettingRow title="AI data retention" desc="Allow anonymized diagnostics to improve NEXUS routing. Turn off to opt out.">
+                      <Toggle checked={!prefs.trainingOptOut} onChange={(v) => updatePrefs({ trainingOptOut: !v })} label="AI data retention" />
+                    </SettingRow>
                   </div>
                 </div>
               </div>
@@ -1206,6 +1252,33 @@ export function SettingsView({
                         )}
                       </div>
                     </SettingRow>
+                    {([
+                      { key: "activity", title: "Activity and updates", desc: "Get notified when your tasks need input or are completed" },
+                      { key: "automations", title: "Automations", desc: "Get updates when your automations run or complete" },
+                      { key: "shared", title: "Shared activity", desc: "Get notified when someone shares sessions or files with you" },
+                      { key: "usage", title: "Usage and credits", desc: "Get notified about usage updates and remaining credits" },
+                      { key: "product", title: "Product updates", desc: "Get notified about new features, tips, and occasional updates" }
+                    ] as Array<{ key: keyof NotifChannelsPref; title: string; desc: string }>).map((row) => (
+                      <SettingRow key={row.key} title={row.title} desc={row.desc}>
+                        <select
+                          className="nx-input nx-set-select"
+                          value={prefs.notifChannels?.[row.key] || "email"}
+                          onChange={(e) => {
+                            const nextMode = e.target.value as NotifChannelMode;
+                            updatePrefs({
+                              notifChannels: {
+                                ...(prefs.notifChannels || { activity: "email", automations: "email", shared: "email", usage: "email", product: "email" }),
+                                [row.key]: nextMode
+                              }
+                            });
+                          }}
+                        >
+                          <option value="email">Email</option>
+                          <option value="push">Push</option>
+                          <option value="off">Off</option>
+                        </select>
+                      </SettingRow>
+                    ))}
                     <SettingRow title="Daily Pulse Digest" desc="Curate morning updates automatically from your interests &amp; projects">
                       <Toggle checked={pulseCfg.enabled} onChange={(v) => setPulseCfg((p) => ({ ...p, enabled: v }))} label="Enable Pulse" />
                     </SettingRow>
@@ -1863,6 +1936,230 @@ export function SettingsView({
                   </details>
                 )}
                 {!health && !selfTest && <div className="nx-empty">Run live self-test to verify LLMs, KV, D1, Vectorize, photo search, and bindings right from the UI.</div>}
+              </div>
+            )}
+
+            {tab === "browser" && (
+              <div className="nx-col" style={{ gap: 18 }}>
+                <div className="nx-set-section">
+                  <div className="nx-set-section-head">
+                    <h2>Browser use</h2>
+                    <p className="nx-muted">Control how NEXUS Computer uses your browsers and the sites you visit.</p>
+                  </div>
+                  <div className="nx-set-card">
+                    <SettingRow
+                      title="Let Computer use your local browsers"
+                      desc="Via the local Browser Shell, connected CLI, or authorized runner."
+                    >
+                      <select
+                        className="nx-input nx-set-select"
+                        value={prefs.browserUsePolicy || "ask"}
+                        onChange={(e) => {
+                          updatePrefs({ browserUsePolicy: e.target.value as BrowserUsePolicyId });
+                          toast("Browser policy updated", "ok");
+                        }}
+                      >
+                        <option value="ask">Ask for permission</option>
+                        <option value="always">Always allow</option>
+                        <option value="never">Never allow</option>
+                      </select>
+                    </SettingRow>
+                    <SettingRow
+                      title="Control this browser"
+                      desc="Open NEXUS Browser Shell / preview pane for live interactive runs."
+                    >
+                      <button type="button" className="nx-btn sm" onClick={() => onNavigate?.("terminal")}>
+                        Open Terminal
+                      </button>
+                    </SettingRow>
+                  </div>
+                </div>
+
+                <div className="nx-set-section">
+                  <div className="nx-set-subhead">Site permissions</div>
+                  <p className="nx-muted" style={{ margin: "-6px 0 8px", fontSize: 12.2 }}>Choose which domains NEXUS Computer is permitted to inspect.</p>
+                  <div className="nx-set-card">
+                    <div className="nx-set-card-block" style={{ display: "grid", gap: 10 }}>
+                      <div className="nx-row-nowrap" style={{ gap: 8 }}>
+                        <input
+                          className="nx-input"
+                          style={{ flex: 1 }}
+                          placeholder="example.com"
+                          value={siteDraft}
+                          onChange={(e) => setSiteDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              const d = siteDraft.trim().toLowerCase().replace(/^https?:\/\//, "").split("/")[0];
+                              if (!d) return;
+                              const cur = prefs.browserAllowedSites || [];
+                              if (!cur.includes(d)) updatePrefs({ browserAllowedSites: [...cur, d] });
+                              setSiteDraft("");
+                              toast(`Added ${d}`, "ok");
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="nx-btn sm"
+                          onClick={() => {
+                            const d = siteDraft.trim().toLowerCase().replace(/^https?:\/\//, "").split("/")[0];
+                            if (!d) return;
+                            const cur = prefs.browserAllowedSites || [];
+                            if (!cur.includes(d)) updatePrefs({ browserAllowedSites: [...cur, d] });
+                            setSiteDraft("");
+                            toast(`Added ${d}`, "ok");
+                          }}
+                        >
+                          Add
+                        </button>
+                      </div>
+                      {(prefs.browserAllowedSites || []).length > 0 ? (
+                        <div className="nx-col" style={{ gap: 6 }}>
+                          {(prefs.browserAllowedSites || []).map((site) => (
+                            <div key={site} className="nx-row-nowrap" style={{ justifyContent: "space-between", padding: "6px 10px", borderRadius: 9, border: "1px solid var(--border)" }}>
+                              <span style={{ fontSize: 12.5 }}>{site}</span>
+                              <button
+                                type="button"
+                                className="nx-icon-btn"
+                                title={`Remove ${site}`}
+                                onClick={() => updatePrefs({ browserAllowedSites: (prefs.browserAllowedSites || []).filter((x) => x !== site) })}
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="nx-muted" style={{ fontSize: 12 }}>No custom domains added yet. All domains follow your policy above.</div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {tab === "devices" && (
+              <div className="nx-col" style={{ gap: 18 }}>
+                <div className="nx-set-section">
+                  <div className="nx-set-section-head">
+                    <h2>Devices</h2>
+                    <p className="nx-muted">Your connected devices available for remote control &amp; execution.</p>
+                  </div>
+                  <div className="nx-set-card">
+                    <SettingRow
+                      title="Default device"
+                      desc="Where your new sessions run. You can choose another for each session."
+                    >
+                      <select
+                        className="nx-input nx-set-select"
+                        value={prefs.defaultDevice || "cloud"}
+                        onChange={(e) => {
+                          const v = e.target.value as DefaultDeviceId;
+                          updatePrefs({
+                            defaultDevice: v,
+                            terminalRuntime: v === "browser" ? "browser" : v === "termux" ? "cloud" : "auto"
+                          });
+                          toast(`Default device: ${v}`, "ok");
+                        }}
+                      >
+                        <option value="cloud">Cloud</option>
+                        <option value="browser">Local Browser Shell</option>
+                        <option value="termux">Termux / CLI Runner</option>
+                      </select>
+                    </SettingRow>
+                  </div>
+                </div>
+
+                <div className="nx-set-section">
+                  <div className="nx-set-subhead">All devices</div>
+                  <div className="nx-set-card">
+                    <SettingRow
+                      title="Connect your phone or desktop CLI"
+                      desc="Install NEXUS CLI or start Termux sandbox-runner to link a live device to your account."
+                    >
+                      <button type="button" className="nx-btn sm" onClick={() => onNavigate?.("agent")}>
+                        <Download size={13} /> Install NEXUS CLI
+                      </button>
+                    </SettingRow>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {tab === "plugins" && (
+              <div className="nx-col" style={{ gap: 18 }}>
+                <div className="nx-set-section">
+                  <div className="nx-set-section-head">
+                    <h2>Plugins</h2>
+                    <p className="nx-muted">Manage connected MCP servers, OAuth apps, custom endpoints, and granular tool permissions.</p>
+                  </div>
+                  <div className="nx-set-card">
+                    <SettingRow
+                      title="Open Plugins Directory"
+                      desc="Connect GitHub, Cloudflare, Gmail, Notion, Telegram, or add any custom MCP server."
+                    >
+                      <button type="button" className="nx-btn sm primary" onClick={() => onNavigate?.("connect")}>
+                        <Plug size={13} /> Open Plugins
+                      </button>
+                    </SettingRow>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {tab === "skills" && (
+              <div className="nx-col" style={{ gap: 18 }}>
+                <div className="nx-set-section">
+                  <div className="nx-set-section-head">
+                    <h2>Skills</h2>
+                    <p className="nx-muted">Reusable instructions, 100 built-in skill packs, and persistent specialist @Bots.</p>
+                  </div>
+                  <div className="nx-set-card">
+                    <SettingRow
+                      title="Open Skills &amp; Automations"
+                      desc="Browse built-in engineering, research, design, and writing skills or upload custom skill packs."
+                    >
+                      <button type="button" className="nx-btn sm primary" onClick={() => onNavigate?.("automate")}>
+                        <Sparkles size={13} /> Open Skills
+                      </button>
+                    </SettingRow>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {tab === "api_platform" && (
+              <div className="nx-col" style={{ gap: 18 }}>
+                <div className="nx-set-section">
+                  <div className="nx-set-section-head">
+                    <h2>API Platform</h2>
+                    <p className="nx-muted">Use NEXUS from your terminal, scripts, or CI workflows.</p>
+                  </div>
+                  <div className="nx-set-card">
+                    <SettingRow title="API Endpoint" desc="Unified REST &amp; SSE streaming endpoint">
+                      <button type="button" className="nx-btn sm" onClick={async () => { await copyText(`${window.location.origin}/api`); toast("API URL copied", "ok"); }}>
+                        Copy /api URL
+                      </button>
+                    </SettingRow>
+                    <SettingRow title="CLI Quick Install (Linux / macOS / Termux)" desc="Zero-dependency Node 18+ terminal agent">
+                      <button
+                        type="button"
+                        className="nx-btn sm primary"
+                        onClick={async () => {
+                          await copyText(`curl -fsSL ${window.location.origin}/cli/install.sh | bash`);
+                          toast("Install command copied", "ok");
+                        }}
+                      >
+                        Copy install command
+                      </button>
+                    </SettingRow>
+                    <SettingRow title="Credential Vault" desc="Manage personal API tokens and optional provider keys">
+                      <button type="button" className="nx-btn sm" onClick={() => setTab("vault")}>
+                        Open Vault
+                      </button>
+                    </SettingRow>
+                  </div>
+                </div>
               </div>
             )}
 

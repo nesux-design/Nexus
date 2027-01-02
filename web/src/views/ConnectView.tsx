@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Activity, BookOpen, CheckCircle2, ChevronDown, ChevronUp, ExternalLink,
-  Eye, EyeOff, FileText, KeyRound, Lock, MessageSquare, Phone, Play, Plug, Plus,
+  Activity, BookOpen, CheckCircle2, ChevronDown, ChevronRight, ChevronUp, ExternalLink,
+  Eye, EyeOff, FileText, Globe, KeyRound, Link2, Lock, MessageSquare, Phone, Play, Plug, Plus,
   RefreshCw, Search, ShieldAlert, ShieldCheck, Sparkles, Tag, Trash2, Unplug, User, Users, Wrench, X, Zap
 } from "lucide-react";
-import { api } from "../lib/api";
+import { api, copyText } from "../lib/api";
 import { requestConfirm } from "../lib/confirm";
 import type { ToastFn } from "../lib/types";
 import { ConnectorLogo } from "../components/ConnectorLogo";
@@ -12,6 +12,7 @@ import { ConnectorLogo } from "../components/ConnectorLogo";
 interface Props {
   toast: ToastFn;
   onRunInChat?: (prompt: string) => void;
+  onOpenSkills?: () => void;
   refreshSignal?: number;
 }
 
@@ -306,12 +307,46 @@ function NormalizedToolOutput({ result }: { result: any }) {
   );
 }
 
-export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
+export function ConnectView({ toast, onRunInChat, onOpenSkills, refreshSignal = 0 }: Props) {
   const [tab, setTab] = useState<"mcp" | "plugins" | "custom" | "telegram">("mcp");
   const [mcpList, setMcpList] = useState<any[]>([]);
   const [mcpLoading, setMcpLoading] = useState(false);
   const [mcpFilter, setMcpFilter] = useState("");
   const [category, setCategory] = useState("all");
+  const [pluginScope, setPluginScope] = useState<"discover" | "installed">("discover");
+  const [detailApp, setDetailApp] = useState<any | null>(null);
+  const [detailTools, setDetailTools] = useState<any[]>([]);
+  const [detailToolsBusy, setDetailToolsBusy] = useState(false);
+  const [permSearch, setPermSearch] = useState("");
+  const [permOpenRead, setPermOpenRead] = useState(false);
+  const [permOpenWrite, setPermOpenWrite] = useState(false);
+  const [pluginPerms, setPluginPerms] = useState<Record<string, "allow" | "ask" | "block">>(() => {
+    try { return JSON.parse(localStorage.getItem("nx_plugin_perms_v1") || "{}"); } catch { return {}; }
+  });
+  const setPermMode = (key: string, mode: "allow" | "ask" | "block") => {
+    setPluginPerms((prev) => {
+      const next = { ...prev, [key]: mode };
+      try { localStorage.setItem("nx_plugin_perms_v1", JSON.stringify(next)); } catch {}
+      return next;
+    });
+  };
+  const openPluginDetail = async (c: any) => {
+    setDetailApp(c);
+    setPermSearch("");
+    setDetailTools([]);
+    setPermOpenRead(false);
+    setPermOpenWrite(false);
+    const id = c.id || c.name;
+    if (c.connected && id) {
+      setDetailToolsBusy(true);
+      try {
+        const res = await api({ action: "mcp_tools_list", connector: id });
+        const raw = Array.isArray(res?.tools) ? res.tools : Array.isArray(res?.result?.tools) ? res.result.tools : [];
+        setDetailTools(raw);
+      } catch {}
+      setDetailToolsBusy(false);
+    }
+  };
   const [busyId, setBusyId] = useState<string | null>(null);
   const [plugins, setPlugins] = useState<any[]>([]);
   const [pluginsLoading, setPluginsLoading] = useState(false);
@@ -1043,22 +1078,241 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
     return raw.filter((t: any) => `${t.name || ""} ${t.description || ""} ${resolveRisk(t)}`.toLowerCase().includes(q));
   }, [toolsModal, toolSearch]);
 
+  if (detailApp) {
+    const dId = detailApp.id || detailApp.name;
+    const dName = cleanName(detailApp);
+    const dConnected = Boolean(detailApp.connected);
+    const dDesc = detailApp.description || detailApp.note || "Extend NEXUS Computer and Chat with live actions from this plugin.";
+    const qPerm = permSearch.trim().toLowerCase();
+    const readTools = detailTools.filter((t: any) => resolveRisk(t) === "read").filter((t: any) => !qPerm || `${t.name} ${t.description || ""}`.toLowerCase().includes(qPerm));
+    const writeTools = detailTools.filter((t: any) => resolveRisk(t) !== "read").filter((t: any) => !qPerm || `${t.name} ${t.description || ""}`.toLowerCase().includes(qPerm));
+    const readMode = pluginPerms[`${dId}:read`] || "allow";
+    const writeMode = pluginPerms[`${dId}:write`] || "ask";
+    const dHost = (() => {
+      try {
+        return detailApp.url || detailApp.mcpUrl ? new URL(detailApp.url || detailApp.mcpUrl).hostname : "";
+      } catch {
+        return "";
+      }
+    })();
+    const dCat = String(detailApp.category || "Productivity").replace(/^./, (x) => x.toUpperCase());
+
+    return (
+      <div className="nx-page">
+        <div className="nx-page-inner nx-plugin-detail-wrap">
+          <div className="nx-pd-breadcrumb">
+            <button type="button" onClick={() => setDetailApp(null)}>Plugins</button>
+            <ChevronRight size={13} />
+            <span>{dName}</span>
+          </div>
+
+          <div className="nx-pd-hero">
+            <div className="nx-pd-hero-left">
+              <div className="nx-pd-logo">
+                <ConnectorLogo id={dId} name={dName} size={48} />
+              </div>
+              <div className="nx-pd-hero-text">
+                <div className="nx-pd-title-row">
+                  <h1>{dName}</h1>
+                  <CheckCircle2 size={15} className="nx-pd-verified" aria-label="Verified connector" />
+                </div>
+                <p>{dDesc}</p>
+                <div className="nx-pd-byline">
+                  by {detailApp.publisher || dName}
+                  {detailApp.featured && <span className="nx-pd-pop-tag">Popular ↗</span>}
+                </div>
+              </div>
+            </div>
+            <div className="nx-row-nowrap" style={{ gap: 8 }}>
+              {dConnected ? (
+                <>
+                  <button type="button" className="nx-btn sm" onClick={() => void openToolsModal(dId, dName, false)}>
+                    <Wrench size={13} /> Inspect tools
+                  </button>
+                  {onRunInChat && (
+                    <button type="button" className="nx-btn primary sm" onClick={() => onRunInChat(`What can you do with ${dName}?`)}>
+                      Use in chat
+                    </button>
+                  )}
+                </>
+              ) : detailApp.auth === "bridge" ? (
+                <button type="button" className="nx-btn primary sm" onClick={() => { setDetailApp(null); setTab("telegram"); }}>
+                  <Plus size={13} /> Connect
+                </button>
+              ) : detailApp.auth === "api-key" || detailApp.configured === false ? (
+                <button type="button" className="nx-btn primary sm" onClick={() => openBuiltinTokenModal(dId, dName)}>
+                  <Plus size={13} /> Connect
+                </button>
+              ) : (
+                <button type="button" className="nx-btn primary sm" disabled={busyId === dId} onClick={() => void startMcpOAuth(detailApp)}>
+                  <Plus size={13} /> {busyId === dId ? "Opening…" : "Connect"}
+                </button>
+              )}
+              <button
+                type="button"
+                className="nx-icon-btn"
+                title="Copy plugin link"
+                onClick={async () => {
+                  await copyText(`${window.location.origin}/app?plugin=${encodeURIComponent(dId)}`);
+                  toast("Plugin link copied", "ok");
+                }}
+              >
+                <Link2 size={15} />
+              </button>
+            </div>
+          </div>
+
+          <section className="nx-pd-sec">
+            <h2>Overview</h2>
+            <ul className="nx-pd-bullets">
+              <li><Search size={13} /> Query live records, items, and workspace state directly inside chat.</li>
+              <li><Sparkles size={13} /> Ground answers with verified real-time context from your connected {dName} account.</li>
+              <li><ShieldCheck size={13} /> OAuth tokens are encrypted per user and scoped with read/write permissions.</li>
+              <li><Zap size={13} /> Trigger {dName} seamlessly using <code>@</code> mentions or automated workflows.</li>
+            </ul>
+          </section>
+
+          <section className="nx-pd-sec">
+            <div className="nx-pd-perm-head">
+              <h2>Manage permissions</h2>
+              <div className="nx-pd-perm-search">
+                <Search size={13} />
+                <input
+                  placeholder="Search tools"
+                  value={permSearch}
+                  onChange={(e) => setPermSearch(e.target.value)}
+                />
+              </div>
+            </div>
+            <div className="nx-pd-perm-list">
+              <div className="nx-pd-perm-row">
+                <button type="button" className="nx-pd-perm-toggle" onClick={() => setPermOpenRead((v) => !v)}>
+                  {permOpenRead ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  <span>Read-only tools ({dConnected ? readTools.length : "—"})</span>
+                </button>
+                <select
+                  className="nx-pd-perm-sel"
+                  value={readMode}
+                  onChange={(e) => {
+                    const v = e.target.value as "allow" | "ask" | "block";
+                    setPermMode(`${dId}:read`, v);
+                    toast(`Read-only tools set to ${v}`, "ok");
+                  }}
+                >
+                  <option value="allow">Allow</option>
+                  <option value="ask">Ask</option>
+                  <option value="block">Block</option>
+                </select>
+              </div>
+              {permOpenRead && (
+                <div className="nx-pd-perm-sub">
+                  {detailToolsBusy ? (
+                    <div className="nx-muted" style={{ fontSize: 12 }}>Loading live tools…</div>
+                  ) : !dConnected ? (
+                    <div className="nx-muted" style={{ fontSize: 12 }}>Connect {dName} to inspect and customize individual tools.</div>
+                  ) : readTools.length === 0 ? (
+                    <div className="nx-muted" style={{ fontSize: 12 }}>No read-only tools match your filter.</div>
+                  ) : (
+                    readTools.map((t: any) => (
+                      <div key={t.name} className="nx-pd-tool-item">
+                        <div>
+                          <code>{t.name}</code>
+                          {t.description && <small>{String(t.description).slice(0, 120)}</small>}
+                        </div>
+                        <select
+                          className="nx-pd-perm-sel sm"
+                          value={pluginPerms[`${dId}:tool:${t.name}`] || readMode}
+                          onChange={(e) => setPermMode(`${dId}:tool:${t.name}`, e.target.value as "allow" | "ask" | "block")}
+                        >
+                          <option value="allow">Allow</option>
+                          <option value="ask">Ask</option>
+                          <option value="block">Block</option>
+                        </select>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+
+              <div className="nx-pd-perm-row">
+                <button type="button" className="nx-pd-perm-toggle" onClick={() => setPermOpenWrite((v) => !v)}>
+                  {permOpenWrite ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  <span>Write / delete tools ({dConnected ? writeTools.length : "—"})</span>
+                </button>
+                <select
+                  className="nx-pd-perm-sel"
+                  value={writeMode}
+                  onChange={(e) => {
+                    const v = e.target.value as "allow" | "ask" | "block";
+                    setPermMode(`${dId}:write`, v);
+                    toast(`Write/delete tools set to ${v}`, "ok");
+                  }}
+                >
+                  <option value="allow">Allow</option>
+                  <option value="ask">Ask</option>
+                  <option value="block">Block</option>
+                </select>
+              </div>
+              {permOpenWrite && (
+                <div className="nx-pd-perm-sub">
+                  {detailToolsBusy ? (
+                    <div className="nx-muted" style={{ fontSize: 12 }}>Loading live tools…</div>
+                  ) : !dConnected ? (
+                    <div className="nx-muted" style={{ fontSize: 12 }}>Connect {dName} to inspect write &amp; destructive tools.</div>
+                  ) : writeTools.length === 0 ? (
+                    <div className="nx-muted" style={{ fontSize: 12 }}>No write/delete tools match your filter.</div>
+                  ) : (
+                    writeTools.map((t: any) => (
+                      <div key={t.name} className="nx-pd-tool-item">
+                        <div>
+                          <code>{t.name}</code>
+                          {t.description && <small>{String(t.description).slice(0, 120)}</small>}
+                        </div>
+                        <select
+                          className="nx-pd-perm-sel sm"
+                          value={pluginPerms[`${dId}:tool:${t.name}`] || writeMode}
+                          onChange={(e) => setPermMode(`${dId}:tool:${t.name}`, e.target.value as "allow" | "ask" | "block")}
+                        >
+                          <option value="allow">Allow</option>
+                          <option value="ask">Ask</option>
+                          <option value="block">Block</option>
+                        </select>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+          </section>
+
+          <section className="nx-pd-sec">
+            <h2>Information</h2>
+            <div className="nx-pd-info-grid">
+              <span>Publisher</span><div>{detailApp.publisher || dName}</div>
+              <span>Categories</span>
+              <div className="nx-row" style={{ gap: 6, flexWrap: "wrap" }}>
+                <span className="nx-pd-cat-chip">{dCat}</span>
+                <span className="nx-pd-cat-chip">{detailApp.auth === "open" ? "Zero Auth" : detailApp.auth === "api-key" ? "API Key" : "OAuth 2.1"}</span>
+              </div>
+              {dHost && (<><span>Endpoint</span><div className="nx-pd-info-link"><Globe size={13} /> {dHost}</div></>)}
+              <span>Protocol</span><div>MCP Streamable HTTP</div>
+              <span>Status</span><div>{dConnected ? "Connected & Ready" : "Not connected"}</div>
+            </div>
+          </section>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="nx-page">
       <div className="nx-page-inner">
         <div className="nx-page-header" style={{ alignItems: "flex-start" }}>
           <div>
-            <div className="nx-row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-              <h1 className="nx-page-title">Apps &amp; Connectors</h1>
-              <span className="nx-proto-pill">MCP 2026-07-28</span>
-            </div>
-            <p className="nx-page-desc">Connect stateless Streamable HTTP MCP servers, OAuth 2.1 apps with CIMD discovery, or custom endpoints live in chat.</p>
+            <h1 className="nx-page-title">Plugins</h1>
+            <p className="nx-page-desc">Extend what NEXUS Computer can do with verified plugins, MCP servers, and skills.</p>
           </div>
           <div className="nx-row-nowrap" style={{ gap: 8, alignItems: "center" }}>
-            <span className={`nx-conn-pill${connectedApps.length + customs.filter((c) => c.connected).length > 0 ? " on" : ""}`}>
-              <span className="nx-conn-dot" />
-              {connectedApps.length + customs.filter((c) => c.connected).length} Connected
-            </span>
             <div className="nx-add-custom-wrap">
               <button
                 type="button"
@@ -1100,49 +1354,68 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
           </div>
         </div>
 
-        <div className="nx-subtabs">
-          <button className={`nx-subtab${tab === "mcp" ? " active" : ""}`} onClick={() => { setTab("mcp"); void loadMcp(); }}>
-            Directory ({mcpList.filter((c) => !c.usePlugin).length || 33})
-          </button>
-          <button className={`nx-subtab${tab === "custom" ? " active" : ""}`} onClick={() => { setTab("custom"); void loadCustoms(); }}>
-            Custom MCP ({customs.length})
-          </button>
-          <button className={`nx-subtab${tab === "plugins" ? " active" : ""}`} onClick={() => { setTab("plugins"); void loadPlugins(); }}>
-            OAuth Plugins{plugins.length ? ` (${plugins.length})` : ""}
-          </button>
-          <button className={`nx-subtab${tab === "telegram" ? " active" : ""}`} onClick={() => { setTab("telegram"); void loadPlugins(); void loadTgBotStatus(); }}>
-            Telegram{tgConnected && <span className="nx-tg-tab-dot" aria-label="Connected" />}
-          </button>
+        <div className="nx-plugins-search-row">
+          <div className="nx-row-nowrap" style={{ position: "relative", flex: 1 }}>
+            <Search size={15} style={{ position: "absolute", left: 13, color: "var(--text-muted)", pointerEvents: "none" }} />
+            <input
+              className="nx-input"
+              style={{ width: "100%", paddingLeft: 38, height: 42, borderRadius: 12 }}
+              placeholder="Search plugins, skills, and connectors"
+              value={mcpFilter}
+              onChange={(e) => setMcpFilter(e.target.value)}
+            />
+          </div>
+        </div>
+
+        <div className="nx-plugins-filter-row">
+          <div className="nx-plugins-seg">
+            <button type="button" className={tab === "mcp" ? "active" : ""} onClick={() => { setTab("mcp"); void loadMcp(); }}>
+              Plugins
+            </button>
+            <button type="button" onClick={() => onOpenSkills?.()}>
+              Skills
+            </button>
+          </div>
+          <div className="nx-plugins-seg">
+            <button
+              type="button"
+              className={pluginScope === "discover" && tab === "mcp" ? "active" : ""}
+              onClick={() => { setTab("mcp"); setPluginScope("discover"); setCategory("all"); }}
+            >
+              Discover
+            </button>
+            <button
+              type="button"
+              className={pluginScope === "installed" && tab === "mcp" ? "active" : ""}
+              onClick={() => { setTab("mcp"); setPluginScope("installed"); setCategory("connected"); }}
+            >
+              Installed ({connectedApps.length})
+            </button>
+          </div>
+          <div className="nx-plugins-extra-tabs">
+            <button type="button" className={`nx-subtab sm${tab === "custom" ? " active" : ""}`} onClick={() => { setTab("custom"); void loadCustoms(); }}>
+              Custom ({customs.length})
+            </button>
+            <button type="button" className={`nx-subtab sm${tab === "plugins" ? " active" : ""}`} onClick={() => { setTab("plugins"); void loadPlugins(); }}>
+              Direct OAuth
+            </button>
+            <button type="button" className={`nx-subtab sm${tab === "telegram" ? " active" : ""}`} onClick={() => { setTab("telegram"); void loadPlugins(); void loadTgBotStatus(); }}>
+              Telegram{tgConnected && <span className="nx-tg-tab-dot" aria-label="Connected" />}
+            </button>
+            <select
+              className="nx-plugins-cat-sel"
+              value={category}
+              onChange={(e) => { setTab("mcp"); setCategory(e.target.value); setPluginScope(e.target.value === "connected" ? "installed" : "discover"); }}
+            >
+              {CATEGORIES.map((cat) => (
+                <option key={cat.id} value={cat.id}>{cat.id === "all" ? "All categories" : cat.label}</option>
+              ))}
+            </select>
+          </div>
         </div>
 
         {tab === "mcp" && (
           <div className="nx-col" style={{ gap: 16 }}>
-            <div className="nx-col" style={{ gap: 10 }}>
-              <div className="nx-row-nowrap" style={{ position: "relative" }}>
-                <Search size={15} style={{ position: "absolute", left: 13, color: "var(--text-muted)", pointerEvents: "none" }} />
-                <input
-                  className="nx-input"
-                  style={{ width: "100%", paddingLeft: 38, height: 42, borderRadius: 12 }}
-                  placeholder="Search apps (Netlify, GitHub, Slack, Notion, Cloudflare…)"
-                  value={mcpFilter}
-                  onChange={(e) => setMcpFilter(e.target.value)}
-                />
-              </div>
-              <div className="nx-cat-rail">
-                {CATEGORIES.map((cat) => (
-                  <button
-                    key={cat.id}
-                    className={`nx-cat-pill${category === cat.id ? " active" : ""}`}
-                    onClick={() => setCategory(cat.id)}
-                  >
-                    {cat.label}
-                    {cat.id === "connected" && connectedApps.length > 0 && (
-                      <span className="nx-cat-count">{connectedApps.length}</span>
-                    )}
-                  </button>
-                ))}
-              </div>
-            </div>
 
             {category === "all" && !mcpFilter.trim() && connectedApps.length > 0 && (
               <div className="nx-col" style={{ gap: 10 }}>
@@ -1152,7 +1425,7 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                     const name = cleanName(c);
                     return (
                       <div className="nx-app-card connected" key={`active-${c.id}`}>
-                        <div className="nx-app-card-head">
+                        <div className="nx-app-card-head" style={{ cursor: "pointer" }} onClick={() => void openPluginDetail(c)}>
                           <ConnectorLogo id={c.id} name={name} size={40} />
                           <div className="nx-app-card-meta">
                             <div className="nx-app-card-title">{name}</div>
@@ -1205,7 +1478,7 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                   const needsSecret = !isApprovedOnly && !isBridge && c.configured === false;
                   return (
                     <div className={`nx-app-card${isConnected ? " connected" : ""}${isApprovedOnly ? " muted" : ""}`} key={id}>
-                      <div className="nx-app-card-head">
+                      <div className="nx-app-card-head" style={{ cursor: "pointer" }} onClick={() => void openPluginDetail(c)}>
                         <ConnectorLogo id={id} name={name} size={40} />
                         <div className="nx-app-card-meta">
                           <div className="nx-app-card-title">{name}</div>

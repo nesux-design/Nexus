@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import {
-  BarChart3, Bell, Bot, Check, Clock, Code2, Cpu, Database, Download, FileText, Globe,
-  Layers, Library, MessageSquare, Palette, Pause, Play, Plus, RefreshCw,
-  ShieldAlert, ShieldCheck, Sparkles, Terminal, Trash2, Upload, Users, Workflow, X
+  ArrowUp, BarChart3, Bell, Bot, Calendar, Check, Clock, Cloud, Code2, Cpu, Database, Download, FileText, Globe,
+  Hash, Layers, Library, ListChecks, MessageSquare, Monitor, Palette, Pause, Play, Plug, Plus, RefreshCw,
+  ShieldAlert, ShieldCheck, Shuffle, Sparkles, Terminal, Trash2, Upload, Users, Workflow, X
 } from "lucide-react";
 import { strFromU8, unzipSync } from "fflate";
 import { api, downloadTextFile } from "../lib/api";
@@ -185,7 +185,10 @@ export function AutomateView({
   onRunInChat?: (prompt: string) => void;
   toast: ToastFn;
 }) {
-  const [tab, setTab] = useState<"bots" | "skills" | "agents" | "reminders" | "outcomes" | "approvals">("bots");
+  const [tab, setTab] = useState<"overview" | "bots" | "skills" | "agents" | "reminders" | "outcomes" | "approvals">("overview");
+  const [autoDraft, setAutoDraft] = useState("");
+  const [autoEffort, setAutoEffort] = useState<"Light" | "Balanced" | "Deep">("Light");
+  const [tplOffset, setTplOffset] = useState(0);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
   // Bots
@@ -436,24 +439,137 @@ export function AutomateView({
     void loadReminders();
   };
 
+  const AUTO_SUGGESTIONS = [
+    { title: "Industry news digest", desc: "Send a morning rundown of AI, tech, and India market news.", prompt: "Every morning at 8 AM IST, send a concise digest of top AI and India tech news." },
+    { title: "Morning Inbox Digest", desc: "Summarize unread messages, deadlines, and urgent replies.", prompt: "Every weekday at 9 AM IST, summarize my urgent emails and action items." },
+    { title: "Draft Weekly notes", desc: "Scan updates from this week and draft a clean standup summary.", prompt: "Every Friday at 6 PM IST, draft my weekly progress notes and next steps." },
+    { title: "GitHub PR Watcher", desc: "Check open pull requests, CI failures, and review requests.", prompt: "Every morning at 10 AM IST, list my open GitHub pull requests and failing checks." },
+    { title: "Study Revision Ping", desc: "Send a 5-question flashcard quiz on your active topic.", prompt: "Every evening at 7 PM IST, remind me to review key formulas and quiz me." },
+    { title: "Cloudflare Health Check", desc: "Review worker status, errors, and traffic spikes automatically.", prompt: "Every day at 9 AM IST, inspect my Cloudflare Workers health and alert on errors." }
+  ];
+  const visibleSuggestions = [0, 1, 2].map((i) => AUTO_SUGGESTIONS[(tplOffset + i) % AUTO_SUGGESTIONS.length]);
+
+  const submitQuickAutomation = async () => {
+    const text = autoDraft.trim();
+    if (!text) return;
+    setAutoDraft("");
+    const res = await api({ action: "reminder_set", message: text, text });
+    if (res && res.success !== false) {
+      toast("Automation scheduled! Check Reminders tab.", "ok");
+      void loadReminders();
+    } else if (onRunInChat) {
+      onRunInChat(`Set up this automation: ${text}`);
+    } else {
+      toast(res?.error || "Could not create automation", "err");
+    }
+  };
+
   return (
     <div className="nx-page">
-      <div className="nx-page-inner">
+      <div className="nx-page-inner nx-auto-page-inner">
         <div className="nx-page-header">
           <div>
-            <h1 className="nx-page-title">Automate</h1>
-            <p className="nx-page-desc">Custom @Bots, Skills 2.0, 8 Specialist Agents, Reminders, self-verifying Outcomes, Dispatch &amp; Workflows.</p>
+            <h1 className="nx-page-title">Automations</h1>
+            <p className="nx-page-desc">Scheduled workflows, persistent @Bots, 100 Skills, Specialist Agents, and Reminders.</p>
           </div>
         </div>
 
         <div className="nx-subtabs">
-          <button className={`nx-subtab${tab === "bots" ? " active" : ""}`} onClick={() => { setTab("bots"); void loadBots(); }}>@Bots</button>
+          <button className={`nx-subtab${tab === "overview" ? " active" : ""}`} onClick={() => setTab("overview")}>Automations</button>
+          <button className={`nx-subtab${tab === "bots" ? " active" : ""}`} onClick={() => { setTab("bots"); void loadBots(); }}>@Bots / Teammates</button>
           <button className={`nx-subtab${tab === "skills" ? " active" : ""}`} onClick={() => { setTab("skills"); void loadSkills(); }}>Skills &amp; Packs</button>
           <button className={`nx-subtab${tab === "agents" ? " active" : ""}`} onClick={() => { setTab("agents"); void loadAgents(); }}>Specialist Agents</button>
           <button className={`nx-subtab${tab === "reminders" ? " active" : ""}`} onClick={() => { setTab("reminders"); void loadReminders(); }}>Reminders</button>
           <button className={`nx-subtab${tab === "outcomes" ? " active" : ""}`} onClick={() => { setTab("outcomes"); void loadDispatches(); }}>Outcomes &amp; Dispatch</button>
           <button className={`nx-subtab${tab === "approvals" ? " active" : ""}`} onClick={() => { setTab("approvals"); void loadApprovals(); }}>Workflows &amp; Approvals</button>
         </div>
+
+        {tab === "overview" && (
+          <div className="nx-auto-overview">
+            <div className="nx-auto-empty">
+              <div className="nx-auto-float-icons" aria-hidden="true">
+                <span className="nx-auto-fi a"><Clock size={18} /></span>
+                <span className="nx-auto-fi b"><ListChecks size={18} /></span>
+                <span className="nx-auto-fi c"><Calendar size={18} /></span>
+              </div>
+              <h2>Automate anything with Computer</h2>
+              <p>Run workflows on a custom schedule or when specific conditions are met and get results delivered automatically.</p>
+              <button type="button" className="nx-btn primary sm" onClick={() => setTab("reminders")}>
+                <Plus size={13} /> Create
+              </button>
+            </div>
+
+            <div className="nx-auto-dock">
+              <div className="nx-auto-sug-head">
+                <span>Suggested for you</span>
+                <button
+                  type="button"
+                  className="nx-icon-btn"
+                  title="Shuffle suggestions"
+                  onClick={() => setTplOffset((n) => (n + 3) % AUTO_SUGGESTIONS.length)}
+                >
+                  <Shuffle size={13} />
+                </button>
+              </div>
+              <div className="nx-auto-sug-grid">
+                {visibleSuggestions.map((s) => (
+                  <button
+                    key={s.title}
+                    type="button"
+                    className="nx-auto-sug-card"
+                    onClick={() => setAutoDraft(s.prompt)}
+                  >
+                    <FileText size={14} className="nx-muted" />
+                    <strong>{s.title}</strong>
+                    <small>{s.desc}</small>
+                  </button>
+                ))}
+              </div>
+              <div className="nx-auto-composer">
+                <input
+                  placeholder="Or type what you want your automation to do"
+                  value={autoDraft}
+                  onChange={(e) => setAutoDraft(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter") void submitQuickAutomation(); }}
+                />
+                <div className="nx-auto-comp-bar">
+                  <div className="nx-row-nowrap" style={{ gap: 6 }}>
+                    <button type="button" className="nx-plus-btn" onClick={() => setTab("reminders")} title="Full schedule form">
+                      <Plus size={14} />
+                    </button>
+                    <span className="nx-auto-chip"><Monitor size={12} /> Computer</span>
+                  </div>
+                  <div className="nx-row-nowrap" style={{ gap: 6 }}>
+                    <select
+                      className="nx-auto-effort"
+                      value={autoEffort}
+                      onChange={(e) => setAutoEffort(e.target.value as any)}
+                      aria-label="Automation depth"
+                    >
+                      <option value="Light">Light</option>
+                      <option value="Balanced">Balanced</option>
+                      <option value="Deep">Deep</option>
+                    </select>
+                    <button
+                      type="button"
+                      className="nx-send-btn nx-ref-orb"
+                      disabled={!autoDraft.trim()}
+                      onClick={() => void submitQuickAutomation()}
+                      title="Create automation"
+                    >
+                      <ArrowUp size={15} />
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div className="nx-auto-ctx-row">
+                <button type="button" onClick={() => setTab("bots")}><Hash size={11} /> Choose a teammate</button>
+                <button type="button" onClick={() => setTab("skills")}><Plug size={11} /> Skills &amp; plugins</button>
+                <span className="nx-auto-ctx-static"><Cloud size={11} /> Cloud</span>
+              </div>
+            </div>
+          </div>
+        )}
 
         {tab === "bots" && (
           <div className="nx-grid-2">

@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowDown, ArrowUp, BookOpen, Check, Copy, Database, Download, ExternalLink, Pencil,
-  Eye, EyeOff, FileSpreadsheet, FileText, Globe, Headphones, Image as ImageIcon,
-  Layers, Lock, Mic, Paperclip, PanelRightOpen, Plus, QrCode, RefreshCw, Scale, Search,
+  ArrowDown, ArrowUp, AudioLines, BookOpen, Check, ChevronDown, ChevronRight, Cloud, Copy, Database, Download, ExternalLink, Pencil,
+  Eye, EyeOff, FileSpreadsheet, FileText, FolderKanban, Globe, GraduationCap, Headphones, Image as ImageIcon,
+  Layers, Lock, Mic, Monitor, Paperclip, PanelRightOpen, Plug, Plus, QrCode, RefreshCw, Scale, Search,
   ShieldCheck, SlidersHorizontal, Sparkles, Square, TerminalSquare, ThumbsDown, ThumbsUp, Trash2,
   Volume2, Wand2, X, Zap, Brain, CornerDownRight, MoreHorizontal, Code2, GitBranch, RotateCcw, ListTree, Minimize2, Cpu, ClipboardList
 } from "lucide-react";
@@ -22,7 +22,7 @@ import {
 import { Markdown } from "../components/Markdown";
 import { ConnectorLogo } from "../components/ConnectorLogo";
 import { parseTelegramChatIntent } from "../../../features/telegram-contacts.js";
-import { AgentComputerIcon, TempChatIcon } from "../components/Icons";
+import { AgentComputerIcon, NexusMark, TempChatIcon } from "../components/Icons";
 import { DeviceSpeechBar, InlineAudioBar } from "../components/InlineAudioBar";
 import { VoiceChatModal } from "../components/VoiceChatModal";
 import {
@@ -426,6 +426,9 @@ export function ChatView({
   const orchestratorUnlocked = isAdminTier || Boolean(quota?.entitlements?.orchestrator);
   const estSessionTokens = estimateContextTokens(messages);
   const [optsOpen, setOptsOpen] = useState(false);
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [plusPaneTab, setPlusPaneTab] = useState<"files" | "cloud" | "plugins" | "projects">("files");
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [mcpPickerQuery, setMcpPickerQuery] = useState("");
   const [toolsPopUp, setToolsPopUp] = useState(true);
   const [toolsPopMaxH, setToolsPopMaxH] = useState<number>(420);
@@ -1869,7 +1872,7 @@ export function ChatView({
             <div className="nx-muted" style={{ fontSize: 11.8, padding: "2px 6px" }}>
               No MCP apps connected yet.{" "}
               {onOpenConnect && (
-                <button className="nx-auth-link" onClick={() => { setOptsOpen(false); onOpenConnect(); }}>Connect Perplexity, Exa, GitHub, Cloudflare…</button>
+                <button className="nx-auth-link" onClick={() => { setOptsOpen(false); onOpenConnect(); }}>Connect Exa, GitHub, Cloudflare, Gmail…</button>
               )}
             </div>
           )}
@@ -2081,7 +2084,7 @@ export function ChatView({
                                 ? "Paste code or diff for a multi-axis engineering review…"
                                 : temporary
                                   ? "Incognito message (not saved to history or memory)…"
-                                  : "Ask anything…"
+                                  : "Type @ for connectors"
           }
           onChange={(e) => { setInput(e.target.value); setMenuIdx(0); setSuggestIdx(-1); setSuggestDismissed(false); }}
           onPaste={handlePaste}
@@ -2172,44 +2175,51 @@ export function ChatView({
             ))}
           </div>
         )}
-        <div className="nx-composer-bar">
-          <div className="nx-composer-tools">
+        <div className="nx-composer-bar nx-ref-comp-bar">
+          <div className="nx-composer-tools nx-ref-comp-left">
             <input ref={fileRef} type="file" hidden accept="image/*,.txt,.md,.csv,.json,.js,.ts,.tsx,.jsx,.py,.html,.css,.sql,.xml,.yaml,.yml,.go,.rs,.java,.pdf" onChange={(e) => { void handleAttach(e.target.files?.[0]); e.target.value = ""; }} />
-            <button className="nx-plus-btn" title="Attach image or file" onClick={() => {
-              if (!isAuthenticated) setLoginRequiredOpen(true);
-              else fileRef.current?.click();
-            }}>
-              <Plus size={16} />
-            </button>
             <button
-              className={`nx-tools-btn${optsOpen || style !== "normal" || effort !== "medium" || rag || activeSkillId || selectedApp || selectedQuickTool || mode !== "chat" ? " active" : ""}`}
-              title="Tools, skills, modes & connected apps"
-              onClick={(e) => {
-                if (!optsOpen) {
-                  const anchor = (e.currentTarget.closest(".nx-composer") || e.currentTarget).getBoundingClientRect();
-                  const spaceAbove = Math.max(0, anchor.top - 20);
-                  const spaceBelow = Math.max(0, window.innerHeight - anchor.bottom - 20);
-                  const openUp = spaceAbove >= spaceBelow || spaceAbove >= 360;
-                  const avail = openUp ? spaceAbove : spaceBelow;
-                  setToolsPopUp(openUp);
-                  setToolsPopMaxH(Math.max(180, Math.min(460, Math.floor(avail - 12))));
-                }
-                setOptsOpen((o) => !o);
+              type="button"
+              className={`nx-plus-btn nx-ref-plus${plusMenuOpen ? " open" : ""}`}
+              title={plusMenuOpen ? "Close menu" : "Add files, plugins, or modes"}
+              aria-expanded={plusMenuOpen}
+              onClick={() => {
+                setModelMenuOpen(false);
+                setOptsOpen(false);
+                setPlusMenuOpen((o) => !o);
               }}
             >
-              <SlidersHorizontal size={14} />
-              <span>Tools</span>
-              {connectedApps.length > 0 && (
-                <span className="nx-logo-stack" aria-label={`${connectedApps.length} connected apps`}>
-                  {connectedApps.slice(0, 3).map((c) => (
-                    <ConnectorLogo key={c.id} id={c.id} name={c.shortName || c.name || c.id} logoUrl={c.logoUrl} mcpUrl={c.url || c.mcpUrl} size={18} />
-                  ))}
-                </span>
-              )}
+              {plusMenuOpen ? <X size={15} /> : <Plus size={16} />}
             </button>
+
+            <div className="nx-mode-seg" role="group" aria-label="Primary mode">
+              <button
+                type="button"
+                className={`nx-mode-seg-btn${agentWorkflow !== "agent" && mode !== "terminal" ? " active" : ""}`}
+                onClick={() => {
+                  setAgentWorkflow("ask");
+                  if (mode === "terminal") setMode("chat");
+                }}
+              >
+                <Search size={12.5} />
+                <span>Search</span>
+              </button>
+              <button
+                type="button"
+                className={`nx-mode-seg-btn${agentWorkflow === "agent" || mode === "terminal" ? " active" : ""}`}
+                onClick={() => {
+                  setAgentWorkflow("agent");
+                  setMode("terminal");
+                }}
+              >
+                <Monitor size={12.5} />
+                <span>Computer</span>
+              </button>
+            </div>
+
             {selectedApp && (
               <span className="nx-composer-mcp-pill" role="status">
-                <ConnectorLogo id={selectedApp.id} name={selectedApp.name} logoUrl={selectedApp.logoUrl} mcpUrl={selectedApp.mcpUrl} size={17} />
+                <ConnectorLogo id={selectedApp.id} name={selectedApp.name} logoUrl={selectedApp.logoUrl} mcpUrl={selectedApp.mcpUrl} size={16} />
                 <span className="nx-composer-mcp-pill-name">{selectedApp.name}</span>
                 <span className="nx-conn-dot" aria-hidden="true" />
                 <button
@@ -2251,7 +2261,7 @@ export function ChatView({
                 <X size={11} />
               </button>
             )}
-            {mode !== "chat" && (() => {
+            {mode !== "chat" && mode !== "terminal" && (() => {
               const MIcon = MODE_ICONS[mode] || Sparkles;
               return (
                 <button className="nx-active-mode-pill" title="Clear mode" onClick={() => setMode("chat")}>
@@ -2261,28 +2271,11 @@ export function ChatView({
                 </button>
               );
             })()}
-            <div className="nx-wf-pills" role="group" aria-label="Agent workflow mode">
-              {(["ask", "plan", "agent", "review"] as AgentWorkflow[]).map((wf) => (
-                <button
-                  key={wf}
-                  type="button"
-                  className={`nx-wf-pill${agentWorkflow === wf ? " active" : ""}`}
-                  onClick={() => setAgentWorkflow(wf)}
-                  title={
-                    wf === "ask" ? "Direct answers" :
-                    wf === "plan" ? "Plan Mode (architecture & checklist before coding)" :
-                    wf === "agent" ? "NEXUS Autonomous Execution Mode" :
-                    "Principal Engineer Multi-Axis Code Review"
-                  }
-                >
-                  {wf === "ask" ? "Ask" : wf === "plan" ? "Plan" : wf === "agent" ? "Agent" : "Review"}
-                </button>
-              ))}
-            </div>
-            {temporary && (
-              <span className="nx-chip warn" style={{ padding: "3px 6px", display: "inline-flex", alignItems: "center" }} title="Temporary chat is ON">
-                <TempChatIcon size={13} active />
-              </span>
+            {(agentWorkflow === "plan" || agentWorkflow === "review") && (
+              <button className="nx-active-mode-pill" title="Clear workflow" onClick={() => setAgentWorkflow("ask")}>
+                <span>{agentWorkflow === "plan" ? "Plan" : "Review"}</span>
+                <X size={11} />
+              </button>
             )}
             {rag && <span className="nx-chip active" style={{ padding: "2px 8px", fontSize: 11 }}>RAG</span>}
             {speedMode !== "standard" && (
@@ -2296,30 +2289,250 @@ export function ChatView({
               </button>
             )}
           </div>
-          <div className="nx-row-nowrap" style={{ gap: 6 }}>
-            <button className={`nx-icon-btn${recording ? " active" : ""}`} title="Voice dictate" onClick={toggleDictate}>
-              <Mic size={16} />
-            </button>
-            <button
-              type="button"
-              className={`nx-icon-btn nx-live-voice-btn${voiceOpen ? " active" : ""}`}
-              title="Live Voice-to-Voice chat"
-              aria-label="Start live voice chat"
-              onClick={() => setVoiceOpen(true)}
-            >
-              <Headphones size={16} />
+
+          <div className="nx-row-nowrap nx-ref-comp-right" style={{ gap: 6 }}>
+            <div className="nx-model-dd-wrap">
+              <button
+                type="button"
+                className="nx-model-dd-btn"
+                title="Choose intelligence tier"
+                onClick={() => {
+                  setPlusMenuOpen(false);
+                  setOptsOpen(false);
+                  setModelMenuOpen((v) => !v);
+                }}
+              >
+                <span>
+                  {effort === "low" ? "Fast" : effort === "high" ? "Pro" : effort === "xhigh" ? "Max" : "Model"}
+                </span>
+                <ChevronDown size={12} />
+              </button>
+              {modelMenuOpen && (
+                <div className="nx-model-dd-pop" role="menu">
+                  {[
+                    { id: "low" as EffortLevel, name: "NEXUS Fast", desc: "Instant everyday answers" },
+                    { id: "medium" as EffortLevel, name: "NEXUS Balanced", desc: "Smart auto-routing & web search" },
+                    { id: "high" as EffortLevel, name: "NEXUS Deep", desc: "Thorough multi-step reasoning", lock: !allowedThinking.includes("high") },
+                    { id: "xhigh" as EffortLevel, name: "NEXUS Max", desc: "Maximum analytical depth", lock: !allowedThinking.includes("xhigh") }
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="menuitem"
+                      className={`nx-model-dd-item${effort === opt.id ? " active" : ""}`}
+                      onClick={() => {
+                        if (opt.lock) {
+                          toast("Upgrade to unlock higher reasoning tiers.", "info");
+                          setModelMenuOpen(false);
+                          return;
+                        }
+                        setEffort(opt.id);
+                        setModelMenuOpen(false);
+                      }}
+                    >
+                      <div>
+                        <strong>{opt.name}</strong>
+                        <small>{opt.desc}</small>
+                      </div>
+                      {effort === opt.id ? <Check size={13} color="var(--accent)" /> : opt.lock ? <Lock size={12} className="nx-muted" /> : null}
+                    </button>
+                  ))}
+                  <div className="nx-more-pop-sep" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="nx-model-dd-item"
+                    onClick={() => {
+                      setModelMenuOpen(false);
+                      setOptsOpen(true);
+                    }}
+                  >
+                    <div>
+                      <strong>More tools &amp; skills…</strong>
+                      <small>Image, QR, Cards, RAG, Style, MCP</small>
+                    </div>
+                    <ChevronRight size={13} className="nx-muted" />
+                  </button>
+                </div>
+              )}
+            </div>
+            <button className={`nx-icon-btn nx-ref-mic${recording ? " active" : ""}`} title="Voice dictate" onClick={toggleDictate}>
+              <Mic size={15} />
             </button>
             {loading ? (
-              <button className="nx-send-btn" title="Stop generating" onClick={stopStream}>
-                <Square size={12} fill="currentColor" />
+              <button className="nx-send-btn nx-ref-orb" title="Stop generating" onClick={stopStream}>
+                <Square size={11} fill="currentColor" />
+              </button>
+            ) : input.trim() || attachment ? (
+              <button className="nx-send-btn nx-ref-orb" title="Send" onClick={() => void sendMessage()}>
+                <ArrowUp size={16} strokeWidth={2.3} />
               </button>
             ) : (
-              <button className="nx-send-btn" title="Send" disabled={!input.trim() && !attachment} onClick={() => void sendMessage()}>
-                <ArrowUp size={17} strokeWidth={2.4} />
+              <button
+                type="button"
+                className={`nx-send-btn nx-ref-orb${voiceOpen ? " active" : ""}`}
+                title="Live Voice-to-Voice chat"
+                aria-label="Start live voice chat"
+                onClick={() => setVoiceOpen(true)}
+              >
+                <AudioLines size={15} />
               </button>
             )}
           </div>
         </div>
+
+        {plusMenuOpen && (
+          <div className="nx-plus-twopane" role="menu" aria-label="Composer actions">
+            <div className="nx-plus-left">
+              <button
+                type="button"
+                className={`nx-plus-row${plusPaneTab === "files" ? " active" : ""}`}
+                onMouseEnter={() => setPlusPaneTab("files")}
+                onClick={() => {
+                  setPlusMenuOpen(false);
+                  if (!isAuthenticated) setLoginRequiredOpen(true);
+                  else fileRef.current?.click();
+                }}
+              >
+                <Paperclip size={14} />
+                <span>Add images and files</span>
+              </button>
+              <button
+                type="button"
+                className={`nx-plus-row${plusPaneTab === "cloud" ? " active" : ""}`}
+                onMouseEnter={() => setPlusPaneTab("cloud")}
+                onClick={() => setPlusPaneTab("cloud")}
+              >
+                <Cloud size={14} />
+                <span>Add files from cloud</span>
+                <ChevronRight size={13} className="nx-plus-chev" />
+              </button>
+              <button
+                type="button"
+                className={`nx-plus-row${plusPaneTab === "plugins" ? " active" : ""}`}
+                onMouseEnter={() => setPlusPaneTab("plugins")}
+                onClick={() => setPlusPaneTab("plugins")}
+              >
+                <Plug size={14} />
+                <span>Use a plugin</span>
+                <ChevronRight size={13} className="nx-plus-chev" />
+              </button>
+              <button
+                type="button"
+                className={`nx-plus-row${plusPaneTab === "projects" ? " active" : ""}`}
+                onMouseEnter={() => setPlusPaneTab("projects")}
+                onClick={() => setPlusPaneTab("projects")}
+              >
+                <FolderKanban size={14} />
+                <span>Work in a project</span>
+                <ChevronRight size={13} className="nx-plus-chev" />
+              </button>
+              <div className="nx-plus-sep" />
+              <button
+                type="button"
+                className={`nx-plus-row${mode === "deep_research" ? " active" : ""}`}
+                onClick={() => { setMode("deep_research"); setPlusMenuOpen(false); taRef.current?.focus(); }}
+              >
+                <Globe size={14} />
+                <span>Deep Research</span>
+                <span className="nx-plus-pro-pill">Pro</span>
+              </button>
+              <button
+                type="button"
+                className={`nx-plus-row${mode === "council" ? " active" : ""}`}
+                onClick={() => { setMode("council"); setPlusMenuOpen(false); taRef.current?.focus(); }}
+              >
+                <Scale size={14} />
+                <span>Model Council</span>
+              </button>
+              <button
+                type="button"
+                className="nx-plus-row"
+                onClick={() => { setAgentWorkflow("agent"); setMode("terminal"); setPlusMenuOpen(false); taRef.current?.focus(); }}
+              >
+                <Monitor size={14} />
+                <span>Control Browser</span>
+                <ChevronRight size={13} className="nx-plus-chev" />
+              </button>
+              <button
+                type="button"
+                className="nx-plus-row"
+                onClick={() => { setStyle("study"); setPlusMenuOpen(false); taRef.current?.focus(); toast("Study mode active: step-by-step explanations", "info"); }}
+              >
+                <GraduationCap size={14} />
+                <span>Learn Step by Step</span>
+              </button>
+              <div className="nx-plus-sep" />
+              <button
+                type="button"
+                className="nx-plus-row"
+                onClick={() => { setPlusMenuOpen(false); setOptsOpen(true); }}
+              >
+                <SlidersHorizontal size={14} />
+                <span>All tools, skills &amp; quick create…</span>
+              </button>
+            </div>
+            <div className="nx-plus-right">
+              {plusPaneTab === "files" && (
+                <div className="nx-plus-pane-info">
+                  <div className="nx-plus-pane-title"><Paperclip size={13} /> Add images and files</div>
+                  <p>Upload photos, PDFs, code, CSV, and documents from your device for instant analysis.</p>
+                </div>
+              )}
+              {plusPaneTab === "cloud" && (
+                <div className="nx-plus-pane-info">
+                  <div className="nx-plus-pane-title"><Cloud size={13} /> Cloud files</div>
+                  <p>Attach files directly via your connected Google Drive, GitHub, Dropbox, or Notion plugins.</p>
+                  {onOpenConnect && (
+                    <button type="button" className="nx-btn sm" onClick={() => { setPlusMenuOpen(false); onOpenConnect(); }}>
+                      Manage cloud plugins
+                    </button>
+                  )}
+                </div>
+              )}
+              {plusPaneTab === "plugins" && (
+                <div className="nx-plus-pane-list">
+                  <div className="nx-plus-pane-title"><Plug size={13} /> Connected plugins ({connectedApps.length})</div>
+                  {connectedApps.length ? connectedApps.slice(0, 7).map((c: any) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      className="nx-plus-mini-app"
+                      onClick={() => {
+                        setSelectedApp({ id: c.id, name: c.name || c.shortName || c.id, mcpUrl: c.url || c.mcpUrl, logoUrl: c.logoUrl });
+                        setPlusMenuOpen(false);
+                        taRef.current?.focus();
+                      }}
+                    >
+                      <ConnectorLogo id={c.id} name={c.shortName || c.name || c.id} logoUrl={c.logoUrl} mcpUrl={c.url || c.mcpUrl} size={18} />
+                      <span>{c.name || c.shortName || c.id}</span>
+                    </button>
+                  )) : (
+                    <p className="nx-muted" style={{ fontSize: 12, margin: "4px 0" }}>No plugins connected yet.</p>
+                  )}
+                  {onOpenConnect && (
+                    <button type="button" className="nx-auth-link" onClick={() => { setPlusMenuOpen(false); onOpenConnect(); }}>
+                      Browse Plugins →
+                    </button>
+                  )}
+                </div>
+              )}
+              {plusPaneTab === "projects" && (
+                <div className="nx-plus-pane-info">
+                  <div className="nx-plus-pane-title"><FolderKanban size={13} /> Work in a project</div>
+                  <p>Keep instructions, RAG documents, and group memory scoped to one workspace.</p>
+                  <button
+                    type="button"
+                    className={`nx-btn sm${rag ? " primary" : ""}`}
+                    onClick={() => { setRag((r) => !r); setPlusMenuOpen(false); toast(rag ? "RAG off" : "RAG search enabled", "ok"); }}
+                  >
+                    {rag ? "RAG active ✓" : "Enable Project RAG"}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
       {loginRequiredOpen && (
         <div
@@ -2369,26 +2582,17 @@ export function ChatView({
             <span className="nx-muted">Screenshots, PDFs, code, CSV, Markdown</span>
           </div>
         )}
-        <div className="nx-hero-mark" aria-hidden="true">
-          <Sparkles size={18} />
+        <div className="nx-hero-ref-wrap">
+          <div className="nx-hero-ref-mark" aria-hidden="true">
+            <NexusMark size={30} />
+          </div>
+          <h1 className="nx-hero-ref-title">What do you want to know?</h1>
+          {composerEl}
         </div>
-        <h1 className="nx-hero-title">{timeGreeting()}</h1>
-        {composerEl}
-        <div className="nx-starter-grid">
-          {SUGGESTIONS.map((s, i) => (
-            <button key={i} className="nx-starter-card" onClick={() => void sendMessage(s.prompt, s.mode)}>
-              <span className="nx-starter-icon" aria-hidden="true">
-                {s.kind === "code" ? <Code2 size={15} /> :
-                 s.kind === "research" ? <Globe size={15} /> :
-                 s.kind === "sheet" ? <FileSpreadsheet size={15} /> :
-                 <ImageIcon size={15} />}
-              </span>
-              <div>
-                <div className="nx-starter-title">{s.label}</div>
-                <div className="nx-starter-desc">{s.desc}</div>
-              </div>
-            </button>
-          ))}
+        <div className="nx-hero-ref-foot">
+          <a href="/terms" target="_blank" rel="noreferrer">Terms of Service</a>
+          <span>·</span>
+          <a href="/privacy" target="_blank" rel="noreferrer">Privacy Notice</a>
         </div>
       </div>
     );

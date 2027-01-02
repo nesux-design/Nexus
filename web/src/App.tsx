@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Bell, Bot, Check, CheckSquare, ChevronDown, ChevronRight, Compass, Cpu, Download, EyeOff, FolderOpen, Headphones, LogIn, LogOut, MessageSquare,
-  Moon, MoreHorizontal, PanelLeft, Pencil, Pin, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Sparkles, Sun, TerminalSquare, Trash2, UserCheck, Users, Wrench, X, Zap
+  ArrowUpRight, Bell, Bot, Check, CheckSquare, ChevronDown, ChevronRight, Code2, Compass, Download,
+  FolderOpen, GraduationCap, Headphones, HelpCircle, LogIn, LogOut, MessageSquare,
+  Moon, MoreHorizontal, PanelLeft, Pencil, Pin, Plug, Plus, RefreshCw, Scale, Search, Settings,
+  Shield, ShieldCheck, Sun, TerminalSquare, Trash2, TrendingUp, UserCheck, Users, Wrench, X, Zap
 } from "lucide-react";
 import { api, downloadTextFile, loadCredentials, loadLocalChats, saveLocalChats, uid } from "./lib/api";
 import {
@@ -46,8 +48,8 @@ const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: any }> = [
   { id: "chat", label: "Chat", icon: MessageSquare },
   { id: "agent", label: "NEXUS Agent", icon: AgentComputerIcon },
   { id: "discover", label: "Discover", icon: Compass },
-  { id: "library", label: "Library", icon: FolderOpen },
-  { id: "automate", label: "Automate", icon: Bot },
+  { id: "library", label: "Artifacts", icon: FolderOpen },
+  { id: "automate", label: "Automations", icon: Bot },
   { id: "studio", label: "Voice & Studio", icon: Headphones },
   { id: "terminal", label: "Terminal", icon: TerminalSquare },
   { id: "lab", label: "Apex Lab", icon: Wrench },
@@ -60,9 +62,17 @@ const PRIMARY_NAV: Array<{ id: NavSection; label: string; icon: any }> = [
   { id: "connect", label: "Plugins", icon: Plug }
 ];
 
+const MORE_DOMAIN_ITEMS: Array<{ label: string; icon: any; prompt?: string; nav?: NavSection }> = [
+  { label: "Discover", icon: Compass, nav: "discover" },
+  { label: "Finance", icon: TrendingUp, prompt: "Give me today's key stock market, Nifty 50, and global finance briefing with verified sources." },
+  { label: "Academic", icon: GraduationCap, prompt: "Search recent peer-reviewed research papers and summarize key findings on: " },
+  { label: "Patents", icon: Scale, prompt: "Help me research patents and prior art for: " },
+  { label: "Engineering", icon: Code2, prompt: "Help me architect and review production code for: " },
+  { label: "Security", icon: Shield, prompt: "Audit security risks, OWASP concerns, and mitigations for: " }
+];
+
 const MORE_NAV: Array<{ id: NavSection; label: string; icon: any }> = [
-  { id: "agent", label: "NEXUS Agent", icon: AgentComputerIcon },
-  { id: "discover", label: "Discover", icon: Compass },
+  { id: "agent", label: "NEXUS Computer", icon: AgentComputerIcon },
   { id: "studio", label: "Voice & Studio", icon: Headphones },
   { id: "terminal", label: "Terminal", icon: TerminalSquare },
   { id: "lab", label: "Apex Lab", icon: Wrench }
@@ -70,14 +80,14 @@ const MORE_NAV: Array<{ id: NavSection; label: string; icon: any }> = [
 
 const TITLES: Record<NavSection, string> = {
   chat: "NEXUS",
-  agent: "NEXUS Agent",
+  agent: "NEXUS Computer",
   discover: "Discover",
-  library: "Library",
-  automate: "Automate",
+  library: "Artifacts",
+  automate: "Automations",
   studio: "Voice & Studio",
   terminal: "Terminal",
   lab: "Apex Lab",
-  connect: "Connect",
+  connect: "Plugins",
   settings: "Settings"
 };
 
@@ -93,6 +103,9 @@ export function App() {
   const [plansModalOpen, setPlansModalOpen] = useState(false);
   const [planAudience, setPlanAudience] = useState<"personal" | "education" | "business">("personal");
   const [moreNavOpen, setMoreNavOpen] = useState(false);
+  const [teammatesOpen, setTeammatesOpen] = useState(true);
+  const [projectsOpen, setProjectsOpen] = useState(true);
+  const [sessionsOpen, setSessionsOpen] = useState(true);
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 900);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [chatSearch, setChatSearch] = useState("");
@@ -447,7 +460,11 @@ export function App() {
         setPaletteOpen((o) => !o);
       } else if (mod && e.key === ",") {
         e.preventDefault();
-        setSection("settings");
+        setSettingsInitTab("preferences");
+        setSettingsModalOpen(true);
+      } else if (mod && e.altKey && e.key.toLowerCase() === "i") {
+        e.preventDefault();
+        setTemporary((t) => !t);
       } else if (mod && e.key.toLowerCase() === "b") {
         e.preventDefault();
         setSidebarOpen((o) => !o);
@@ -462,6 +479,9 @@ export function App() {
         setPaletteOpen(false);
         setArtifact(null);
         setAcctMenuOpen(false);
+        setMoreNavOpen(false);
+        setSettingsModalOpen(false);
+        setPlansModalOpen(false);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -799,57 +819,171 @@ export function App() {
               onClick={startNewChat}
             >
               <Plus size={16} strokeWidth={1.9} />
-              <span>New chat</span>
+              <span>New session</span>
             </button>
             {PRIMARY_NAV.map(({ id, label, icon: Icon }) => (
               <button
                 key={id}
                 className={`nx-nav-item nx-ppx-nav-item${section === id ? " active" : ""}`}
-                onClick={() => navigate(id)}
+                onClick={() => { setMoreNavOpen(false); navigate(id); }}
               >
                 <Icon size={15} strokeWidth={1.75} />
                 <span>{label}</span>
               </button>
             ))}
-            <button
-              type="button"
-              className={`nx-nav-item nx-ppx-nav-item nx-ppx-more-btn${moreNavOpen ? " open" : ""}`}
-              onClick={() => setMoreNavOpen((v) => !v)}
-              aria-expanded={moreNavOpen}
-            >
-              <MoreHorizontal size={15} strokeWidth={1.75} />
-              <span>More</span>
-              <span className="nx-ppx-more-chev">
-                {moreNavOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            <div className="nx-more-anchor">
+              <button
+                type="button"
+                className={`nx-nav-item nx-ppx-nav-item nx-ppx-more-btn${moreNavOpen ? " open" : ""}`}
+                onClick={() => setMoreNavOpen((v) => !v)}
+                aria-expanded={moreNavOpen}
+              >
+                <MoreHorizontal size={15} strokeWidth={1.75} />
+                <span>More</span>
+              </button>
+              {moreNavOpen && (
+                <div className="nx-more-popover" role="menu" aria-label="More destinations">
+                  {MORE_DOMAIN_ITEMS.map(({ label, icon: Icon, nav, prompt }) => (
+                    <button
+                      key={label}
+                      type="button"
+                      role="menuitem"
+                      className="nx-more-pop-item"
+                      onClick={() => {
+                        setMoreNavOpen(false);
+                        if (nav) navigate(nav);
+                        else if (prompt) runInChat(prompt);
+                      }}
+                    >
+                      <Icon size={14} strokeWidth={1.75} />
+                      <span>{label}</span>
+                    </button>
+                  ))}
+                  <div className="nx-more-pop-sep" />
+                  {MORE_NAV.map(({ id, label, icon: Icon }) => (
+                    <button
+                      key={id}
+                      type="button"
+                      role="menuitem"
+                      className={`nx-more-pop-item${section === id ? " active" : ""}`}
+                      onClick={() => { setMoreNavOpen(false); navigate(id); }}
+                    >
+                      <Icon size={14} strokeWidth={1.7} />
+                      <span>{label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="nx-sb-sec">
+            <div className="nx-sb-sec-head">
+              <button type="button" className="nx-sb-sec-toggle" onClick={() => setTeammatesOpen((v) => !v)}>
+                <span>Teammates</span>
+                {teammatesOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+              </button>
+              <span className="nx-row-nowrap" style={{ gap: 2 }}>
+                <button type="button" className="nx-sb-sec-ico" title="Open Teammates" onClick={() => navigate("automate")}>
+                  <ArrowUpRight size={12} />
+                </button>
+                <button type="button" className="nx-sb-sec-ico" title="Create new teammate" onClick={() => navigate("automate")}>
+                  <Plus size={12} />
+                </button>
               </span>
-            </button>
-            {moreNavOpen && (
-              <div className="nx-ppx-more-panel">
-                {MORE_NAV.map(({ id, label, icon: Icon }) => (
-                  <button
-                    key={id}
-                    className={`nx-nav-item nx-ppx-nav-sub${section === id ? " active" : ""}`}
-                    onClick={() => navigate(id)}
-                  >
-                    <Icon size={14} strokeWidth={1.7} />
-                    <span>{label}</span>
-                  </button>
-                ))}
+            </div>
+            {teammatesOpen && (
+              <div className="nx-teammate-card">
+                <div className="nx-teammate-card-art" aria-hidden="true">
+                  <span className="nx-tm-blob a" />
+                  <span className="nx-tm-blob b" />
+                  <span className="nx-tm-blob c" />
+                </div>
+                <div className="nx-teammate-card-copy">
+                  <strong>Create your first teammate</strong>
+                  <p>Persistent agents that work for you.</p>
+                </div>
+                <button type="button" className="nx-teammate-card-btn" onClick={() => navigate("automate")}>
+                  Create new teammate
+                </button>
               </div>
             )}
           </div>
 
+          <div className="nx-sb-sec">
+            <div className="nx-sb-sec-head">
+              <button type="button" className="nx-sb-sec-toggle" onClick={() => setProjectsOpen((v) => !v)}>
+                <span>Projects</span>
+                {projectsOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+              </button>
+              <span className="nx-row-nowrap" style={{ gap: 2 }}>
+                <button type="button" className="nx-sb-sec-ico" title="Open Projects & Artifacts" onClick={() => navigate("library")}>
+                  <ArrowUpRight size={12} />
+                </button>
+                <button
+                  type="button"
+                  className="nx-sb-sec-ico"
+                  title="New project or group chat"
+                  onClick={() => {
+                    if (!authUser) setShowAuthModal(true);
+                    else setNewGroupOpen(true);
+                  }}
+                >
+                  <Plus size={12} />
+                </button>
+              </span>
+            </div>
+            {projectsOpen && (
+              <>
+                {groupChats.slice(0, 12).map((group) => {
+                  const isActive = section === "chat" &&
+                    activeGroupChat?.projectId === group.projectId &&
+                    activeGroupChat?.threadId === group.threadId;
+                  return (
+                    <button
+                      type="button"
+                      className={`nx-group-chat-row${isActive ? " active" : ""}`}
+                      key={`${group.projectId}:${group.threadId || "empty"}`}
+                      onClick={() => openGroupChat(group)}
+                    >
+                      <Users size={13} />
+                      <span className="nx-group-chat-row-label">
+                        <strong>{group.projectName}</strong>
+                        <small>{group.threadTitle}</small>
+                      </span>
+                    </button>
+                  );
+                })}
+                {!groupChats.length && (
+                  <button
+                    type="button"
+                    className="nx-sb-empty-line"
+                    onClick={() => {
+                      if (!authUser) setShowAuthModal(true);
+                      else setNewGroupOpen(true);
+                    }}
+                  >
+                    No projects
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+
           {(chats.length > 0 || authUser) && (
-            <div className="nx-nav-group">
-              <div className="nx-nav-label" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span>Recent ({filteredChats.length})</span>
+            <div className="nx-sb-sec">
+              <div className="nx-sb-sec-head">
+                <button type="button" className="nx-sb-sec-toggle" onClick={() => setSessionsOpen((v) => !v)}>
+                  <span>Sessions</span>
+                  {sessionsOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                </button>
                 <span className="nx-row-nowrap" style={{ gap: 2 }}>
                   {chats.length > 0 && (
                     <button
-                      className="nx-icon-btn"
-                      style={{ width: 22, height: 22, padding: 0, color: selectMode ? "var(--accent)" : undefined }}
-                      title={selectMode ? "Exit selection" : "Select multiple chats"}
-                      aria-label={selectMode ? "Exit selection" : "Select multiple chats"}
+                      className="nx-sb-sec-ico"
+                      style={{ color: selectMode ? "var(--accent)" : undefined }}
+                      title={selectMode ? "Exit selection" : "Select multiple sessions"}
+                      aria-label={selectMode ? "Exit selection" : "Select multiple sessions"}
                       onClick={() => (selectMode ? exitSelectMode() : enterSelectMode())}
                     >
                       {selectMode ? <X size={12} /> : <CheckSquare size={12} />}
@@ -857,9 +991,8 @@ export function App() {
                   )}
                   {authUser && (
                     <button
-                      className="nx-icon-btn"
-                      style={{ width: 22, height: 22, padding: 0 }}
-                      title="Sync chats across devices"
+                      className="nx-sb-sec-ico"
+                      title="Sync sessions across devices"
                       onClick={() => void syncServerChats(authUser.id)}
                     >
                       <RefreshCw size={12} className={syncingChats ? "nx-spin" : ""} />
@@ -867,219 +1000,206 @@ export function App() {
                   )}
                 </span>
               </div>
-              {selectMode && (
-                <div className="nx-bulk-bar" role="toolbar" aria-label="Bulk chat actions">
-                  <span className="nx-muted" style={{ fontWeight: 560, fontVariantNumeric: "tabular-nums" }}>
-                    {selectedChatIds.length} selected
-                  </span>
-                  <div className="nx-bulk-bar-actions">
-                    <button
-                      type="button"
-                      className="nx-bulk-btn"
-                      onClick={() => {
-                        const visibleIds = filteredChats.map((c) => c.id);
-                        const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedChatIds.includes(id));
-                        setSelectedChatIds(allSelected ? [] : visibleIds);
-                      }}
-                    >
-                      {filteredChats.length > 0 && filteredChats.every((c) => selectedChatIds.includes(c.id)) ? "None" : "All"}
-                    </button>
-                    <button
-                      type="button"
-                      className="nx-bulk-btn danger"
-                      disabled={selectedChatIds.length === 0}
-                      onClick={() => setBulkDeleteOpen(true)}
-                    >
-                      <Trash2 size={11} /> Delete
-                    </button>
-                    <button type="button" className="nx-bulk-btn" onClick={exitSelectMode}>
-                      Done
-                    </button>
-                  </div>
-                </div>
-              )}
-              {chats.length === 0 && authUser && (
-                <div className="nx-muted" style={{ padding: "4px 8px", fontSize: 11.8 }}>
-                  {syncingChats ? "Syncing cloud chats…" : "No synced chats yet"}
-                </div>
-              )}
-              {chats.length >= 4 && (
-                <div style={{ padding: "0 4px 6px" }}>
-                  <input
-                    className="nx-input"
-                    style={{ padding: "5px 9px", fontSize: 12, borderRadius: 8 }}
-                    placeholder="Filter chats…"
-                    value={chatSearch}
-                    onChange={(e) => setChatSearch(e.target.value)}
-                  />
-                </div>
-              )}
-              {(showAllChats || selectMode ? filteredChats : filteredChats.slice(0, 24)).map((c) => {
-                const isChecked = selectedChatIds.includes(c.id);
-                return (
-                <div
-                  className={`nx-chat-row${section === "chat" && activeLocalId === c.id ? " active" : ""}${selectMode && isChecked ? " selected" : ""}`}
-                  key={c.id}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    if (!selectMode) setChatMenuId(c.id);
-                  }}
-                  onTouchStart={() => {
-                    if (selectMode) return;
-                    if (chatHoldTimer.current) clearTimeout(chatHoldTimer.current);
-                    chatHoldTimer.current = setTimeout(() => setChatMenuId(c.id), 450);
-                  }}
-                  onTouchEnd={() => { if (chatHoldTimer.current) { clearTimeout(chatHoldTimer.current); chatHoldTimer.current = null; } }}
-                  onTouchMove={() => { if (chatHoldTimer.current) { clearTimeout(chatHoldTimer.current); chatHoldTimer.current = null; } }}
-                >
-                  <button
-                    className="nx-chat-row-btn"
-                    onClick={() => (selectMode ? toggleSelectChat(c.id) : openChat(c))}
-                    aria-pressed={selectMode ? isChecked : undefined}
-                  >
-                    {selectMode && (
-                      <span className={`nx-chat-check${isChecked ? " checked" : ""}`} aria-hidden="true">
-                        {isChecked ? <Check size={10} strokeWidth={3} /> : null}
+              {sessionsOpen && (
+                <>
+                  {selectMode && (
+                    <div className="nx-bulk-bar" role="toolbar" aria-label="Bulk chat actions">
+                      <span className="nx-muted" style={{ fontWeight: 560, fontVariantNumeric: "tabular-nums" }}>
+                        {selectedChatIds.length} selected
                       </span>
-                    )}
-                    {!selectMode && c.pinned && <Pin size={11} className="nx-chat-row-pin" />}
-                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.title}</span>
-                  </button>
-                  {!selectMode && (
-                    <button
-                      type="button"
-                      className={`nx-chat-row-more${chatMenuId === c.id ? " open" : ""}`}
-                      title="Chat options"
-                      aria-label="Chat options"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setChatMenuId((cur) => (cur === c.id ? null : c.id));
-                      }}
-                    >
-                      <MoreHorizontal size={14} />
-                    </button>
-                  )}
-                  {!selectMode && chatMenuId === c.id && (
-                    <div className="nx-chat-menu-pop" role="menu" onClick={(e) => e.stopPropagation()}>
-                      <button type="button" role="menuitem" onClick={() => togglePinChat(c.id)}>
-                        <Pin size={13} /> {c.pinned ? "Unpin chat" : "Pin chat"}
-                      </button>
-                      <button type="button" role="menuitem" onClick={() => { setChatMenuId(null); setRenameTarget(c); setRenameDraft(c.title); }}>
-                        <Pencil size={13} /> Rename
-                      </button>
-                      <button type="button" role="menuitem" onClick={() => exportChatRecord(c)}>
-                        <Download size={13} /> Export Markdown
-                      </button>
-                      <button type="button" role="menuitem" onClick={() => enterSelectMode(c.id)}>
-                        <CheckSquare size={13} /> Select multiple
-                      </button>
-                      <button type="button" role="menuitem" className="danger" onClick={() => { setChatMenuId(null); setDeleteTarget(c); }}>
-                        <Trash2 size={13} /> Delete
-                      </button>
+                      <div className="nx-bulk-bar-actions">
+                        <button
+                          type="button"
+                          className="nx-bulk-btn"
+                          onClick={() => {
+                            const visibleIds = filteredChats.map((c) => c.id);
+                            const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedChatIds.includes(id));
+                            setSelectedChatIds(allSelected ? [] : visibleIds);
+                          }}
+                        >
+                          {filteredChats.length > 0 && filteredChats.every((c) => selectedChatIds.includes(c.id)) ? "None" : "All"}
+                        </button>
+                        <button
+                          type="button"
+                          className="nx-bulk-btn danger"
+                          disabled={selectedChatIds.length === 0}
+                          onClick={() => setBulkDeleteOpen(true)}
+                        >
+                          <Trash2 size={11} /> Delete
+                        </button>
+                        <button type="button" className="nx-bulk-btn" onClick={exitSelectMode}>
+                          Done
+                        </button>
+                      </div>
                     </div>
                   )}
-                </div>
-                );
-              })}
-              {!selectMode && filteredChats.length > 24 && (
-                <button type="button" className="nx-chat-show-more" onClick={() => setShowAllChats((v) => !v)}>
-                  {showAllChats ? "Show fewer" : `Show all ${filteredChats.length} chats`}
-                </button>
+                  {chats.length === 0 && authUser && (
+                    <div className="nx-sb-empty-line">
+                      {syncingChats ? "Syncing cloud sessions…" : "No synced sessions yet"}
+                    </div>
+                  )}
+                  {chats.length >= 6 && (
+                    <div style={{ padding: "0 4px 6px" }}>
+                      <input
+                        className="nx-input"
+                        style={{ padding: "5px 9px", fontSize: 12, borderRadius: 8 }}
+                        placeholder="Filter sessions…"
+                        value={chatSearch}
+                        onChange={(e) => setChatSearch(e.target.value)}
+                      />
+                    </div>
+                  )}
+                  {(showAllChats || selectMode ? filteredChats : filteredChats.slice(0, 12)).map((c) => {
+                    const isChecked = selectedChatIds.includes(c.id);
+                    return (
+                    <div
+                      className={`nx-chat-row${section === "chat" && activeLocalId === c.id ? " active" : ""}${selectMode && isChecked ? " selected" : ""}`}
+                      key={c.id}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        if (!selectMode) setChatMenuId(c.id);
+                      }}
+                      onTouchStart={() => {
+                        if (selectMode) return;
+                        if (chatHoldTimer.current) clearTimeout(chatHoldTimer.current);
+                        chatHoldTimer.current = setTimeout(() => setChatMenuId(c.id), 450);
+                      }}
+                      onTouchEnd={() => { if (chatHoldTimer.current) { clearTimeout(chatHoldTimer.current); chatHoldTimer.current = null; } }}
+                      onTouchMove={() => { if (chatHoldTimer.current) { clearTimeout(chatHoldTimer.current); chatHoldTimer.current = null; } }}
+                    >
+                      <button
+                        className="nx-chat-row-btn"
+                        onClick={() => (selectMode ? toggleSelectChat(c.id) : openChat(c))}
+                        aria-pressed={selectMode ? isChecked : undefined}
+                      >
+                        {selectMode && (
+                          <span className={`nx-chat-check${isChecked ? " checked" : ""}`} aria-hidden="true">
+                            {isChecked ? <Check size={10} strokeWidth={3} /> : null}
+                          </span>
+                        )}
+                        {!selectMode && c.pinned && <Pin size={11} className="nx-chat-row-pin" />}
+                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.title}</span>
+                      </button>
+                      {!selectMode && (
+                        <button
+                          type="button"
+                          className={`nx-chat-row-more${chatMenuId === c.id ? " open" : ""}`}
+                          title="Session options"
+                          aria-label="Session options"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setChatMenuId((cur) => (cur === c.id ? null : c.id));
+                          }}
+                        >
+                          <MoreHorizontal size={14} />
+                        </button>
+                      )}
+                      {!selectMode && chatMenuId === c.id && (
+                        <div className="nx-chat-menu-pop" role="menu" onClick={(e) => e.stopPropagation()}>
+                          <button type="button" role="menuitem" onClick={() => togglePinChat(c.id)}>
+                            <Pin size={13} /> {c.pinned ? "Unpin session" : "Pin session"}
+                          </button>
+                          <button type="button" role="menuitem" onClick={() => { setChatMenuId(null); setRenameTarget(c); setRenameDraft(c.title); }}>
+                            <Pencil size={13} /> Rename
+                          </button>
+                          <button type="button" role="menuitem" onClick={() => exportChatRecord(c)}>
+                            <Download size={13} /> Export Markdown
+                          </button>
+                          <button type="button" role="menuitem" onClick={() => enterSelectMode(c.id)}>
+                            <CheckSquare size={13} /> Select multiple
+                          </button>
+                          <button type="button" role="menuitem" className="danger" onClick={() => { setChatMenuId(null); setDeleteTarget(c); }}>
+                            <Trash2 size={13} /> Delete
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    );
+                  })}
+                  {!selectMode && filteredChats.length > 12 && (
+                    <button type="button" className="nx-chat-show-more" onClick={() => setShowAllChats((v) => !v)}>
+                      {showAllChats ? "Show fewer" : "See all sessions"}
+                    </button>
+                  )}
+                </>
               )}
             </div>
           )}
-
-          <div className="nx-nav-group nx-group-chat-list">
-            <div className="nx-nav-label nx-group-chat-list-head">
-              <span>Group chats ({groupChats.length})</span>
-              <button
-                type="button"
-                className="nx-icon-btn"
-                title="Create group chat"
-                aria-label="Create group chat"
-                onClick={() => {
-                  if (!authUser) {
-                    setShowAuthModal(true);
-                    return;
-                  }
-                  setNewGroupOpen(true);
-                }}
-              >
-                <Plus size={13} />
-              </button>
-            </div>
-            {groupChats.slice(0, 20).map((group) => {
-              const isActive = section === "chat" &&
-                activeGroupChat?.projectId === group.projectId &&
-                activeGroupChat?.threadId === group.threadId;
-              return (
-                <button
-                  type="button"
-                  className={`nx-group-chat-row${isActive ? " active" : ""}`}
-                  key={`${group.projectId}:${group.threadId || "empty"}`}
-                  onClick={() => openGroupChat(group)}
-                >
-                  <Users size={13} />
-                  <span className="nx-group-chat-row-label">
-                    <strong>{group.projectName}</strong>
-                    <small>{group.threadTitle}</small>
-                  </span>
-                </button>
-              );
-            })}
-            {!groupChats.length && (
-              <button
-                type="button"
-                className="nx-group-chat-empty-link"
-                onClick={() => {
-                  if (!authUser) setShowAuthModal(true);
-                  else setNewGroupOpen(true);
-                }}
-              >
-                Start a shared conversation
-              </button>
-            )}
-          </div>
         </div>
 
         <div className="nx-sidebar-foot nx-ppx-foot">
           <div className="nx-profile-wrap" ref={profileWrapRef}>
             {acctMenuOpen && (
-              <div className="nx-acct-menu" role="menu">
-                <div className="nx-acct-menu-head">
-                  <div className="nx-acct-menu-name">{displayName}</div>
-                  <div className="nx-acct-menu-email">{authUser ? (authUser.email || authUser.id) : "Guest mode · Local only"}</div>
-                  <div className="nx-muted" style={{ fontSize: 11, marginTop: 4 }}>
-                    {quota?.credits?.remaining ?? crTotal} credits left · {quota?.rolling5h ? `${quota.rolling5h.remaining}/5h` : "20/5h"}
+              <div className="nx-acct-menu nx-acct-pop-ref" role="menu">
+                <button
+                  type="button"
+                  className="nx-acct-pop-head"
+                  role="menuitem"
+                  onClick={() => openSettingsModal("account")}
+                >
+                  <div className="nx-avatar sm">
+                    {authUser?.avatarUrl ? (
+                      <img className="nx-avatar-img" src={authUser.avatarUrl} alt={displayName} />
+                    ) : (
+                      (displayName || "U").slice(0, 1).toUpperCase()
+                    )}
                   </div>
-                </div>
+                  <div className="nx-acct-pop-id">
+                    <div className="nx-acct-menu-name">{displayName}</div>
+                    <div className="nx-acct-menu-email">{authUser ? (authUser.email || authUser.id) : "Guest mode · Local only"}</div>
+                  </div>
+                  <ChevronRight size={14} className="nx-muted" />
+                </button>
+                <div className="nx-acct-pop-sep" />
+                <button className="nx-acct-menu-item" role="menuitem" onClick={() => openSettingsModal("preferences")}>
+                  <Settings size={14} /> <span>All settings</span>
+                  <kbd className="nx-acct-kbd">{prefs.keyboardHintStyle === "symbols" ? "⇧⌘," : "Shift+Ctrl+,"}</kbd>
+                </button>
+                <button className="nx-acct-menu-item" role="menuitem" onClick={() => { setAcctMenuOpen(false); setPlansModalOpen(true); }}>
+                  <ArrowUpRight size={14} /> <span>Upgrade plan</span>
+                </button>
+                <button
+                  type="button"
+                  className="nx-acct-menu-item"
+                  role="menuitemcheckbox"
+                  aria-checked={temporary}
+                  onClick={() => setTemporary((t) => !t)}
+                >
+                  <TempChatIcon size={14} active={temporary} /> <span>Incognito</span>
+                  <span className={`nx-mini-switch${temporary ? " on" : ""}`} aria-hidden="true"><span /></span>
+                </button>
+                <button className="nx-acct-menu-item" role="menuitem" onClick={() => openSettingsModal("preferences")}>
+                  {isLight ? <Sun size={14} /> : <Moon size={14} />}
+                  <span className="nx-acct-two-line">
+                    <span>Appearance</span>
+                    <small>{prefs.theme === "system" ? `System (${isLight ? "Light" : "Dark"})` : prefs.theme}</small>
+                  </span>
+                  <ChevronRight size={13} className="nx-muted" />
+                </button>
+                <button className="nx-acct-menu-item" role="menuitem" onClick={() => openSettingsModal("preferences")}>
+                  <UserCheck size={14} />
+                  <span className="nx-acct-two-line">
+                    <span>Language</span>
+                    <small>{prefs.defaultLanguage === "auto" ? "Default" : prefs.defaultLanguage.toUpperCase()}</small>
+                  </span>
+                  <ChevronRight size={13} className="nx-muted" />
+                </button>
+                <div className="nx-acct-pop-sep" />
+                <button className="nx-acct-menu-item" role="menuitem" onClick={() => openSettingsModal("diag")}>
+                  <HelpCircle size={14} /> <span>Help</span>
+                  <ChevronRight size={13} className="nx-muted" style={{ marginLeft: "auto" }} />
+                </button>
+                <button className="nx-acct-menu-item" role="menuitem" onClick={() => openSettingsModal("devices")}>
+                  <Download size={14} /> <span>Install apps</span>
+                </button>
                 {authUser ? (
-                  <>
-                    <button className="nx-acct-menu-item" role="menuitem" onClick={() => openSettingsModal("account")}>
-                      <UserCheck size={14} /> Account &amp; Security
-                    </button>
-                    <button className="nx-acct-menu-item" role="menuitem" onClick={() => openSettingsModal("preferences")}>
-                      <Settings size={14} /> Settings
-                    </button>
-                    <button className="nx-acct-menu-item" role="menuitem" onClick={() => { setAcctMenuOpen(false); toggleTheme(); }}>
-                      {isLight ? <Moon size={14} /> : <Sun size={14} />} {isLight ? "Dark theme" : "Light theme"}
-                    </button>
-                    <button className="nx-acct-menu-item danger" role="menuitem" onClick={() => void handleSignOut()}>
-                      <LogOut size={14} /> Sign out
-                    </button>
-                  </>
+                  <button className="nx-acct-menu-item danger" role="menuitem" onClick={() => void handleSignOut()}>
+                    <LogOut size={14} /> <span>Sign out</span>
+                  </button>
                 ) : (
-                  <>
-                    <button className="nx-acct-menu-item" role="menuitem" onClick={() => { setAcctMenuOpen(false); setShowAuthModal(true); }}>
-                      <LogIn size={14} /> Sign in / Create account
-                    </button>
-                    <button className="nx-acct-menu-item" role="menuitem" onClick={() => openSettingsModal("preferences")}>
-                      <Settings size={14} /> Settings
-                    </button>
-                    <button className="nx-acct-menu-item" role="menuitem" onClick={() => { setAcctMenuOpen(false); toggleTheme(); }}>
-                      {isLight ? <Moon size={14} /> : <Sun size={14} />} {isLight ? "Dark theme" : "Light theme"}
-                    </button>
-                  </>
+                  <button className="nx-acct-menu-item" role="menuitem" onClick={() => { setAcctMenuOpen(false); setShowAuthModal(true); }}>
+                    <LogIn size={14} /> <span>Sign in / Create account</span>
+                  </button>
                 )}
               </div>
             )}
@@ -1115,11 +1235,26 @@ export function App() {
                 <PanelLeft size={17} />
               </button>
             )}
-            <span className="nx-view-title">
-              {section === "chat" && activeGroupChat
-                ? `${activeGroupChat.projectName} · ${activeGroupChat.threadTitle}`
-                : TITLES[section]}
-            </span>
+            {section === "chat" && !activeGroupChat && messages.length === 0 ? (
+              <button
+                type="button"
+                className="nx-plan-top-pill"
+                onClick={() => setPlansModalOpen(true)}
+                title="Compare plans & credits"
+              >
+                <span className="nx-plan-top-tier">
+                  {String(quota?.plan || authUser?.plan || "free").replace(/^./, (c) => c.toUpperCase())} plan
+                </span>
+                <span className="nx-plan-top-dot">·</span>
+                <span className="nx-plan-top-cta">Upgrade</span>
+              </button>
+            ) : (
+              <span className="nx-view-title">
+                {section === "chat" && activeGroupChat
+                  ? `${activeGroupChat.projectName} · ${activeGroupChat.threadTitle}`
+                  : TITLES[section]}
+              </span>
+            )}
             {section === "chat" && temporary && (
               <span className="nx-badge warn">Incognito</span>
             )}
@@ -1262,7 +1397,7 @@ export function App() {
                 {section === "studio" && <StudioView initialEditImage={studioEditImage} clearInitialEditImage={() => setStudioEditImage(null)} toast={toast} />}
                 {section === "terminal" && <TerminalView sessionId={activeLocalId} toast={toast} />}
                 {section === "lab" && <ApexLabView onRunInChat={runInChat} toast={toast} />}
-                {section === "connect" && <ConnectView onRunInChat={runInChat} refreshSignal={mcpRefresh} toast={toast} />}
+                {section === "connect" && <ConnectView onRunInChat={runInChat} onOpenSkills={() => navigate("automate")} refreshSignal={mcpRefresh} toast={toast} />}
                 {section === "settings" && (
                   <SettingsView
                     prefs={prefs}
@@ -1571,6 +1706,7 @@ export function App() {
               onSignOut={() => { setSettingsModalOpen(false); void handleSignOut(); }}
               isModal={true}
               onClose={() => setSettingsModalOpen(false)}
+              onNavigate={(s) => { setSettingsModalOpen(false); navigate(s); }}
             />
           </div>
         </div>

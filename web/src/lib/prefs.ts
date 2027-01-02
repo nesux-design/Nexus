@@ -1,5 +1,5 @@
 export type ThemeId = "obsidian" | "oled" | "slate" | "parchment" | "paper" | "system";
-export type AccentId = "terracotta" | "emerald" | "sapphire" | "amber" | "rose" | "mono";
+export type AccentId = "teal" | "terracotta" | "emerald" | "sapphire" | "amber" | "rose" | "mono";
 export type ProseFontId = "sans" | "serif" | "mono";
 export type DensityId = "compact" | "comfortable" | "spacious";
 export type ChatWidthId = "focused" | "wide" | "full";
@@ -11,6 +11,18 @@ export type TerminalRuntimeId = "auto" | "browser" | "cloud";
 export type TerminalApprovalId = "auto_safe" | "always_ask" | "autonomous";
 export type ResponseLengthId = "default" | "concise" | "detailed";
 export type HeadersListsId = "default" | "structured" | "minimal";
+export type BrowserUsePolicyId = "ask" | "always" | "never";
+export type DefaultDeviceId = "cloud" | "browser" | "termux";
+export type NotifChannelMode = "email" | "push" | "off";
+export type KeyboardHintStyleId = "text" | "symbols";
+
+export interface NotifChannelsPref {
+  activity: NotifChannelMode;
+  automations: NotifChannelMode;
+  shared: NotifChannelMode;
+  usage: NotifChannelMode;
+  product: NotifChannelMode;
+}
 
 export interface NexusPrefs {
   // Appearance & Design
@@ -25,6 +37,7 @@ export interface NexusPrefs {
   codeLigatures: boolean;
   showTimestamps: boolean;
   showModelTier: boolean;
+  keyboardHintStyle: KeyboardHintStyleId;
   // Chat & AI Behavior
   defaultLanguage: string;
   defaultStyle: "normal" | "concise" | "explanatory" | "formal" | "developer" | "study";
@@ -43,6 +56,7 @@ export interface NexusPrefs {
   defaultRag: boolean;
   defaultTempChat: boolean;
   useResponseCache: boolean;
+  useSearchHistory: boolean;
   completionChime: boolean;
   // Voice & Speech
   voiceMode: "auto" | "device";
@@ -61,6 +75,13 @@ export interface NexusPrefs {
   customAbout: string;
   customStyleNote: string;
   trainingOptOut: boolean;
+  adTrackingOptOut: boolean;
+  // Notifications
+  notifChannels: NotifChannelsPref;
+  // Computer: Browser & Devices
+  browserUsePolicy: BrowserUsePolicyId;
+  browserAllowedSites: string[];
+  defaultDevice: DefaultDeviceId;
   // Developer
   copyCodeFenced: boolean;
   artifactAutoRun: boolean;
@@ -78,7 +99,7 @@ const LS_PREFS = "nx_prefs_v1";
 
 export const DEFAULT_PREFS: NexusPrefs = {
   theme: "obsidian",
-  accent: "terracotta",
+  accent: "teal",
   surfaceStyle: "glass",
   proseFont: "sans",
   density: "comfortable",
@@ -88,6 +109,7 @@ export const DEFAULT_PREFS: NexusPrefs = {
   codeLigatures: true,
   showTimestamps: false,
   showModelTier: true,
+  keyboardHintStyle: "text",
 
   defaultLanguage: "auto",
   defaultStyle: "normal",
@@ -106,6 +128,7 @@ export const DEFAULT_PREFS: NexusPrefs = {
   defaultRag: false,
   defaultTempChat: false,
   useResponseCache: true,
+  useSearchHistory: true,
   completionChime: false,
 
   voiceMode: "auto",
@@ -124,6 +147,19 @@ export const DEFAULT_PREFS: NexusPrefs = {
   customAbout: "",
   customStyleNote: "",
   trainingOptOut: true,
+  adTrackingOptOut: true,
+
+  notifChannels: {
+    activity: "email",
+    automations: "email",
+    shared: "email",
+    usage: "email",
+    product: "email"
+  },
+
+  browserUsePolicy: "ask",
+  browserAllowedSites: [],
+  defaultDevice: "cloud",
 
   copyCodeFenced: false,
   artifactAutoRun: true,
