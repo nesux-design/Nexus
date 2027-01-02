@@ -10179,7 +10179,7 @@ async function divineTextToVoice(text, language, opts = {}) {
 __name(divineTextToVoice, "divineTextToVoice");
 __name2(divineTextToVoice, "divineTextToVoice");
 __name22(divineTextToVoice, "divineTextToVoice");
-function arrayBufferToBase64(buf) {
+function voiceArrayBufferToBase64(buf) {
   const bytes = new Uint8Array(buf);
   let bin = "";
   const chunk = 0x8000;
@@ -10253,7 +10253,7 @@ async function handleVoiceStream(request, env2, auth, sessionId, ctx) {
           const tts = await divineTextToVoice(ctrl.reply, activeLang, { voiceGender, speed });
           if (tts.success) {
             ttsOk = true;
-            await emit({ type: "audio", index: 0, mime: tts.type, provider: tts.provider, voice: tts.voice, data: arrayBufferToBase64(tts.audio) });
+            await emit({ type: "audio", index: 0, mime: tts.type, provider: tts.provider, voice: tts.voice, data: voiceArrayBufferToBase64(tts.audio) });
           }
         }
         await emit({ type: "done", timings: { sttMs: stt.sttMs, llmMs: 0, ttsFirstByteMs: 0, totalMs: Date.now() - tStart }, fallbackTts: !textOnly && !ttsOk });
@@ -10364,7 +10364,7 @@ async function handleVoiceStream(request, env2, auth, sessionId, ctx) {
               mime: tts.type,
               provider: tts.provider,
               voice: tts.voice,
-              data: arrayBufferToBase64(tts.audio)
+              data: voiceArrayBufferToBase64(tts.audio)
             });
           }
         }
