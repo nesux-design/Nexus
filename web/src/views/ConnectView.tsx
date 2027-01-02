@@ -334,18 +334,23 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
   // Custom MCP add form
   const [cName, setCName] = useState("");
   const [cUrl, setCUrl] = useState("");
-  const [cAuthType, setCAuthType] = useState<"auto" | "bearer" | "api_key" | "header" | "none">("auto");
+  const [cAuthType, setCAuthType] = useState<"auto" | "oauth_client" | "bearer" | "api_key" | "header" | "headers" | "none">("auto");
   const [cAuthHeader, setCAuthHeader] = useState("X-API-Key");
   const [cAuthVal, setCAuthVal] = useState("");
+  const [cOAuthClientId, setCOAuthClientId] = useState("");
+  const [cOAuthClientSecret, setCOAuthClientSecret] = useState("");
+  const [cMultiHeaders, setCMultiHeaders] = useState("");
   const [addingCustom, setAddingCustom] = useState(false);
+  const [addMenuOpen, setAddMenuOpen] = useState(false);
 
   // Custom MCP edit-credentials modal
   const [credEdit, setCredEdit] = useState<{ id: string; name: string; kind?: "custom" | "builtin" } | null>(null);
   // Friendly OAuth setup guidance modal (replaces raw oauth_start_failed toasts)
   const [setupModal, setSetupModal] = useState<{ id?: string; name: string; reason: string; hint?: string; canUseToken?: boolean; requiredSecrets?: string[]; callbackUrl?: string } | null>(null);
-  const [credType, setCredType] = useState<"bearer" | "api_key" | "header">("bearer");
+  const [credType, setCredType] = useState<"bearer" | "api_key" | "header" | "headers" | "oauth_client">("bearer");
   const [credHeader, setCredHeader] = useState("X-API-Key");
   const [credVal, setCredVal] = useState("");
+  const [credSecret, setCredSecret] = useState("");
 
   // Telegram
   const [tgOut, setTgOut] = useState("");
@@ -905,13 +910,37 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
     }
   };
 
+  const parseHeaderLines = (raw: string): Record<string, string> => {
+    const out: Record<string, string> = {};
+    for (const line of String(raw || "").split(/\r?\n/)) {
+      const idx = line.indexOf(":");
+      if (idx > 0) {
+        const k = line.slice(0, idx).trim();
+        const v = line.slice(idx + 1).trim();
+        if (k && v) out[k] = v;
+      }
+    }
+    return out;
+  };
+
   const addCustomServer = async () => {
     if (!cName.trim() || !cUrl.trim()) return toast("Name and HTTPS URL required", "err");
-    let auth: Record<string, string> | undefined;
-    if (cAuthType === "bearer" && cAuthVal.trim()) auth = { type: "bearer", token: cAuthVal.trim() };
+    let auth: Record<string, any> | undefined;
+    if (cAuthType === "oauth_client") {
+      if (!cOAuthClientId.trim()) return toast("OAuth Client ID is required", "err");
+      auth = {
+        type: "oauth_client",
+        clientId: cOAuthClientId.trim(),
+        ...(cOAuthClientSecret.trim() ? { clientSecret: cOAuthClientSecret.trim() } : {})
+      };
+    } else if (cAuthType === "bearer" && cAuthVal.trim()) auth = { type: "bearer", token: cAuthVal.trim() };
     else if (cAuthType === "api_key" && cAuthVal.trim()) auth = { type: "api_key", headerName: cAuthHeader.trim() || "X-API-Key", apiKey: cAuthVal.trim() };
     else if (cAuthType === "header" && cAuthHeader.trim() && cAuthVal.trim()) auth = { type: "header", headerName: cAuthHeader.trim(), value: cAuthVal.trim() };
-    else if (cAuthType === "none") auth = { type: "none" };
+    else if (cAuthType === "headers") {
+      const hdrs = parseHeaderLines(cMultiHeaders);
+      if (!Object.keys(hdrs).length) return toast("Enter at least one Header-Name: value line", "err");
+      auth = { type: "headers", headers: hdrs };
+    } else if (cAuthType === "none") auth = { type: "none" };
 
     setAddingCustom(true);
     const d = await api({
@@ -927,6 +956,9 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
       setCName("");
       setCUrl("");
       setCAuthVal("");
+      setCOAuthClientId("");
+      setCOAuthClientSecret("");
+      setCMultiHeaders("");
       setCAuthType("auto");
       void loadCustoms();
     } else {
@@ -935,8 +967,9 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
   };
 
   const saveCredEdit = async () => {
-    if (!credEdit || !credVal.trim()) return toast("Enter token or API key", "err");
+    if (!credEdit) return;
     if (credEdit.kind === "builtin") {
+      if (!credVal.trim()) return toast("Enter token or API key", "err");
       const d = await api({ action: "mcp_connector_credentials", id: credEdit.id, apiKey: credVal.trim() });
       if (d?.success !== false) {
         toast(`Connected ${credEdit.name}`, "ok");
@@ -948,16 +981,28 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
       }
       return;
     }
-    const auth = credType === "bearer"
-      ? { type: "bearer", token: credVal.trim() }
-      : credType === "api_key"
-        ? { type: "api_key", headerName: credHeader.trim() || "X-API-Key", apiKey: credVal.trim() }
-        : { type: "header", headerName: credHeader.trim(), value: credVal.trim() };
+    let auth: Record<string, any>;
+    if (credType === "oauth_client") {
+      if (!credVal.trim()) return toast("Enter OAuth Client ID", "err");
+      auth = { type: "oauth_client", clientId: credVal.trim(), ...(credSecret.trim() ? { clientSecret: credSecret.trim() } : {}) };
+    } else if (credType === "headers") {
+      const hdrs = parseHeaderLines(credVal);
+      if (!Object.keys(hdrs).length) return toast("Enter Header-Name: value lines", "err");
+      auth = { type: "headers", headers: hdrs };
+    } else {
+      if (!credVal.trim()) return toast("Enter token or API key", "err");
+      auth = credType === "bearer"
+        ? { type: "bearer", token: credVal.trim() }
+        : credType === "api_key"
+          ? { type: "api_key", headerName: credHeader.trim() || "X-API-Key", apiKey: credVal.trim() }
+          : { type: "header", headerName: credHeader.trim(), value: credVal.trim() };
+    }
     const d = await api({ action: "mcp_custom_credentials", id: credEdit.id, auth });
     if (d?.success !== false) {
       toast(`Saved credentials for ${credEdit.name}`, "ok");
       setCredEdit(null);
       setCredVal("");
+      setCredSecret("");
       void loadCustoms();
     } else {
       toast(d?.error || "Failed to save credentials", "err");
@@ -1009,11 +1054,46 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
             </div>
             <p className="nx-page-desc">Connect stateless Streamable HTTP MCP servers, OAuth 2.1 apps with CIMD discovery, or custom endpoints live in chat.</p>
           </div>
-          <div className="nx-row-nowrap" style={{ gap: 8 }}>
+          <div className="nx-row-nowrap" style={{ gap: 8, alignItems: "center" }}>
             <span className={`nx-conn-pill${connectedApps.length + customs.filter((c) => c.connected).length > 0 ? " on" : ""}`}>
               <span className="nx-conn-dot" />
               {connectedApps.length + customs.filter((c) => c.connected).length} Connected
             </span>
+            <div className="nx-add-custom-wrap">
+              <button
+                type="button"
+                className="nx-btn primary sm"
+                onClick={() => setAddMenuOpen((v) => !v)}
+              >
+                <Plus size={13} /> Add custom <ChevronDown size={13} />
+              </button>
+              {addMenuOpen && (
+                <div className="nx-add-custom-menu" role="menu">
+                  <div className="nx-add-custom-head">Connect custom server</div>
+                  <button
+                    type="button"
+                    className="nx-add-custom-item"
+                    onClick={() => { setAddMenuOpen(false); setTab("custom"); setCAuthType("auto"); }}
+                  >
+                    <Plug size={14} /> Add Custom MCP (Auto / OAuth)
+                  </button>
+                  <button
+                    type="button"
+                    className="nx-add-custom-item"
+                    onClick={() => { setAddMenuOpen(false); setTab("custom"); setCAuthType("oauth_client"); }}
+                  >
+                    <KeyRound size={14} /> Enterprise OAuth MCP (Client ID)
+                  </button>
+                  <button
+                    type="button"
+                    className="nx-add-custom-item"
+                    onClick={() => { setAddMenuOpen(false); setTab("plugins"); void loadPlugins(); }}
+                  >
+                    <ExternalLink size={14} /> Direct OAuth Plugins
+                  </button>
+                </div>
+              )}
+            </div>
             <button className="nx-icon-btn" title="Refresh status" onClick={() => { void loadMcp(); void loadCustoms(); }}>
               <RefreshCw size={15} className={mcpLoading || customLoading ? "nx-spin" : ""} />
             </button>
@@ -1345,12 +1425,33 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                   value={cAuthType}
                   onChange={(e) => setCAuthType(e.target.value as any)}
                 >
-                  <option value="auto">OAuth / Browser Sign-In (Recommended)</option>
-                  <option value="none">No Authentication (Public MCP)</option>
+                  <option value="auto">OAuth / Auto Discovery (Recommended)</option>
+                  <option value="oauth_client">OAuth Client ID + Secret (Enterprise)</option>
+                  <option value="none">No Authentication (Open MCP)</option>
                   <option value="bearer">Bearer Token (Authorization Header)</option>
-                  <option value="api_key">API Key (Environment Variable / Header)</option>
-                  <option value="header">Custom Header</option>
+                  <option value="api_key">API Key (Custom Header)</option>
+                  <option value="header">Single Custom Header</option>
+                  <option value="headers">Multiple Headers (Key: Value lines)</option>
                 </select>
+                {cAuthType === "oauth_client" && (
+                  <>
+                    <input
+                      className="nx-input"
+                      style={{ flex: 1, minWidth: 180 }}
+                      placeholder="OAuth Client ID…"
+                      value={cOAuthClientId}
+                      onChange={(e) => setCOAuthClientId(e.target.value)}
+                    />
+                    <input
+                      className="nx-input"
+                      type="password"
+                      style={{ flex: 1, minWidth: 180 }}
+                      placeholder="OAuth Client Secret (optional for PKCE)…"
+                      value={cOAuthClientSecret}
+                      onChange={(e) => setCOAuthClientSecret(e.target.value)}
+                    />
+                  </>
+                )}
                 {(cAuthType === "api_key" || cAuthType === "header") && (
                   <input
                     className="nx-input"
@@ -1368,6 +1469,16 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                     placeholder={cAuthType === "bearer" ? "Paste Bearer token…" : "Paste secret value or environment variable name…"}
                     value={cAuthVal}
                     onChange={(e) => setCAuthVal(e.target.value)}
+                  />
+                )}
+                {cAuthType === "headers" && (
+                  <textarea
+                    className="nx-textarea"
+                    rows={2}
+                    style={{ width: "100%", fontFamily: "var(--font-mono)", fontSize: 12 }}
+                    placeholder={"X-API-Key: sk-...\nX-Tenant-Id: acme"}
+                    value={cMultiHeaders}
+                    onChange={(e) => setCMultiHeaders(e.target.value)}
                   />
                 )}
                 <button className="nx-btn primary" disabled={addingCustom} onClick={() => void addCustomServer()}>
@@ -1397,7 +1508,7 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
                       </div>
                       <span className={`nx-status-tag${s.connected ? " ok" : s.authMode === "oauth" ? " warn" : " subtle"}`}>
                         {s.connected
-                          ? (s.connectionSource === "oauth" ? "OAuth Live" : "Key Saved")
+                          ? (s.connectionSource === "oauth" ? "OAuth Live" : s.connectionSource === "open" ? "Open Live" : "Key Saved")
                           : s.authMode === "oauth" ? "Needs OAuth" : s.authMode === "none" ? "Open" : "Unverified"}
                       </span>
                     </div>
@@ -2289,15 +2400,28 @@ export function ConnectView({ toast, onRunInChat, refreshSignal = 0 }: Props) {
               <button className="nx-icon-btn" onClick={() => setCredEdit(null)}><X size={16} /></button>
             </div>
             <div className="nx-col" style={{ padding: 16, gap: 10 }}>
-              <select className="nx-input" value={credType} onChange={(e) => setCredType(e.target.value as any)}>
-                <option value="bearer">Bearer Token (Authorization)</option>
-                <option value="api_key">API Key (Environment Variable / Header)</option>
-                <option value="header">Custom Header</option>
-              </select>
-              {credType !== "bearer" && (
+              {credEdit.kind !== "builtin" && (
+                <select className="nx-input" value={credType} onChange={(e) => setCredType(e.target.value as any)}>
+                  <option value="bearer">Bearer Token (Authorization)</option>
+                  <option value="api_key">API Key (Custom Header)</option>
+                  <option value="header">Single Custom Header</option>
+                  <option value="headers">Multiple Headers (Key: Value lines)</option>
+                  <option value="oauth_client">OAuth Client ID + Secret (Enterprise)</option>
+                </select>
+              )}
+              {credEdit.kind !== "builtin" && (credType === "api_key" || credType === "header") && (
                 <input className="nx-input" placeholder="Header name (e.g. X-API-Key)" value={credHeader} onChange={(e) => setCredHeader(e.target.value)} />
               )}
-              <input className="nx-input" type="password" placeholder="Paste secret token / API key…" value={credVal} onChange={(e) => setCredVal(e.target.value)} />
+              {credEdit.kind !== "builtin" && credType === "headers" ? (
+                <textarea className="nx-textarea" rows={3} style={{ fontFamily: "var(--font-mono)", fontSize: 12 }} placeholder={"X-API-Key: sk-...\nX-Workspace: main"} value={credVal} onChange={(e) => setCredVal(e.target.value)} />
+              ) : credEdit.kind !== "builtin" && credType === "oauth_client" ? (
+                <>
+                  <input className="nx-input" placeholder="OAuth Client ID…" value={credVal} onChange={(e) => setCredVal(e.target.value)} />
+                  <input className="nx-input" type="password" placeholder="OAuth Client Secret (optional)…" value={credSecret} onChange={(e) => setCredSecret(e.target.value)} />
+                </>
+              ) : (
+                <input className="nx-input" type="password" placeholder="Paste secret token / API key…" value={credVal} onChange={(e) => setCredVal(e.target.value)} />
+              )}
               <div className="nx-row" style={{ justifyContent: "flex-end", gap: 8 }}>
                 <button className="nx-btn sm" onClick={() => setCredEdit(null)}>Cancel</button>
                 <button className="nx-btn sm primary" onClick={() => void saveCredEdit()}>Save Credentials</button>

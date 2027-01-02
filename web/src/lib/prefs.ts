@@ -9,6 +9,8 @@ export type SearchModeId = "fusion" | "fast" | "deep";
 export type SearchRegionId = "in" | "global";
 export type TerminalRuntimeId = "auto" | "browser" | "cloud";
 export type TerminalApprovalId = "auto_safe" | "always_ask" | "autonomous";
+export type ResponseLengthId = "default" | "concise" | "detailed";
+export type HeadersListsId = "default" | "structured" | "minimal";
 
 export interface NexusPrefs {
   // Appearance & Design
@@ -35,6 +37,9 @@ export interface NexusPrefs {
   expandThinking: boolean;
   autoScrollStream: boolean;
   showFollowUps: boolean;
+  autosuggest: boolean;
+  extendedContext: boolean;
+  queueMessages: boolean;
   defaultRag: boolean;
   defaultTempChat: boolean;
   useResponseCache: boolean;
@@ -49,6 +54,10 @@ export interface NexusPrefs {
   // Personalization & Privacy
   displayName: string;
   userRole: string;
+  companyName: string;
+  locationLabel: string;
+  responseLength: ResponseLengthId;
+  headersAndLists: HeadersListsId;
   customAbout: string;
   customStyleNote: string;
   trainingOptOut: boolean;
@@ -91,6 +100,9 @@ export const DEFAULT_PREFS: NexusPrefs = {
   expandThinking: false,
   autoScrollStream: true,
   showFollowUps: true,
+  autosuggest: true,
+  extendedContext: false,
+  queueMessages: false,
   defaultRag: false,
   defaultTempChat: false,
   useResponseCache: true,
@@ -105,6 +117,10 @@ export const DEFAULT_PREFS: NexusPrefs = {
 
   displayName: "",
   userRole: "",
+  companyName: "",
+  locationLabel: "",
+  responseLength: "default",
+  headersAndLists: "default",
   customAbout: "",
   customStyleNote: "",
   trainingOptOut: true,
@@ -120,6 +136,46 @@ export const DEFAULT_PREFS: NexusPrefs = {
   terminalAutoPackages: true,
   terminalShowOutput: true
 };
+
+const PROFILE_START = "[NEXUS_PROFILE]";
+const PROFILE_END = "[/NEXUS_PROFILE]";
+
+/**
+ * Strips the auto-synced [NEXUS_PROFILE] header from cloud custom instructions
+ * so the user's freeform Custom Instructions box stays clean and editable.
+ */
+export function stripProfileHeader(raw: string): string {
+  const text = String(raw || "");
+  const startIdx = text.indexOf(PROFILE_START);
+  const endIdx = text.indexOf(PROFILE_END);
+  if (startIdx !== -1 && endIdx > startIdx) {
+    return (text.slice(0, startIdx) + text.slice(endIdx + PROFILE_END.length)).trim();
+  }
+  return text.trim();
+}
+
+/**
+ * Composes structured personalization fields + freeform custom instructions
+ * into a single cloud-synced payload (capped cleanly at 2,000 chars) so every
+ * field in Personalization genuinely shapes AI replies across Web & Android.
+ */
+export function composePersonalizationInstructions(prefs: NexusPrefs, freeformInstructions: string): string {
+  const lines: string[] = [];
+  if (prefs.displayName?.trim()) lines.push(`Name: ${prefs.displayName.trim()}`);
+  if (prefs.userRole?.trim()) lines.push(`Occupation: ${prefs.userRole.trim()}`);
+  if (prefs.companyName?.trim()) lines.push(`Company: ${prefs.companyName.trim()}`);
+  if (prefs.locationLabel?.trim()) lines.push(`Location: ${prefs.locationLabel.trim()}`);
+  if (prefs.responseLength === "concise") lines.push("Response Length: Keep answers concise, crisp, and direct.");
+  else if (prefs.responseLength === "detailed") lines.push("Response Length: Provide thorough, detailed explanations with examples.");
+  if (prefs.headersAndLists === "structured") lines.push("Formatting: Use clear section headings, bullet points, and scannable lists.");
+  else if (prefs.headersAndLists === "minimal") lines.push("Formatting: Prefer clean flowing paragraphs with minimal headings or bullet lists.");
+
+  const body = stripProfileHeader(freeformInstructions);
+  if (!lines.length) return body.slice(0, 2000);
+  const header = `${PROFILE_START}\n${lines.join("\n")}\n${PROFILE_END}`;
+  const combined = body ? `${header}\n\n${body}` : header;
+  return combined.slice(0, 2000);
+}
 
 export function loadPrefs(): NexusPrefs {
   try {

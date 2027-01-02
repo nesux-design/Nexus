@@ -1,33 +1,35 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  Activity, Bell, Brain, Check, Code2, CreditCard, Download, Eye, EyeOff,
-  Keyboard, Lock, Palette, Pause, Pencil, Pin, Play, Plus, RefreshCw, RotateCcw, Search, Shield,
-  SlidersHorizontal, Sparkles, Square, TerminalSquare, Trash2, User, UserCheck, Volume2, X
+  Activity, ArrowUp, Bell, Brain, Check, Code2, CreditCard, Download, Eye, EyeOff,
+  Keyboard, KeyRound, Lock, MapPin, Palette, Pause, Pencil, Pin, Play, Plus, RefreshCw, RotateCcw,
+  Search, Shield, SlidersHorizontal, Sparkles, Square, TerminalSquare, Trash2, User, UserCheck, Volume2, X
 } from "lucide-react";
 import { api, copyText, downloadTextFile, getJson, loadCredentials, saveCredentials } from "../lib/api";
 import {
-  type AccentId, type ChatWidthId, type DensityId, type MotionId,
-  type NexusPrefs, type ProseFontId, type SearchModeId, type SearchRegionId,
+  type AccentId, type ChatWidthId, type DensityId, type HeadersListsId, type MotionId,
+  type NexusPrefs, type ProseFontId, type ResponseLengthId, type SearchModeId, type SearchRegionId,
   type SurfaceStyleId, type TerminalApprovalId, type TerminalRuntimeId, type ThemeId,
-  buildChatsMarkdown, playCompletionChime, resetPrefs, speakWithPrefs
+  buildChatsMarkdown, composePersonalizationInstructions, playCompletionChime, resetPrefs,
+  speakWithPrefs, stripProfileHeader
 } from "../lib/prefs";
 import type { AuthConfig, AuthUser, ClientCredentials, QuotaSummary, ToastFn } from "../lib/types";
 import { AccountPanel } from "../components/AccountPanel";
 
 type SettingsTab =
   | "account"
-  | "general"
-  | "appearance"
+  | "preferences"
   | "personalization"
   | "memory"
-  | "voice"
-  | "privacy"
   | "notifications"
-  | "terminal"
-  | "developer"
+  | "configuration"
+  | "voice"
+  | "vault"
+  | "privacy"
   | "plans"
   | "diag"
   | "admin";
+
+type SettingsGroup = "Account" | "Workspace" | "Other";
 
 interface Props {
   prefs: NexusPrefs;
@@ -47,29 +49,39 @@ interface Props {
   onSignOut?: () => void;
 }
 
-const CATEGORIES: Array<{ id: SettingsTab; label: string; icon: any; keywords: string }> = [
-  { id: "account", label: "Account & Security", icon: UserCheck, keywords: "account login sign in sign out password email google github oauth profile devices sessions revoke delete" },
-  { id: "general", label: "General & Chat", icon: SlidersHorizontal, keywords: "language style effort mode enter scroll cache chime artifacts follow up rag web search exa fusion deep fast region india global" },
-  { id: "appearance", label: "Appearance", icon: Palette, keywords: "theme dark light oled slate parchment paper accent color font serif mono density width motion glass glassmorphism surface crisp code wrap ligatures timestamps" },
-  { id: "personalization", label: "Personalization", icon: User, keywords: "profile name role preset instructions persona hinglish coder designer" },
-  { id: "memory", label: "Memory & Dreaming", icon: Brain, keywords: "memory vault list edit search dreaming review inbox auto save sensitive guard health politics religion export clear pin pause" },
-  { id: "voice", label: "Voice & Speech", icon: Volume2, keywords: "voice speech tts speed pitch dictation auto read test audio" },
-  { id: "privacy", label: "Data & Privacy", icon: Lock, keywords: "privacy incognito temporary training opt out export backup clear session delete chats reset" },
-  { id: "notifications", label: "Notifications & Pulse", icon: Bell, keywords: "pulse notifications briefing digest hour mute boost telegram" },
-  { id: "terminal", label: "Terminal & Execution", icon: TerminalSquare, keywords: "terminal bash shell python pyodide node packages numpy pandas matplotlib sandbox runner cloud linux approval policy timeout" },
-  { id: "developer", label: "Developer & Shortcuts", icon: Code2, keywords: "shortcuts keyboard curl api endpoint credentials user key admin token copy fenced" },
-  { id: "plans", label: "Plans & Usage", icon: CreditCard, keywords: "billing plans quota rolling 5h weekly credits pricing" },
-  { id: "diag", label: "Live Diagnostics", icon: Activity, keywords: "health self test diagnostics bindings latency json" },
-  { id: "admin", label: "Admin & Security", icon: Shield, keywords: "admin security audit events token issue revoke credits flags" }
+const CATEGORIES: Array<{ id: SettingsTab; group: SettingsGroup; label: string; icon: any; keywords: string }> = [
+  { id: "account", group: "Account", label: "Account", icon: UserCheck, keywords: "account login sign in sign out password email google github oauth profile devices sessions revoke delete" },
+  { id: "preferences", group: "Account", label: "Preferences", icon: Palette, keywords: "theme dark light auto oled slate parchment paper accent color font serif sans mono density width motion glass surface language autosuggest follow up enter chime artifacts" },
+  { id: "personalization", group: "Account", label: "Personalization", icon: User, keywords: "profile name occupation company role location share response length headers lists preset instructions persona hinglish coder designer" },
+  { id: "memory", group: "Account", label: "Memory", icon: Brain, keywords: "memory vault list edit search dreaming review inbox auto save sensitive guard health politics religion export clear pin pause" },
+  { id: "notifications", group: "Account", label: "Notifications", icon: Bell, keywords: "pulse notifications briefing digest hour mute boost telegram scheduled search reminders" },
+  { id: "configuration", group: "Workspace", label: "Configuration", icon: SlidersHorizontal, keywords: "extended context window queue messages rag cache effort mode web search exa fusion deep fast region terminal bash shell python pyodide sandbox runner cloud linux approval policy timeout" },
+  { id: "voice", group: "Workspace", label: "Voice & Speech", icon: Volume2, keywords: "voice speech tts speed pitch dictation auto read test audio" },
+  { id: "vault", group: "Workspace", label: "Credential vault", icon: KeyRound, keywords: "credential vault byok api key gemini groq anthropic openai secrets shortcuts keyboard curl endpoint credentials user key admin token copy fenced" },
+  { id: "privacy", group: "Workspace", label: "Privacy & Data", icon: Lock, keywords: "privacy incognito temporary training opt out export backup clear session delete chats reset" },
+  { id: "plans", group: "Other", label: "Plans & Billing", icon: CreditCard, keywords: "billing plans quota rolling 5h weekly credits pricing upgrade pro ultra" },
+  { id: "diag", group: "Other", label: "Diagnostics", icon: Activity, keywords: "health self test diagnostics bindings latency json" },
+  { id: "admin", group: "Other", label: "Admin", icon: Shield, keywords: "admin security audit events token issue revoke credits flags" }
 ];
 
+const GROUPS: SettingsGroup[] = ["Account", "Workspace", "Other"];
+
+function mapInitialTab(raw?: string | null): SettingsTab {
+  if (!raw) return "preferences";
+  if (raw === "general" || raw === "appearance") return "preferences";
+  if (raw === "developer") return "vault";
+  if (raw === "terminal") return "configuration";
+  if (CATEGORIES.some((c) => c.id === raw)) return raw as SettingsTab;
+  return "preferences";
+}
+
 const THEMES: Array<{ id: ThemeId; name: string; desc: string; bg: string; surface: string; ink: string }> = [
+  { id: "parchment", name: "Warm Parchment", desc: "Soft reading light", bg: "#faf9f6", surface: "#f0ede5", ink: "#18181b" },
+  { id: "paper", name: "Studio Paper", desc: "Crisp white UI", bg: "#f8fafc", surface: "#ffffff", ink: "#0f172a" },
   { id: "obsidian", name: "Obsidian Dark", desc: "Calm neutral dark", bg: "#0c0c0e", surface: "#17171b", ink: "#f4f4f5" },
   { id: "oled", name: "Midnight OLED", desc: "Pure #000 contrast", bg: "#000000", surface: "#111115", ink: "#fafafa" },
   { id: "slate", name: "Slate Coder", desc: "Cool blue-grey", bg: "#0d121a", surface: "#182230", ink: "#eef2f6" },
-  { id: "parchment", name: "Warm Parchment", desc: "Soft reading light", bg: "#faf9f6", surface: "#f0ede5", ink: "#18181b" },
-  { id: "paper", name: "Studio Paper", desc: "Crisp white UI", bg: "#f8fafc", surface: "#ffffff", ink: "#0f172a" },
-  { id: "system", name: "Follow System", desc: "Matches OS theme", bg: "linear-gradient(135deg,#0c0c0e 50%,#faf9f6 50%)", surface: "#52525b", ink: "#ffffff" }
+  { id: "system", name: "Auto (System)", desc: "Matches OS theme", bg: "linear-gradient(135deg,#faf9f6 50%,#0c0c0e 50%)", surface: "#52525b", ink: "#ffffff" }
 ];
 
 const ACCENTS: Array<{ id: AccentId; name: string; hex: string }> = [
@@ -81,31 +93,69 @@ const ACCENTS: Array<{ id: AccentId; name: string; hex: string }> = [
   { id: "mono", name: "Mono", hex: "#a1a1aa" }
 ];
 
-const ROLE_PRESETS: Array<{ label: string; about: string; style: string }> = [
+const ROLE_PRESETS: Array<{ label: string; role: string; about: string; style: string }> = [
   {
     label: "Staff Engineer",
+    role: "Software Engineer",
     about: "Senior full-stack engineer focused on performance, security, and clean architecture.",
     style: "Lead with exact working code and trade-offs. Skip fluff, cite edge cases, and keep explanations crisp."
   },
   {
     label: "UI/UX Designer",
+    role: "UI/UX Designer",
     about: "Product designer caring deeply about typography, spacing, motion, and accessibility.",
     style: "Think in visual hierarchy, micro-interactions, design tokens, and responsive ergonomics. Give concrete CSS values."
   },
   {
     label: "Startup Founder",
+    role: "Startup Founder",
     about: "Building and shipping a lean consumer AI product in India.",
     style: "Focus on ROI, unit economics, shipping speed, distribution, and crisp bullet takeaways."
   },
   {
     label: "Hinglish Buddy",
+    role: "Creator / Builder",
     about: "Prefer natural conversational Hinglish (Roman script).",
     style: "Reply in crisp, friendly Hinglish with structured bullets and practical examples."
   },
   {
     label: "Exam Tutor",
+    role: "Student",
     about: "Preparing for technical interviews and competitive exams.",
     style: "Explain step by step from first principles, highlight common mistakes, and end with 2 quick practice checks."
+  }
+];
+
+const SCHEDULED_TEMPLATES: Array<{ title: string; desc: string; prompt: string }> = [
+  {
+    title: "News Digest",
+    desc: "Morning roundup of the most impactful world & India stories.",
+    prompt: "Send me a daily morning digest of the top world and India headlines at 8:00 AM"
+  },
+  {
+    title: "Market Forecast",
+    desc: "Weekly portfolio & NIFTY/global stocks briefing.",
+    prompt: "Send me a weekly market forecast covering NIFTY 50, US tech stocks, and key earnings every Monday"
+  },
+  {
+    title: "Tech Insights",
+    desc: "Weekly analysis of emerging AI, cloud & dev tools.",
+    prompt: "Send me a weekly summary of the biggest AI model releases, MCP updates, and developer tools"
+  },
+  {
+    title: "Science Explorer",
+    desc: "Monthly digest of breakthroughs, research papers & space.",
+    prompt: "Send me a monthly digest of major science breakthroughs, space missions, and top papers"
+  },
+  {
+    title: "Sports Roundup",
+    desc: "Daily summary of cricket, football scores & breaking news.",
+    prompt: "Send me a daily sports roundup covering Indian cricket, IPL/ICC updates, and football scores"
+  },
+  {
+    title: "Entertainment Weekly",
+    desc: "Weekly roundup of new streaming releases & trending shows.",
+    prompt: "Send me a weekly list of top new OTT movies, anime, and trending web series every Friday"
   }
 ];
 
@@ -150,17 +200,16 @@ export function SettingsView({
   prefs, updatePrefs, quota, onRefreshQuota, chats, onClearLocalChats, sessionId, toast,
   authUser = null, authConfig = null, initialTab = null, clearInitialTab, onOpenAuth, onAuthUserUpdated, onSignOut
 }: Props) {
-  const [tab, setTab] = useState<SettingsTab>(
-    initialTab === "account" ? "account" : "general"
-  );
+  const [tab, setTab] = useState<SettingsTab>(() => mapInitialTab(initialTab));
   const [filter, setFilter] = useState("");
   const [creds, setCreds] = useState<ClientCredentials>(loadCredentials());
   const [showKey, setShowKey] = useState(false);
   const [showAdm, setShowAdm] = useState(false);
+  const [showMoreThemes, setShowMoreThemes] = useState(false);
 
   useEffect(() => {
-    if (initialTab && CATEGORIES.some((c) => c.id === initialTab)) {
-      setTab(initialTab as SettingsTab);
+    if (initialTab) {
+      setTab(mapInitialTab(initialTab));
       clearInitialTab?.();
     }
   }, [initialTab, clearInitialTab]);
@@ -168,6 +217,7 @@ export function SettingsView({
   // Personalization (backend synced)
   const [customInstr, setCustomInstr] = useState("");
   const [instrBusy, setInstrBusy] = useState(false);
+  const [locBusy, setLocBusy] = useState(false);
 
   // Memory Settings (backend synced)
   const [memCfg, setMemCfg] = useState({
@@ -196,8 +246,10 @@ export function SettingsView({
   // Voice
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
 
-  // Pulse Settings (backend synced)
+  // Pulse & Scheduled Search (backend synced)
   const [pulseCfg, setPulseCfg] = useState({ enabled: true, deliveryHourIst: 7, maxCards: 4, muteTopics: "", boostTopics: "" });
+  const [schedPrompt, setSchedPrompt] = useState("");
+  const [schedBusy, setSchedBusy] = useState(false);
   const [tgStatus, setTgStatus] = useState<any>(null);
   const [termStatus, setTermStatus] = useState<any>(null);
   const [notifPerm, setNotifPerm] = useState<string>(() => (typeof Notification !== "undefined" ? Notification.permission : "unsupported"));
@@ -211,12 +263,13 @@ export function SettingsView({
   const [revokeJti, setRevokeJti] = useState("");
   const [busy, setBusy] = useState(false);
 
-  // S-Tier Controls (BYOK, Spend Cap, Banked Resets)
+  // S-Tier Controls (BYOK Vault, Spend Cap, Banked Resets)
   const [sTier, setSTier] = useState<any>(null);
   const [spendCapDraft, setSpendCapDraft] = useState<number>(0);
   const [byokProvider, setByokProvider] = useState("gemini");
   const [byokKeyDraft, setByokKeyDraft] = useState("");
   const [byokBusy, setByokBusy] = useState(false);
+  const [showAddCred, setShowAddCred] = useState(false);
 
   const loadSTier = async () => {
     try {
@@ -254,7 +307,7 @@ export function SettingsView({
     api({ action: "get_custom_instructions" })
       .then((d) => {
         const val = typeof d.customInstructions === "string" ? d.customInstructions : (typeof d.instructions === "string" ? d.instructions : "");
-        setCustomInstr(val || "");
+        setCustomInstr(stripProfileHeader(val || ""));
       })
       .catch(() => {});
     api({ action: "memory_settings_get" })
@@ -271,7 +324,7 @@ export function SettingsView({
 
   useEffect(() => {
     if (tab === "memory") void loadMemoryVault();
-    if (tab === "plans" || tab === "developer") void loadSTier();
+    if (tab === "plans" || tab === "vault") void loadSTier();
   }, [tab]);
 
   useEffect(() => {
@@ -285,7 +338,7 @@ export function SettingsView({
   const visibleTabs = useMemo(() => {
     const q = filter.trim().toLowerCase();
     if (!q) return CATEGORIES;
-    return CATEGORIES.filter((c) => `${c.label} ${c.keywords}`.toLowerCase().includes(q));
+    return CATEGORIES.filter((c) => `${c.label} ${c.group} ${c.keywords}`.toLowerCase().includes(q));
   }, [filter]);
 
   useEffect(() => {
@@ -322,12 +375,53 @@ export function SettingsView({
     toast(d?.success !== false ? "Pulse preferences saved" : d?.error || "Failed", d?.success !== false ? "ok" : "err");
   };
 
-  const saveInstructions = async (overrideText?: string) => {
-    const text = (overrideText ?? customInstr).trim();
+  const createScheduledSearch = async (rawPrompt?: string) => {
+    const text = (rawPrompt ?? schedPrompt).trim();
+    if (!text) return;
+    setSchedBusy(true);
+    const d = await api({ action: "reminder", message: text, text });
+    setSchedBusy(false);
+    if (d?.success !== false) {
+      setSchedPrompt("");
+      toast("Scheduled search created in Automate!", "ok");
+    } else {
+      toast(d?.error || "Could not create scheduled search", "err");
+    }
+  };
+
+  const syncPersonalizationToCloud = async (nextPrefs?: NexusPrefs, overrideFreeform?: string) => {
+    const p = nextPrefs || prefs;
+    const freeform = overrideFreeform !== undefined ? overrideFreeform : customInstr;
+    const payload = composePersonalizationInstructions(p, freeform);
     setInstrBusy(true);
-    const d = await api({ action: "set_custom_instructions", instructions: text });
+    const d = await api({ action: "set_custom_instructions", instructions: payload });
     setInstrBusy(false);
-    toast(d?.success !== false ? "Custom instructions saved" : d?.error || "Save failed", d?.success !== false ? "ok" : "err");
+    toast(d?.success !== false ? "Personalization synced to cloud" : d?.error || "Sync failed", d?.success !== false ? "ok" : "err");
+  };
+
+  const detectLocation = () => {
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      toast("Geolocation not supported in this browser", "err");
+      return;
+    }
+    setLocBusy(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = pos.coords.latitude.toFixed(2);
+        const lon = pos.coords.longitude.toFixed(2);
+        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+        const label = tz ? `${tz.replace(/_/g, " ")} (${lat}, ${lon})` : `${lat}, ${lon}`;
+        const next = { ...prefs, locationLabel: label };
+        updatePrefs({ locationLabel: label });
+        setLocBusy(false);
+        void syncPersonalizationToCloud(next);
+      },
+      (err) => {
+        setLocBusy(false);
+        toast(err?.message || "Location permission denied", "err");
+      },
+      { timeout: 8000 }
+    );
   };
 
   const runSelfTest = async () => {
@@ -351,19 +445,22 @@ export function SettingsView({
   const totalCount = selfTest?.summary?.total ?? selfTest?.total ?? checks.length;
   const curlSnippet = `curl -X POST https://nexus-a1.apikeyakhilka.workers.dev/api \\\n  -H "Content-Type: application/json" \\\n  -H "X-API-Key: ${creds.apiKey || "YOUR_KEY"}" \\\n  -H "X-User-ID: ${creds.userId || "studio-user"}" \\\n  -H "X-Session-ID: dev-1" \\\n  -d '{"action":"chat","message":"Hello NEXUS!"}'`;
 
+  const isLightTheme = prefs.theme === "parchment" || prefs.theme === "paper";
+  const isDarkTheme = prefs.theme === "obsidian" || prefs.theme === "oled" || prefs.theme === "slate";
+
   return (
     <div className="nx-page">
       <div className="nx-page-inner" style={{ maxWidth: 1120 }}>
         <div className="nx-page-header">
           <div>
             <h1 className="nx-page-title">Settings</h1>
-            <p className="nx-page-desc">Full control center for designers, coders &amp; power users — appearance, AI behavior, memory, voice, privacy &amp; dev tools.</p>
+            <p className="nx-page-desc">Organized workspace control center — preferences, cloud-synced personalization, memory, credential vault &amp; billing.</p>
           </div>
           <span className="nx-badge ok">Auto-saved</span>
         </div>
 
         <div className="nx-settings-layout">
-          {/* Left Category Rail */}
+          {/* Left Grouped Category Rail */}
           <aside className="nx-settings-rail">
             <div className="nx-row-nowrap" style={{ position: "relative" }}>
               <Search size={13} style={{ position: "absolute", left: 10, color: "var(--text-muted)", pointerEvents: "none" }} />
@@ -376,16 +473,25 @@ export function SettingsView({
               />
             </div>
             <nav className="nx-settings-nav" aria-label="Settings categories">
-              {visibleTabs.map(({ id, label, icon: Icon }) => (
-                <button
-                  key={id}
-                  className={`nx-settings-nav-btn${tab === id ? " active" : ""}`}
-                  onClick={() => setTab(id)}
-                >
-                  <Icon size={15} strokeWidth={1.75} />
-                  <span>{label}</span>
-                </button>
-              ))}
+              {GROUPS.map((group) => {
+                const items = visibleTabs.filter((c) => c.group === group);
+                if (!items.length) return null;
+                return (
+                  <div key={group} className="nx-settings-group">
+                    <div className="nx-settings-group-label">{group}</div>
+                    {items.map(({ id, label, icon: Icon }) => (
+                      <button
+                        key={id}
+                        className={`nx-settings-nav-btn${tab === id ? " active" : ""}`}
+                        onClick={() => setTab(id)}
+                      >
+                        <Icon size={15} strokeWidth={1.75} />
+                        <span>{label}</span>
+                      </button>
+                    ))}
+                  </div>
+                );
+              })}
               {!visibleTabs.length && <div className="nx-muted" style={{ padding: "10px 8px", fontSize: 12 }}>No matching settings</div>}
             </nav>
           </aside>
@@ -402,275 +508,382 @@ export function SettingsView({
                 toast={toast}
               />
             )}
-            {tab === "general" && (
-              <div className="nx-col" style={{ gap: 14 }}>
-                <div className="nx-panel">
-                  <h3><SlidersHorizontal size={15} color="var(--accent)" /> AI Defaults</h3>
-                  <SettingRow title="Default Language" desc="Preferred reply language across new chats">
-                    <select className="nx-select" value={prefs.defaultLanguage} onChange={(e) => { updatePrefs({ defaultLanguage: e.target.value }); toast("Default language updated", "ok"); }}>
-                      <option value="auto">Auto Detect</option>
-                      <option value="en">English</option>
-                      <option value="hinglish">Hinglish (Roman)</option>
-                      <option value="hi">Hindi (हिन्दी)</option>
-                      <option value="ta">Tamil</option>
-                      <option value="te">Telugu</option>
-                      <option value="bn">Bengali</option>
-                      <option value="mr">Marathi</option>
-                      <option value="gu">Gujarati</option>
-                      <option value="es">Spanish</option>
-                      <option value="fr">French</option>
-                      <option value="ja">Japanese</option>
-                    </select>
-                  </SettingRow>
-                  <SettingRow title="Base Style & Tone" desc="Applied automatically to every new message">
-                    <select className="nx-select" value={prefs.defaultStyle} onChange={(e) => { updatePrefs({ defaultStyle: e.target.value as any }); toast("Base style updated", "ok"); }}>
-                      <option value="normal">Balanced (Default)</option>
-                      <option value="concise">Concise &amp; Direct</option>
-                      <option value="explanatory">Explanatory Tutor</option>
-                      <option value="formal">Formal Executive</option>
-                      <option value="developer">Developer / Staff Eng</option>
-                      <option value="study">Study Notes Mode</option>
-                    </select>
-                  </SettingRow>
-                  <SettingRow title="Default Thinking Effort" desc="Higher effort adds deeper multi-step reasoning">
-                    <div className="nx-seg">
-                      {(["low", "medium", "high", "xhigh"] as const).map((lv) => (
-                        <button key={lv} className={`nx-seg-btn${prefs.defaultEffort === lv ? " active" : ""}`} onClick={() => updatePrefs({ defaultEffort: lv })}>{lv}</button>
-                      ))}
-                    </div>
-                  </SettingRow>
-                  <SettingRow title="Default Chat Mode" desc="Starting mode when you open a fresh chat">
-                    <select className="nx-select" value={prefs.defaultMode} onChange={(e) => updatePrefs({ defaultMode: e.target.value as any })}>
-                      <option value="chat">Auto (Smart Router)</option>
-                      <option value="big_brain">Think (Deep Verify)</option>
-                      <option value="deeper_search">Deep Search (Web + Pulse)</option>
-                      <option value="deep_research">Research Report</option>
-                      <option value="council">4-Agent Council</option>
-                    </select>
-                  </SettingRow>
-                  <SettingRow title="Web Search Engine Mode" desc="Fusion runs multi-source parallel search; Deep also reads the top webpage in full">
-                    <div className="nx-seg">
-                      {(["fast", "fusion", "deep"] as SearchModeId[]).map((sm) => (
-                        <button key={sm} className={`nx-seg-btn${prefs.searchMode === sm ? " active" : ""}`} onClick={() => { updatePrefs({ searchMode: sm }); toast(`Web search: ${sm}`, "ok"); }}>{sm}</button>
-                      ))}
-                    </div>
-                  </SettingRow>
-                  <SettingRow title="Search Region & News Locale" desc="Prioritize India-first news & education portals or global English sources">
-                    <div className="nx-seg">
-                      {(["in", "global"] as SearchRegionId[]).map((reg) => (
-                        <button key={reg} className={`nx-seg-btn${prefs.searchRegion === reg ? " active" : ""}`} onClick={() => { updatePrefs({ searchRegion: reg }); toast(`Search region: ${reg === "in" ? "India" : "Global"}`, "ok"); }}>
-                          {reg === "in" ? "India" : "Global"}
+
+            {tab === "preferences" && (
+              <div className="nx-col" style={{ gap: 18 }}>
+                <div className="nx-set-section">
+                  <div className="nx-set-section-head">
+                    <h2>Preferences</h2>
+                    <p className="nx-muted">Appearance, typography, language, and chat behavior.</p>
+                  </div>
+
+                  <div className="nx-set-card">
+                    <div className="nx-set-card-block">
+                      <div className="nx-set-title">Theme</div>
+                      <div className="nx-set-desc">How NEXUS looks on your device</div>
+                      <div className="nx-theme-visual-grid">
+                        <button
+                          type="button"
+                          className={`nx-theme-visual-card${isLightTheme ? " active" : ""}`}
+                          onClick={() => { updatePrefs({ theme: "parchment" }); toast("Theme: Light", "ok"); }}
+                        >
+                          <div className="nx-theme-thumb light">
+                            <span className="t-rail" />
+                            <span className="t-main"><i /><b /><em /></span>
+                          </div>
+                          <span className="nx-theme-visual-label">{isLightTheme && <Check size={12} />} Light</span>
                         </button>
-                      ))}
-                    </div>
-                  </SettingRow>
-                </div>
-
-                <div className="nx-panel">
-                  <h3>Chat Experience</h3>
-                  <SettingRow title="Enter to Send" desc="Turn off for Ctrl/⌘+Enter send (great for multi-line coding prompts)">
-                    <Toggle checked={prefs.enterToSend} onChange={(v) => updatePrefs({ enterToSend: v })} label="Enter to send" />
-                  </SettingRow>
-                  <SettingRow title="Auto-Open Artifacts" desc="Slide open HTML, slides & SVG apps automatically in split view">
-                    <Toggle checked={prefs.autoOpenArtifacts} onChange={(v) => updatePrefs({ autoOpenArtifacts: v })} label="Auto-open artifacts" />
-                  </SettingRow>
-                  <SettingRow title="Expand Thinking Steps by Default" desc="Always show reasoning progress timeline without clicking">
-                    <Toggle checked={prefs.expandThinking} onChange={(v) => updatePrefs({ expandThinking: v })} label="Expand thinking steps" />
-                  </SettingRow>
-                  <SettingRow title="Auto-Scroll While Streaming" desc="Keep the newest streamed tokens in view">
-                    <Toggle checked={prefs.autoScrollStream} onChange={(v) => updatePrefs({ autoScrollStream: v })} label="Auto-scroll" />
-                  </SettingRow>
-                  <SettingRow title="Show Follow-Up Chips" desc="Display smart next-question chips under answers">
-                    <Toggle checked={prefs.showFollowUps} onChange={(v) => updatePrefs({ showFollowUps: v })} label="Show follow-up chips" />
-                  </SettingRow>
-                  <SettingRow title="Enable RAG Docs by Default" desc="Search your indexed files automatically in new chats">
-                    <Toggle checked={prefs.defaultRag} onChange={(v) => updatePrefs({ defaultRag: v })} label="Default RAG" />
-                  </SettingRow>
-                  <SettingRow title="Smart Response Cache" desc="Speed up repeated non-personal queries">
-                    <Toggle checked={prefs.useResponseCache} onChange={(v) => updatePrefs({ useResponseCache: v })} label="Response cache" />
-                  </SettingRow>
-                  <SettingRow title="Completion Sound Chime" desc="Play a gentle harmonic tone when long replies finish">
-                    <div className="nx-row-nowrap" style={{ gap: 8 }}>
-                      <button className="nx-btn sm" onClick={() => { playCompletionChime(); toast("Played chime", "info"); }}>Test</button>
-                      <Toggle checked={prefs.completionChime} onChange={(v) => updatePrefs({ completionChime: v })} label="Completion chime" />
-                    </div>
-                  </SettingRow>
-                </div>
-              </div>
-            )}
-
-            {tab === "appearance" && (
-              <div className="nx-col" style={{ gap: 14 }}>
-                <div className="nx-panel">
-                  <h3><Palette size={15} color="var(--accent)" /> Theme</h3>
-                  <div className="nx-theme-grid">
-                    {THEMES.map((t) => (
-                      <button
-                        key={t.id}
-                        className={`nx-theme-card${prefs.theme === t.id ? " active" : ""}`}
-                        onClick={() => { updatePrefs({ theme: t.id }); toast(`Theme: ${t.name}`, "ok"); }}
-                      >
-                        <div className="nx-theme-preview" style={{ background: t.bg }}>
-                          <span style={{ background: t.surface, borderColor: "rgba(128,128,128,0.28)" }} />
-                          <i style={{ background: t.ink }} />
-                        </div>
-                        <div style={{ fontWeight: 600, fontSize: 12.8 }}>{t.name}</div>
-                        <div className="nx-muted" style={{ fontSize: 11 }}>{t.desc}</div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="nx-panel">
-                  <h3>Accent Color</h3>
-                  <div className="nx-row" style={{ gap: 10 }}>
-                    {ACCENTS.map((a) => (
-                      <button
-                        key={a.id}
-                        className={`nx-swatch${prefs.accent === a.id ? " active" : ""}`}
-                        onClick={() => { updatePrefs({ accent: a.id }); toast(`Accent: ${a.name}`, "ok"); }}
-                        title={a.name}
-                      >
-                        <span style={{ background: a.hex }} />
-                        <em>{a.name}</em>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="nx-panel">
-                  <h3>Surface Style &amp; Glassmorphism</h3>
-                  <p className="nx-muted" style={{ margin: 0, fontSize: 12.5 }}>Translucent frosted chrome applies only to floating bars, menus &amp; overlays — message text stays 100% crisp and high-contrast.</p>
-                  <div className="nx-surface-preview">
-                    {([
-                      { id: "glass" as SurfaceStyleId, name: "Subtle Glass", desc: "Frosted translucent chrome + hairline sheen" },
-                      { id: "crisp" as SurfaceStyleId, name: "Crisp Solid", desc: "Ultra-clean opaque flat surfaces" }
-                    ]).map((s) => (
-                      <button
-                        key={s.id}
-                        type="button"
-                        className={`nx-surface-card${prefs.surfaceStyle === s.id ? " active" : ""}`}
-                        onClick={() => { updatePrefs({ surfaceStyle: s.id }); toast(`Surface: ${s.name}`, "ok"); }}
-                      >
-                        <div className="nx-surface-demo">
-                          <div className={`nx-surface-demo-bar ${s.id}`}><i /><b /></div>
-                        </div>
-                        <div style={{ fontWeight: 600, fontSize: 12.8 }}>{s.name}</div>
-                        <div className="nx-muted" style={{ fontSize: 11 }}>{s.desc}</div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="nx-panel">
-                  <h3>Typography, Layout &amp; Motion</h3>
-                  <SettingRow title="Response Font" desc="Choose your ideal reading voice across prose replies">
-                    <div className="nx-seg">
-                      {(["sans", "serif", "mono"] as ProseFontId[]).map((f) => (
-                        <button key={f} className={`nx-seg-btn${prefs.proseFont === f ? " active" : ""}`} onClick={() => updatePrefs({ proseFont: f })}>
-                          {f === "sans" ? "Sans" : f === "serif" ? "Serif" : "Mono"}
+                        <button
+                          type="button"
+                          className={`nx-theme-visual-card${isDarkTheme ? " active" : ""}`}
+                          onClick={() => { updatePrefs({ theme: "obsidian" }); toast("Theme: Dark", "ok"); }}
+                        >
+                          <div className="nx-theme-thumb dark">
+                            <span className="t-rail" />
+                            <span className="t-main"><i /><b /><em /></span>
+                          </div>
+                          <span className="nx-theme-visual-label">{isDarkTheme && <Check size={12} />} Dark</span>
                         </button>
-                      ))}
+                        <button
+                          type="button"
+                          className={`nx-theme-visual-card${prefs.theme === "system" ? " active" : ""}`}
+                          onClick={() => { updatePrefs({ theme: "system" }); toast("Theme: Auto", "ok"); }}
+                        >
+                          <div className="nx-theme-thumb auto">
+                            <span className="t-half-l"><i /><b /></span>
+                            <span className="t-half-r"><i /><b /></span>
+                          </div>
+                          <span className="nx-theme-visual-label">{prefs.theme === "system" && <Check size={12} />} Auto</span>
+                        </button>
+                      </div>
+                      <div style={{ marginTop: 10 }}>
+                        <button type="button" className="nx-chip" onClick={() => setShowMoreThemes((v) => !v)}>
+                          {showMoreThemes ? "Hide studio palettes" : "More palettes (OLED, Slate, Paper)"}
+                        </button>
+                        {showMoreThemes && (
+                          <div className="nx-theme-grid" style={{ marginTop: 10 }}>
+                            {THEMES.map((t) => (
+                              <button
+                                key={t.id}
+                                className={`nx-theme-card${prefs.theme === t.id ? " active" : ""}`}
+                                onClick={() => { updatePrefs({ theme: t.id }); toast(`Theme: ${t.name}`, "ok"); }}
+                              >
+                                <div className="nx-theme-preview" style={{ background: t.bg }}>
+                                  <span style={{ background: t.surface, borderColor: "rgba(128,128,128,0.28)" }} />
+                                  <i style={{ background: t.ink }} />
+                                </div>
+                                <div style={{ fontWeight: 600, fontSize: 12.5 }}>{t.name}</div>
+                                <div className="nx-muted" style={{ fontSize: 11 }}>{t.desc}</div>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  </SettingRow>
-                  <SettingRow title="UI Density & Font Size" desc="Adjust comfortable reading scale across chat & panels">
-                    <div className="nx-seg">
-                      {(["compact", "comfortable", "spacious"] as DensityId[]).map((d) => (
-                        <button key={d} className={`nx-seg-btn${prefs.density === d ? " active" : ""}`} onClick={() => updatePrefs({ density: d })}>{d}</button>
-                      ))}
+
+                    <div className="nx-set-divider" />
+
+                    <div className="nx-set-card-block nx-font-row">
+                      <div className="nx-set-meta">
+                        <div className="nx-set-title">Answer font</div>
+                        <div className="nx-set-desc">Font style for AI response text</div>
+                      </div>
+                      <div className="nx-font-card-grid">
+                        {([
+                          { id: "serif" as ProseFontId, label: "Serif", family: "var(--font-serif)" },
+                          { id: "sans" as ProseFontId, label: "Sans-serif", family: "var(--font-sans)" },
+                          { id: "mono" as ProseFontId, label: "Mono", family: "var(--font-mono)" }
+                        ]).map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            className={`nx-font-card${prefs.proseFont === f.id ? " active" : ""}`}
+                            onClick={() => updatePrefs({ proseFont: f.id })}
+                          >
+                            <span className="nx-font-glyph" style={{ fontFamily: f.family }}>Aa</span>
+                            <span className="nx-font-name">{prefs.proseFont === f.id && <Check size={11} />} {f.label}</span>
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                  </SettingRow>
-                  <SettingRow title="Chat Reading Width" desc="Wider canvas helps coders read tables & diffs side-by-side">
-                    <div className="nx-seg">
-                      {(["focused", "wide", "full"] as ChatWidthId[]).map((w) => (
-                        <button key={w} className={`nx-seg-btn${prefs.chatWidth === w ? " active" : ""}`} onClick={() => updatePrefs({ chatWidth: w })}>{w}</button>
-                      ))}
+
+                    <div className="nx-set-divider" />
+
+                    <div className="nx-set-card-block">
+                      <div className="nx-set-title" style={{ marginBottom: 8 }}>Accent color &amp; surface</div>
+                      <div className="nx-row" style={{ gap: 8, flexWrap: "wrap", justifyContent: "space-between", alignItems: "center" }}>
+                        <div className="nx-row" style={{ gap: 8, flexWrap: "wrap" }}>
+                          {ACCENTS.map((a) => (
+                            <button
+                              key={a.id}
+                              className={`nx-swatch${prefs.accent === a.id ? " active" : ""}`}
+                              onClick={() => { updatePrefs({ accent: a.id }); toast(`Accent: ${a.name}`, "ok"); }}
+                              title={a.name}
+                            >
+                              <span style={{ background: a.hex }} />
+                              <em>{a.name}</em>
+                            </button>
+                          ))}
+                        </div>
+                        <div className="nx-seg">
+                          {(["glass", "crisp"] as SurfaceStyleId[]).map((s) => (
+                            <button key={s} className={`nx-seg-btn${prefs.surfaceStyle === s ? " active" : ""}`} onClick={() => updatePrefs({ surfaceStyle: s })}>
+                              {s === "glass" ? "Glass" : "Crisp"}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                     </div>
-                  </SettingRow>
-                  <SettingRow title="Animation Feel" desc="Control transitions across views, drawers & menus">
-                    <div className="nx-seg">
-                      {(["normal", "snappy", "reduced"] as MotionId[]).map((m) => (
-                        <button key={m} className={`nx-seg-btn${prefs.motion === m ? " active" : ""}`} onClick={() => updatePrefs({ motion: m })}>{m}</button>
-                      ))}
-                    </div>
-                  </SettingRow>
-                  <SettingRow title="Wrap Long Code Lines" desc="Prevent horizontal scrolling in code blocks">
-                    <Toggle checked={prefs.codeWrap} onChange={(v) => updatePrefs({ codeWrap: v })} label="Wrap code lines" />
-                  </SettingRow>
-                  <SettingRow title="Code Font Ligatures" desc="Render clean =>, !==, >= programming ligatures">
-                    <Toggle checked={prefs.codeLigatures} onChange={(v) => updatePrefs({ codeLigatures: v })} label="Code ligatures" />
-                  </SettingRow>
-                  <SettingRow title="Show Message Timestamps" desc="Display time beside assistant replies">
-                    <Toggle checked={prefs.showTimestamps} onChange={(v) => updatePrefs({ showTimestamps: v })} label="Show timestamps" />
-                  </SettingRow>
-                  <SettingRow title="Show NEXUS Tier Badge" desc="Show NEXUS Core / Fast / Pro indicator above replies">
-                    <Toggle checked={prefs.showModelTier} onChange={(v) => updatePrefs({ showModelTier: v })} label="Show tier badge" />
-                  </SettingRow>
-                  <div className="nx-item-card" style={{ fontFamily: "var(--prose-font)", lineHeight: 1.65 }}>
-                    <div className="nx-muted" style={{ fontFamily: "var(--font-sans)", fontSize: 11, textTransform: "uppercase", letterSpacing: "0.06em" }}>Live Preview</div>
-                    <div>Good typography, crisp contrast, and calm motion make every answer effortless to read — whether designing interfaces or shipping TypeScript.</div>
+                  </div>
+                </div>
+
+                <div className="nx-set-section">
+                  <div className="nx-set-subhead">Language &amp; Interaction</div>
+                  <div className="nx-set-card">
+                    <SettingRow title="Preferred response language" desc="The language used for AI responses across new chats">
+                      <select className="nx-select" value={prefs.defaultLanguage} onChange={(e) => { updatePrefs({ defaultLanguage: e.target.value }); toast("Response language updated", "ok"); }}>
+                        <option value="auto">Automatic (detect input)</option>
+                        <option value="en">English</option>
+                        <option value="hinglish">Hinglish (Roman)</option>
+                        <option value="hi">Hindi (हिन्दी)</option>
+                        <option value="ta">Tamil</option>
+                        <option value="te">Telugu</option>
+                        <option value="bn">Bengali</option>
+                        <option value="mr">Marathi</option>
+                        <option value="gu">Gujarati</option>
+                        <option value="es">Spanish</option>
+                        <option value="fr">French</option>
+                        <option value="ja">Japanese</option>
+                      </select>
+                    </SettingRow>
+                    <SettingRow title="Autosuggest" desc="Show smart follow-up question suggestions under answers">
+                      <Toggle checked={prefs.autosuggest !== false && prefs.showFollowUps} onChange={(v) => updatePrefs({ autosuggest: v, showFollowUps: v })} label="Autosuggest" />
+                    </SettingRow>
+                    <SettingRow title="Enter to Send" desc="Turn off for Ctrl/⌘+Enter send (great for multi-line coding prompts)">
+                      <Toggle checked={prefs.enterToSend} onChange={(v) => updatePrefs({ enterToSend: v })} label="Enter to send" />
+                    </SettingRow>
+                    <SettingRow title="Auto-Open Artifacts" desc="Slide open HTML, slides &amp; SVG apps automatically in split view">
+                      <Toggle checked={prefs.autoOpenArtifacts} onChange={(v) => updatePrefs({ autoOpenArtifacts: v })} label="Auto-open artifacts" />
+                    </SettingRow>
+                    <SettingRow title="Expand Thinking Steps by Default" desc="Always show reasoning progress timeline without clicking">
+                      <Toggle checked={prefs.expandThinking} onChange={(v) => updatePrefs({ expandThinking: v })} label="Expand thinking steps" />
+                    </SettingRow>
+                    <SettingRow title="Auto-Scroll While Streaming" desc="Keep the newest streamed tokens in view">
+                      <Toggle checked={prefs.autoScrollStream} onChange={(v) => updatePrefs({ autoScrollStream: v })} label="Auto-scroll" />
+                    </SettingRow>
+                    <SettingRow title="Completion Sound Chime" desc="Play a gentle harmonic tone when long replies finish">
+                      <div className="nx-row-nowrap" style={{ gap: 8 }}>
+                        <button className="nx-btn sm" onClick={() => { playCompletionChime(); toast("Played chime", "info"); }}>Test</button>
+                        <Toggle checked={prefs.completionChime} onChange={(v) => updatePrefs({ completionChime: v })} label="Completion chime" />
+                      </div>
+                    </SettingRow>
+                  </div>
+                </div>
+
+                <div className="nx-set-section">
+                  <div className="nx-set-subhead">Layout, Code &amp; Motion</div>
+                  <div className="nx-set-card">
+                    <SettingRow title="UI Density &amp; Font Size" desc="Comfortable reading scale across chat &amp; panels">
+                      <div className="nx-seg">
+                        {(["compact", "comfortable", "spacious"] as DensityId[]).map((d) => (
+                          <button key={d} className={`nx-seg-btn${prefs.density === d ? " active" : ""}`} onClick={() => updatePrefs({ density: d })}>{d}</button>
+                        ))}
+                      </div>
+                    </SettingRow>
+                    <SettingRow title="Chat Reading Width" desc="Wider canvas helps coders read tables &amp; diffs side-by-side">
+                      <div className="nx-seg">
+                        {(["focused", "wide", "full"] as ChatWidthId[]).map((w) => (
+                          <button key={w} className={`nx-seg-btn${prefs.chatWidth === w ? " active" : ""}`} onClick={() => updatePrefs({ chatWidth: w })}>{w}</button>
+                        ))}
+                      </div>
+                    </SettingRow>
+                    <SettingRow title="Animation Feel" desc="Control transitions across views, drawers &amp; menus">
+                      <div className="nx-seg">
+                        {(["normal", "snappy", "reduced"] as MotionId[]).map((m) => (
+                          <button key={m} className={`nx-seg-btn${prefs.motion === m ? " active" : ""}`} onClick={() => updatePrefs({ motion: m })}>{m}</button>
+                        ))}
+                      </div>
+                    </SettingRow>
+                    <SettingRow title="Wrap Long Code Lines" desc="Prevent horizontal scrolling in code blocks">
+                      <Toggle checked={prefs.codeWrap} onChange={(v) => updatePrefs({ codeWrap: v })} label="Wrap code lines" />
+                    </SettingRow>
+                    <SettingRow title="Code Font Ligatures" desc="Render clean =>, !==, >= programming ligatures">
+                      <Toggle checked={prefs.codeLigatures} onChange={(v) => updatePrefs({ codeLigatures: v })} label="Code ligatures" />
+                    </SettingRow>
+                    <SettingRow title="Show Message Timestamps" desc="Display time beside assistant replies">
+                      <Toggle checked={prefs.showTimestamps} onChange={(v) => updatePrefs({ showTimestamps: v })} label="Show timestamps" />
+                    </SettingRow>
+                    <SettingRow title="Show NEXUS Tier Badge" desc="Show NEXUS Core / Fast / Pro indicator above replies">
+                      <Toggle checked={prefs.showModelTier} onChange={(v) => updatePrefs({ showModelTier: v })} label="Show tier badge" />
+                    </SettingRow>
                   </div>
                 </div>
               </div>
             )}
 
             {tab === "personalization" && (
-              <div className="nx-col" style={{ gap: 14 }}>
-                <div className="nx-panel">
-                  <h3><User size={15} color="var(--accent)" /> Profile &amp; Quick Presets</h3>
-                  <div className="nx-grid-2">
-                    <label className="nx-col" style={{ gap: 4 }}>
-                      <span className="nx-muted">Display Name</span>
-                      <input className="nx-input" placeholder="e.g. Akhil" value={prefs.displayName} onChange={(e) => updatePrefs({ displayName: e.target.value })} />
-                    </label>
-                    <label className="nx-col" style={{ gap: 4 }}>
-                      <span className="nx-muted">What do you do?</span>
-                      <select className="nx-select" style={{ width: "100%" }} value={prefs.userRole} onChange={(e) => updatePrefs({ userRole: e.target.value })}>
-                        <option value="">Select role…</option>
-                        <option value="Software Engineer">Software Engineer</option>
-                        <option value="UI/UX Designer">UI/UX Designer</option>
-                        <option value="Startup Founder">Startup Founder</option>
-                        <option value="Student">Student</option>
-                        <option value="Researcher">Researcher</option>
-                        <option value="Creator / Writer">Creator / Writer</option>
-                      </select>
-                    </label>
+              <div className="nx-col" style={{ gap: 18 }}>
+                <div className="nx-set-section">
+                  <div className="nx-set-section-head" style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
+                    <div>
+                      <h2>Personalization</h2>
+                      <p className="nx-muted">All profile fields, location, and response preferences sync directly to your NEXUS cloud prompt across Web &amp; Android.</p>
+                    </div>
+                    <button
+                      className="nx-btn primary sm"
+                      disabled={instrBusy}
+                      onClick={() => void syncPersonalizationToCloud()}
+                    >
+                      {instrBusy ? "Syncing…" : "Save & Sync"}
+                    </button>
                   </div>
-                  <div className="nx-col" style={{ gap: 6 }}>
-                    <span className="nx-muted">One-click persona presets</span>
-                    <div className="nx-row" style={{ gap: 6 }}>
-                      {ROLE_PRESETS.map((p) => (
-                        <button key={p.label} className="nx-chip" onClick={() => {
-                          const merged = `About me: ${p.about}\nHow to respond: ${p.style}`;
-                          setCustomInstr(merged);
-                          updatePrefs({ customAbout: p.about, customStyleNote: p.style });
-                          toast(`Loaded ${p.label} preset — click Save`, "info");
-                        }}>
-                          <Sparkles size={11} color="var(--accent)" /> {p.label}
-                        </button>
-                      ))}
+
+                  <div className="nx-set-card">
+                    <SettingRow title="Display name" desc="How NEXUS addresses you in conversations">
+                      <input
+                        className="nx-input nx-set-field"
+                        placeholder="e.g. Akhil"
+                        value={prefs.displayName}
+                        onChange={(e) => updatePrefs({ displayName: e.target.value })}
+                      />
+                    </SettingRow>
+                    <SettingRow title="Your occupation" desc="Tailors technical depth and examples">
+                      <input
+                        className="nx-input nx-set-field"
+                        placeholder="Engineer, student, designer, etc."
+                        value={prefs.userRole}
+                        onChange={(e) => updatePrefs({ userRole: e.target.value })}
+                      />
+                    </SettingRow>
+                    <SettingRow title="Company name" desc="Optional workspace or project context">
+                      <input
+                        className="nx-input nx-set-field"
+                        placeholder="NEXUS Labs, Acme Corp, etc."
+                        value={prefs.companyName || ""}
+                        onChange={(e) => updatePrefs({ companyName: e.target.value })}
+                      />
+                    </SettingRow>
+                    <div className="nx-set-row" style={{ alignItems: "flex-start" }}>
+                      <div className="nx-set-meta">
+                        <div className="nx-set-title">Custom instructions</div>
+                        <div className="nx-set-desc">Preferences, tone, interests &amp; rules ({customInstr.length} / 1600 chars)</div>
+                      </div>
+                      <div className="nx-set-control" style={{ flex: 1, maxWidth: 420 }}>
+                        <textarea
+                          className="nx-textarea"
+                          style={{ width: "100%" }}
+                          rows={4}
+                          maxLength={1600}
+                          placeholder="Preferences, interests and more about you…"
+                          value={customInstr}
+                          onChange={(e) => setCustomInstr(e.target.value)}
+                        />
+                      </div>
                     </div>
                   </div>
                 </div>
 
-                <div className="nx-panel">
-                  <h3>Custom Instructions (Synced to Cloud)</h3>
-                  <p className="nx-muted" style={{ margin: 0 }}>Applies globally across your account on Web &amp; Android (up to 2,000 characters).</p>
-                  <textarea
-                    className="nx-textarea"
-                    rows={6}
-                    maxLength={2000}
-                    placeholder="e.g. I am a designer and coder building NEXUS AI. Reply in crisp Hinglish, prefer working code over theory, and suggest edge cases."
-                    value={customInstr}
-                    onChange={(e) => setCustomInstr(e.target.value)}
-                  />
-                  <div className="nx-row" style={{ justifyContent: "space-between" }}>
-                    <span className="nx-muted">{customInstr.length} / 2000 chars</span>
-                    <div className="nx-row" style={{ gap: 8 }}>
-                      <button className="nx-btn sm" onClick={() => { setCustomInstr(""); void saveInstructions(""); }}>Clear</button>
-                      <button className="nx-btn primary sm" disabled={instrBusy} onClick={() => void saveInstructions()}>
-                        {instrBusy ? "Saving…" : "Save Instructions"}
-                      </button>
+                <div className="nx-set-section">
+                  <div className="nx-set-subhead">Location</div>
+                  <div className="nx-set-card">
+                    <SettingRow
+                      title="Share location"
+                      desc={prefs.locationLabel ? `Active: ${prefs.locationLabel}` : "Share to use precise location for local news, weather &amp; results"}
+                    >
+                      <div className="nx-row-nowrap" style={{ gap: 6 }}>
+                        <input
+                          className="nx-input"
+                          style={{ width: 170, fontSize: 12.5 }}
+                          placeholder="City or region…"
+                          value={prefs.locationLabel || ""}
+                          onChange={(e) => updatePrefs({ locationLabel: e.target.value })}
+                        />
+                        <button type="button" className="nx-btn sm" disabled={locBusy} onClick={detectLocation}>
+                          <MapPin size={13} /> {locBusy ? "Locating…" : "Share location"}
+                        </button>
+                      </div>
+                    </SettingRow>
+                  </div>
+                </div>
+
+                <div className="nx-set-section">
+                  <div className="nx-set-subhead">Response preferences</div>
+                  <p className="nx-muted" style={{ margin: "-6px 0 8px", fontSize: 12.2 }}>Set the style of how NEXUS responds to general queries. Automatically synced to chat.</p>
+                  <div className="nx-set-card">
+                    <SettingRow title="Response Length" desc="Control default verbosity of answers">
+                      <select
+                        className="nx-select nx-set-field"
+                        value={prefs.responseLength || "default"}
+                        onChange={(e) => {
+                          const v = e.target.value as ResponseLengthId;
+                          const next = { ...prefs, responseLength: v };
+                          updatePrefs({ responseLength: v });
+                          void syncPersonalizationToCloud(next);
+                        }}
+                      >
+                        <option value="default">Default</option>
+                        <option value="concise">Concise &amp; Direct</option>
+                        <option value="detailed">Detailed &amp; Thorough</option>
+                      </select>
+                    </SettingRow>
+                    <SettingRow title="Headers and Lists" desc="Choose structured headings/bullets or flowing paragraphs">
+                      <select
+                        className="nx-select nx-set-field"
+                        value={prefs.headersAndLists || "default"}
+                        onChange={(e) => {
+                          const v = e.target.value as HeadersListsId;
+                          const next = { ...prefs, headersAndLists: v };
+                          updatePrefs({ headersAndLists: v });
+                          void syncPersonalizationToCloud(next);
+                        }}
+                      >
+                        <option value="default">Default</option>
+                        <option value="structured">Structured (Headings &amp; Lists)</option>
+                        <option value="minimal">Minimal (Flowing Prose)</option>
+                      </select>
+                    </SettingRow>
+                    <SettingRow title="Base Style &amp; Tone" desc="Applied automatically to every new message">
+                      <select
+                        className="nx-select nx-set-field"
+                        value={prefs.defaultStyle}
+                        onChange={(e) => { updatePrefs({ defaultStyle: e.target.value as any }); toast("Base style updated", "ok"); }}
+                      >
+                        <option value="normal">Balanced (Default)</option>
+                        <option value="concise">Concise &amp; Direct</option>
+                        <option value="explanatory">Explanatory Tutor</option>
+                        <option value="formal">Formal Executive</option>
+                        <option value="developer">Developer / Staff Eng</option>
+                        <option value="study">Study Notes Mode</option>
+                      </select>
+                    </SettingRow>
+                  </div>
+                </div>
+
+                <div className="nx-set-section">
+                  <div className="nx-set-subhead">One-click Persona Presets</div>
+                  <div className="nx-set-card">
+                    <div className="nx-set-card-block">
+                      <div className="nx-row" style={{ gap: 6, flexWrap: "wrap" }}>
+                        {ROLE_PRESETS.map((p) => (
+                          <button key={p.label} className="nx-chip" onClick={() => {
+                            const merged = `About me: ${p.about}\nHow to respond: ${p.style}`;
+                            setCustomInstr(merged);
+                            const next = { ...prefs, userRole: p.role, customAbout: p.about, customStyleNote: p.style };
+                            updatePrefs({ userRole: p.role, customAbout: p.about, customStyleNote: p.style });
+                            void syncPersonalizationToCloud(next, merged);
+                          }}>
+                            <Sparkles size={11} color="var(--accent)" /> {p.label}
+                          </button>
+                        ))}
+                        <button className="nx-chip" onClick={() => {
+                          setCustomInstr("");
+                          const next = { ...prefs, displayName: "", userRole: "", companyName: "", locationLabel: "", responseLength: "default" as ResponseLengthId, headersAndLists: "default" as HeadersListsId };
+                          updatePrefs(next);
+                          void syncPersonalizationToCloud(next, "");
+                        }}>
+                          Clear All
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -740,7 +953,35 @@ export function SettingsView({
               };
 
               return (
-              <div className="nx-col" style={{ gap: 14 }}>
+              <div className="nx-col" style={{ gap: 16 }}>
+                <div className="nx-set-section">
+                  <div className="nx-set-section-head">
+                    <h2>Memory</h2>
+                    <p className="nx-muted">Use previous chats and durable facts to answer future questions.</p>
+                  </div>
+                  <div className="nx-set-card">
+                    <SettingRow title="Persistent Memory" desc="Remember personal facts, names &amp; preferences across chats">
+                      <Toggle checked={memCfg.enabled} onChange={(v) => void saveMemCfg({ enabled: v })} label="Enable memory" />
+                    </SettingRow>
+                    <SettingRow title="Auto-Save Facts from Chat" desc="Automatically capture &amp; update facts you share naturally">
+                      <Toggle checked={memCfg.autoSave} onChange={(v) => void saveMemCfg({ autoSave: v })} label="Auto-save facts" />
+                    </SettingRow>
+                    <SettingRow title="Background Dreaming" desc="Consolidate, merge &amp; resolve contradictions periodically">
+                      <Toggle checked={memCfg.dreamingEnabled} onChange={(v) => void saveMemCfg({ dreamingEnabled: v })} label="Dreaming enabled" />
+                    </SettingRow>
+                    <SettingRow title="Dreaming Mode" desc="Auto-apply insights or queue them in the Review Inbox">
+                      <div className="nx-seg">
+                        {(["auto", "review"] as const).map((m) => (
+                          <button key={m} className={`nx-seg-btn${memCfg.dreamingMode === m ? " active" : ""}`} onClick={() => void saveMemCfg({ dreamingMode: m })}>{m}</button>
+                        ))}
+                      </div>
+                    </SettingRow>
+                    <SettingRow title={`Dream Interval (${memCfg.dreamIntervalHours}h)`} desc="Hours between automatic memory consolidation cycles">
+                      <input className="nx-range" type="range" min={1} max={168} value={memCfg.dreamIntervalHours} onChange={(e) => setMemCfg((p) => ({ ...p, dreamIntervalHours: Number(e.target.value) }))} onMouseUp={() => void saveMemCfg({})} onTouchEnd={() => void saveMemCfg({})} />
+                    </SettingRow>
+                  </div>
+                </div>
+
                 <div className="nx-panel">
                   <div className="nx-row" style={{ justifyContent: "space-between", alignItems: "center" }}>
                     <h3><Brain size={15} color="var(--accent)" /> Live Memory Vault</h3>
@@ -757,7 +998,7 @@ export function SettingsView({
                   <div className="nx-mem-add-row">
                     <input
                       className="nx-input"
-                      placeholder="Add a durable fact (e.g. I live in Bangalore, prefer crisp Hinglish)…"
+                      placeholder="Add a durable fact (e.g. I live in Lucknow, prefer crisp Hinglish)…"
                       value={newMemText}
                       onChange={(e) => setNewMemText(e.target.value)}
                       onKeyDown={(e) => { if (e.key === "Enter") void addMemoryItem(); }}
@@ -788,7 +1029,7 @@ export function SettingsView({
                     )}
                     {!vaultLoading && !filteredMems.length && (
                       <div className="nx-item-card nx-muted" style={{ fontSize: 12.5 }}>
-                        {memories.length ? "No memories match this filter." : "Your Memory Vault is empty. Tell NEXUS facts in chat or add one above — contradictory updates (like moving cities) automatically update in place."}
+                        {memories.length ? "No memories match this filter." : "Your Memory Vault is empty. Tell NEXUS facts in chat or add one above."}
                       </div>
                     )}
                     {filteredMems.map((m) => (
@@ -823,7 +1064,7 @@ export function SettingsView({
                             )}
                           </div>
                           <div className="nx-mem-actions">
-                            <button className="nx-icon-btn" title={m.pinned ? "Unpin memory" : "Pin memory (always active)"} onClick={() => void updateMemoryItem(m.id, { pinned: !m.pinned }, m.pinned ? "Unpinned" : "Pinned")}>
+                            <button className="nx-icon-btn" title={m.pinned ? "Unpin memory" : "Pin memory"} onClick={() => void updateMemoryItem(m.id, { pinned: !m.pinned }, m.pinned ? "Unpinned" : "Pinned")}>
                               <Pin size={12} color={m.pinned ? "var(--accent)" : undefined} />
                             </button>
                             <button className="nx-icon-btn" title={m.paused ? "Resume memory" : "Pause memory"} onClick={() => void updateMemoryItem(m.id, { paused: !m.paused }, m.paused ? "Resumed" : "Paused")}>
@@ -880,33 +1121,7 @@ export function SettingsView({
                 )}
 
                 <div className="nx-panel">
-                  <div className="nx-row" style={{ justifyContent: "space-between" }}>
-                    <h3>Memory &amp; Dreaming Controls</h3>
-                    {memBusy && <span className="nx-badge">Syncing…</span>}
-                  </div>
-                  <SettingRow title="Persistent Memory" desc="Remember personal facts, names & preferences across chats">
-                    <Toggle checked={memCfg.enabled} onChange={(v) => void saveMemCfg({ enabled: v })} label="Enable memory" />
-                  </SettingRow>
-                  <SettingRow title="Auto-Save Facts from Chat" desc="Automatically capture & update facts you share naturally">
-                    <Toggle checked={memCfg.autoSave} onChange={(v) => void saveMemCfg({ autoSave: v })} label="Auto-save facts" />
-                  </SettingRow>
-                  <SettingRow title="Background Dreaming" desc="Consolidate, merge & resolve contradictions periodically">
-                    <Toggle checked={memCfg.dreamingEnabled} onChange={(v) => void saveMemCfg({ dreamingEnabled: v })} label="Dreaming enabled" />
-                  </SettingRow>
-                  <SettingRow title="Dreaming Mode" desc="Auto-apply insights or queue them in the Review Inbox above">
-                    <div className="nx-seg">
-                      {(["auto", "review"] as const).map((m) => (
-                        <button key={m} className={`nx-seg-btn${memCfg.dreamingMode === m ? " active" : ""}`} onClick={() => void saveMemCfg({ dreamingMode: m })}>{m}</button>
-                      ))}
-                    </div>
-                  </SettingRow>
-                  <SettingRow title={`Dream Interval (${memCfg.dreamIntervalHours}h)`} desc="Hours between automatic memory consolidation cycles">
-                    <input className="nx-range" type="range" min={1} max={168} value={memCfg.dreamIntervalHours} onChange={(e) => setMemCfg((p) => ({ ...p, dreamIntervalHours: Number(e.target.value) }))} onMouseUp={() => void saveMemCfg({})} onTouchEnd={() => void saveMemCfg({})} />
-                  </SettingRow>
-                </div>
-
-                <div className="nx-panel">
-                  <h3>Sensitive-Topic Guard</h3>
+                  <h3>Sensitive-Topic Guard &amp; Actions</h3>
                   <div className="nx-item-card" style={{ borderColor: "var(--ok)", background: "var(--ok-soft)" }}>
                     <div className="nx-row" style={{ gap: 8 }}>
                       <Lock size={14} color="var(--ok)" />
@@ -914,7 +1129,7 @@ export function SettingsView({
                     </div>
                     <div className="nx-muted">Passwords, API keys, OAuth tokens, OTPs, 16-digit card numbers, CVVs &amp; PAN IDs are never stored in memory.</div>
                   </div>
-                  <SettingRow title="Allow Optional Sensitive Categories" desc="If off, health, politics & religion facts are skipped">
+                  <SettingRow title="Allow Optional Sensitive Categories" desc="If off, health, politics &amp; religion facts are skipped">
                     <Toggle checked={memCfg.allowSensitive} onChange={(v) => void saveMemCfg({ allowSensitive: v })} label="Allow sensitive memory" />
                   </SettingRow>
                   <div className="nx-row" style={{ gap: 6 }}>
@@ -927,11 +1142,7 @@ export function SettingsView({
                       );
                     })}
                   </div>
-                </div>
-
-                <div className="nx-panel">
-                  <h3>Memory Actions</h3>
-                  <div className="nx-row" style={{ gap: 8 }}>
+                  <div className="nx-row" style={{ gap: 8, marginTop: 6 }}>
                     <button className="nx-btn sm primary" onClick={async () => {
                       toast("Running Dreaming synthesis…");
                       const d = await api({ action: "dream_run", mode: memCfg.dreamingMode });
@@ -962,252 +1173,99 @@ export function SettingsView({
               );
             })()}
 
-            {tab === "voice" && (
-              <div className="nx-panel">
-                <h3><Volume2 size={15} color="var(--accent)" /> Voice &amp; Speech Studio</h3>
-                <SettingRow title="Voice Engine Mode" desc="Use NEXUS Voice with automatic device fallback or instant zero-latency local voice">
-                  <div className="nx-seg">
-                    <button className={`nx-seg-btn${prefs.voiceMode === "auto" ? " active" : ""}`} onClick={() => updatePrefs({ voiceMode: "auto" })}>Auto Cloud</button>
-                    <button className={`nx-seg-btn${prefs.voiceMode === "device" ? " active" : ""}`} onClick={() => updatePrefs({ voiceMode: "device" })}>Device Only</button>
-                  </div>
-                </SettingRow>
-                <SettingRow title="Preferred Voice" desc="Used for instant playback & offline fallback">
-                  <select className="nx-select" style={{ maxWidth: 260 }} value={prefs.voiceUri} onChange={(e) => updatePrefs({ voiceUri: e.target.value })}>
-                    <option value="">System Default (Auto HI/EN)</option>
-                    {voices.slice(0, 40).map((v) => (
-                      <option key={v.voiceURI} value={v.voiceURI}>{v.name} ({v.lang})</option>
-                    ))}
-                  </select>
-                </SettingRow>
-                <SettingRow title={`Speaking Speed (${prefs.voiceRate.toFixed(2)}×)`} desc="Adjust reading pace">
-                  <input className="nx-range" type="range" min={0.75} max={1.5} step={0.05} value={prefs.voiceRate} onChange={(e) => updatePrefs({ voiceRate: Number(e.target.value) })} />
-                </SettingRow>
-                <SettingRow title={`Pitch (${prefs.voicePitch.toFixed(2)})`} desc="Adjust tonal warmth">
-                  <input className="nx-range" type="range" min={0.8} max={1.2} step={0.05} value={prefs.voicePitch} onChange={(e) => updatePrefs({ voicePitch: Number(e.target.value) })} />
-                </SettingRow>
-                <SettingRow title="Dictation Language" desc="Hint language for voice playback & speech input">
-                  <select className="nx-select" value={prefs.dictationLang} onChange={(e) => updatePrefs({ dictationLang: e.target.value })}>
-                    <option value="en-IN">English (India)</option>
-                    <option value="hi-IN">Hindi (India)</option>
-                    <option value="en-US">English (US)</option>
-                    <option value="auto">Auto</option>
-                  </select>
-                </SettingRow>
-                <SettingRow title="Auto-Read AI Replies" desc="Hands-free mode — automatically speak each finished reply">
-                  <Toggle checked={prefs.voiceAutoRead} onChange={(v) => updatePrefs({ voiceAutoRead: v })} label="Auto-read replies" />
-                </SettingRow>
-                <div className="nx-row" style={{ gap: 8, marginTop: 4 }}>
-                  <button className="nx-btn primary sm" onClick={() => {
-                    const ok = speakWithPrefs("Namaste! Main NEXUS hoon, aapka personal AI studio.", prefs);
-                    toast(ok ? "Playing sample voice" : "Device speech unavailable", ok ? "ok" : "err");
-                  }}><Play size={13} /> Test Voice</button>
-                  <button className="nx-btn sm" onClick={() => { try { window.speechSynthesis?.cancel(); } catch {} }}><Square size={12} /> Stop</button>
-                </div>
-              </div>
-            )}
-
-            {tab === "privacy" && (
-              <div className="nx-col" style={{ gap: 14 }}>
-                <div className="nx-panel">
-                  <h3><Lock size={15} color="var(--accent)" /> Privacy Defaults</h3>
-                  <SettingRow title="Temporary Chat by Default" desc="Open every fresh chat in Incognito (skips history, memory & vector recall)">
-                    <Toggle checked={prefs.defaultTempChat} onChange={(v) => updatePrefs({ defaultTempChat: v })} label="Default incognito" />
-                  </SettingRow>
-                  <SettingRow title="Opt Out of Training & Telemetry" desc="Keep your chats excluded from model improvement datasets">
-                    <Toggle checked={prefs.trainingOptOut} onChange={(v) => updatePrefs({ trainingOptOut: v })} label="Training opt-out" />
-                  </SettingRow>
-                </div>
-
-                <div className="nx-panel">
-                  <h3>Data Export &amp; Backup ({chats.length} local chats)</h3>
-                  <div className="nx-row" style={{ gap: 8 }}>
-                    <button className="nx-btn sm primary" onClick={() => {
-                      downloadTextFile(`nexus-chats-${Date.now()}.md`, buildChatsMarkdown(chats), "text/markdown");
-                      toast("Exported chats as Markdown", "ok");
-                    }}><Download size={13} /> Export Markdown</button>
-                    <button className="nx-btn sm" onClick={() => {
-                      downloadTextFile(`nexus-chats-${Date.now()}.json`, JSON.stringify({ exportedAt: new Date().toISOString(), chats }, null, 2), "application/json");
-                      toast("Exported chats as JSON", "ok");
-                    }}><Download size={13} /> Export JSON</button>
-                  </div>
-                </div>
-
-                <div className="nx-panel">
-                  <h3>Cleanup &amp; Reset</h3>
-                  <SettingRow title="Clear Active Server Session" desc={`Wipe KV scratch memory for session ${sessionId.slice(0, 12)}`}>
-                    <button className="nx-btn sm" onClick={async () => {
-                      const d = await api({ action: "clear_session", sessionId });
-                      toast(d?.success !== false ? "Active session cleared" : d?.error || "Failed", d?.success !== false ? "ok" : "err");
-                    }}>Clear Session</button>
-                  </SettingRow>
-                  <SettingRow title="Delete All Local Chat History" desc="Removes saved chats from this browser's sidebar">
-                    {!confirmClearChats ? (
-                      <button className="nx-btn sm danger" onClick={() => setConfirmClearChats(true)}>Delete Chats</button>
-                    ) : (
-                      <div className="nx-row-nowrap" style={{ gap: 6 }}>
-                        <button className="nx-btn sm danger" onClick={() => { onClearLocalChats(); setConfirmClearChats(false); toast("Local chats deleted", "ok"); }}>Confirm</button>
-                        <button className="nx-btn sm" onClick={() => setConfirmClearChats(false)}>Cancel</button>
-                      </div>
-                    )}
-                  </SettingRow>
-                  <SettingRow title="Reset Appearance & Preferences" desc="Restore factory defaults for themes, fonts & chat behavior">
-                    {!confirmResetPrefs ? (
-                      <button className="nx-btn sm" onClick={() => setConfirmResetPrefs(true)}><RotateCcw size={13} /> Reset</button>
-                    ) : (
-                      <div className="nx-row-nowrap" style={{ gap: 6 }}>
-                        <button className="nx-btn sm danger" onClick={() => { const def = resetPrefs(); updatePrefs(def); setConfirmResetPrefs(false); toast("Preferences reset", "ok"); }}>Confirm</button>
-                        <button className="nx-btn sm" onClick={() => setConfirmResetPrefs(false)}>Cancel</button>
-                      </div>
-                    )}
-                  </SettingRow>
-                </div>
-              </div>
-            )}
-
             {tab === "notifications" && (
-              <div className="nx-col" style={{ gap: 14 }}>
-                <div className="nx-panel">
-                  <h3><Bell size={15} color="var(--accent)" /> Proactive Pulse Digest</h3>
-                  <SettingRow title="Daily Pulse Enabled" desc="Curate morning updates automatically from your interests & projects">
-                    <Toggle checked={pulseCfg.enabled} onChange={(v) => setPulseCfg((p) => ({ ...p, enabled: v }))} label="Enable Pulse" />
-                  </SettingRow>
-                  <SettingRow title={`Delivery Hour (${String(pulseCfg.deliveryHourIst).padStart(2, "0")}:00 IST)`} desc="When daily digest prepares cards">
-                    <input className="nx-range" type="range" min={0} max={23} value={pulseCfg.deliveryHourIst} onChange={(e) => setPulseCfg((p) => ({ ...p, deliveryHourIst: Number(e.target.value) }))} />
-                  </SettingRow>
-                  <SettingRow title={`Max Cards (${pulseCfg.maxCards})`} desc="Number of cards per digest">
-                    <input className="nx-range" type="range" min={1} max={6} value={pulseCfg.maxCards} onChange={(e) => setPulseCfg((p) => ({ ...p, maxCards: Number(e.target.value) }))} />
-                  </SettingRow>
-                  <label className="nx-col" style={{ gap: 4 }}>
-                    <span className="nx-muted">Boost Topics (comma-separated)</span>
-                    <input className="nx-input" placeholder="e.g. cloudflare, android, design systems" value={pulseCfg.boostTopics} onChange={(e) => setPulseCfg((p) => ({ ...p, boostTopics: e.target.value }))} />
-                  </label>
-                  <label className="nx-col" style={{ gap: 4 }}>
-                    <span className="nx-muted">Mute Topics (comma-separated)</span>
-                    <input className="nx-input" placeholder="e.g. crypto, celebrity news" value={pulseCfg.muteTopics} onChange={(e) => setPulseCfg((p) => ({ ...p, muteTopics: e.target.value }))} />
-                  </label>
-                  <button className="nx-btn primary sm" style={{ alignSelf: "flex-start" }} onClick={() => void savePulseCfg()}>Save Pulse Settings</button>
-                </div>
-
-                <div className="nx-panel">
-                  <h3>Browser &amp; Telegram Alerts</h3>
-                  <SettingRow title="Browser Notifications" desc={`Current permission: ${notifPerm}`}>
-                    <div className="nx-row-nowrap" style={{ gap: 6 }}>
-                      {notifPerm !== "granted" && notifPerm !== "unsupported" && (
-                        <button className="nx-btn sm primary" onClick={async () => {
-                          const p = await Notification.requestPermission();
-                          setNotifPerm(p);
-                          toast(`Permission: ${p}`, p === "granted" ? "ok" : "info");
-                        }}>Enable</button>
-                      )}
-                      {notifPerm === "granted" && (
-                        <button className="nx-btn sm" onClick={() => {
-                          try { new Notification("NEXUS AI Studio", { body: "Notifications are working smoothly!" }); } catch {}
-                        }}>Test Alert</button>
-                      )}
-                    </div>
-                  </SettingRow>
-                  <SettingRow title="Telegram Bot Webhook" desc={tgStatus?.webhookSecretConfigured ? "Webhook secret configured" : "Configure in Connect → Telegram Bot"}>
-                    <span className={`nx-badge${tgStatus?.webhookSecretConfigured ? " ok" : ""}`}>{tgStatus?.webhookSecretConfigured ? "Ready" : "Unlinked"}</span>
-                  </SettingRow>
-                </div>
-              </div>
-            )}
-
-            {tab === "terminal" && (
-              <div className="nx-col" style={{ gap: 14 }}>
-                <div className="nx-panel">
-                  <h3><TerminalSquare size={15} color="var(--accent)" /> Terminal &amp; Code Execution</h3>
-                  <SettingRow title="Enable Terminal in Chat" desc="Automatically run shell, Python 3.12, JS, and data plots directly inside chat replies">
-                    <Toggle checked={prefs.terminalEnabled !== false} onChange={(v) => updatePrefs({ terminalEnabled: v })} label="Enable terminal in chat" />
-                  </SettingRow>
-                  <SettingRow title="Default Runtime" desc="Auto uses Cloud Linux when SANDBOX_RUNNER_URL is connected, otherwise Local Sandbox">
-                    <div className="nx-row" style={{ gap: 6 }}>
-                      {([
-                        { id: "auto", label: "Auto" },
-                        { id: "browser", label: "Local Sandbox" },
-                        { id: "cloud", label: "Cloud Linux" }
-                      ] as Array<{ id: TerminalRuntimeId; label: string }>).map((opt) => (
-                        <button
-                          key={opt.id}
-                          className={`nx-chip${(prefs.terminalRuntime || "auto") === opt.id ? " active" : ""}`}
-                          onClick={() => updatePrefs({ terminalRuntime: opt.id })}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  </SettingRow>
-                  <SettingRow title="Command Approval Policy" desc="Control when NEXUS asks confirmation before running terminal commands">
-                    <div className="nx-row" style={{ gap: 6 }}>
-                      {([
-                        { id: "auto_safe", label: "Auto-run safe" },
-                        { id: "always_ask", label: "Always ask" },
-                        { id: "autonomous", label: "Autonomous" }
-                      ] as Array<{ id: TerminalApprovalId; label: string }>).map((opt) => (
-                        <button
-                          key={opt.id}
-                          className={`nx-chip${(prefs.terminalApprovalPolicy || "auto_safe") === opt.id ? " active" : ""}`}
-                          onClick={() => updatePrefs({ terminalApprovalPolicy: opt.id })}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  </SettingRow>
-                  <SettingRow title={`Max Agent Steps (${prefs.terminalMaxSteps || 8})`} desc="Maximum iterative commands NEXUS can chain per chat turn">
-                    <input className="nx-range" type="range" min={3} max={15} value={prefs.terminalMaxSteps || 8} onChange={(e) => updatePrefs({ terminalMaxSteps: Number(e.target.value) })} />
-                  </SettingRow>
-                  <SettingRow title={`Command Timeout (${prefs.terminalTimeoutSec || 30}s)`} desc="Hard time cap per executed shell or Python command">
-                    <input className="nx-range" type="range" min={15} max={120} step={15} value={prefs.terminalTimeoutSec || 30} onChange={(e) => updatePrefs({ terminalTimeoutSec: Number(e.target.value) })} />
-                  </SettingRow>
-                  <SettingRow title="Auto-load Python Packages" desc="Automatically install imported scientific packages (numpy, pandas, matplotlib, scipy, sympy, scikit-learn, pillow) in Local Sandbox">
-                    <Toggle checked={prefs.terminalAutoPackages !== false} onChange={(v) => updatePrefs({ terminalAutoPackages: v })} label="Auto-load packages" />
-                  </SettingRow>
-                  <SettingRow title="Expand Terminal Output in Thinking" desc="Show command stdout/stderr expanded inside the execution trace by default">
-                    <Toggle checked={prefs.terminalShowOutput !== false} onChange={(v) => updatePrefs({ terminalShowOutput: v })} label="Expand terminal output" />
-                  </SettingRow>
-                </div>
-
-                <div className="nx-panel">
-                  <div className="nx-row" style={{ justifyContent: "space-between" }}>
-                    <h3>Runtime Status &amp; Cloud Linux Runner</h3>
-                    <button className="nx-btn sm" onClick={() => { void loadTerminalStatus(); toast("Refreshed terminal status", "info"); }}>
-                      <RefreshCw size={13} /> Refresh
-                    </button>
+              <div className="nx-col" style={{ gap: 18 }}>
+                <div className="nx-set-section">
+                  <div className="nx-set-section-head">
+                    <h2>Notifications</h2>
+                    <p className="nx-muted">Manage browser alerts, daily Pulse briefings, and scheduled recurring searches.</p>
                   </div>
-                  <SettingRow title="Local Sandbox" desc="Persistent IndexedDB /workspace · POSIX-lite shell · JS · Python 3.12 (Pyodide WASM)">
-                    <span className="nx-badge ok">Active</span>
-                  </SettingRow>
-                  <SettingRow
-                    title="Cloud Linux Runner"
-                    desc={termStatus?.cloudRuntime?.configured ? `Connected to ${termStatus.cloudRuntime.host}` : "Not connected — set SANDBOX_RUNNER_URL & SANDBOX_RUNNER_TOKEN worker secrets for native git, npm, ffmpeg, gcc & raw networking"}
-                  >
-                    <span className={`nx-badge${termStatus?.cloudRuntime?.configured ? " ok" : ""}`}>
-                      {termStatus?.cloudRuntime?.configured ? "Connected" : "Unlinked"}
-                    </span>
-                  </SettingRow>
-                  <div className="nx-col" style={{ gap: 8, marginTop: 6 }}>
-                    <pre className="nx-pre" style={{ fontSize: 11.4 }}>{`# Modal ($30/mo compute credits, persistent Volume + full data/dev stack)\npip install modal && modal setup\nmodal secret create nexus-sandbox SANDBOX_RUNNER_TOKEN="$(openssl rand -hex 24)"\nmodal deploy sandbox-runner/modal_app.py\n\n# Docker / Oracle Always Free 12GB ARM VM\ndocker build -t nexus-runner sandbox-runner/\ndocker run -d -p 8787:8787 -e SANDBOX_RUNNER_TOKEN="<token>" -v nexus_data:/data nexus-runner`}</pre>
-                  </div>
-                </div>
-
-                <div className="nx-panel">
-                  <h3>Installed Package Catalog</h3>
-                  <div className="nx-grid-2" style={{ gap: 10 }}>
-                    <div className="nx-item-card" style={{ gap: 6 }}>
-                      <strong>Local Sandbox (Browser)</strong>
-                      <div className="nx-muted" style={{ fontSize: 11.8, lineHeight: 1.5 }}>
-                        <div><b>Shell:</b> {(termStatus?.packageCatalog?.localSandbox?.shell || ["ls", "cat", "grep", "find", "sed", "awk", "jq", "diff", "sha256sum"]).slice(0, 14).join(", ")}…</div>
-                        <div><b>Python Auto:</b> {(termStatus?.packageCatalog?.localSandbox?.pythonAutoPackages || ["numpy", "pandas", "matplotlib", "scipy", "sympy", "scikit-learn", "pillow", "beautifulsoup4", "sqlite3"]).join(", ")}</div>
-                        <div><b>JS:</b> ES2022 async/await + virtual <code>fs</code>/<code>path</code></div>
+                  <div className="nx-set-card">
+                    <SettingRow title="Browser notifications" desc={`Current permission: ${notifPerm}`}>
+                      <div className="nx-row-nowrap" style={{ gap: 6 }}>
+                        {notifPerm !== "granted" && notifPerm !== "unsupported" && (
+                          <button className="nx-btn sm primary" onClick={async () => {
+                            const p = await Notification.requestPermission();
+                            setNotifPerm(p);
+                            toast(`Permission: ${p}`, p === "granted" ? "ok" : "info");
+                          }}>Enable</button>
+                        )}
+                        {notifPerm === "granted" && (
+                          <button className="nx-btn sm" onClick={() => {
+                            try { new Notification("NEXUS AI Studio", { body: "Notifications are working smoothly!" }); } catch {}
+                          }}>Test Alert</button>
+                        )}
                       </div>
+                    </SettingRow>
+                    <SettingRow title="Daily Pulse Digest" desc="Curate morning updates automatically from your interests &amp; projects">
+                      <Toggle checked={pulseCfg.enabled} onChange={(v) => setPulseCfg((p) => ({ ...p, enabled: v }))} label="Enable Pulse" />
+                    </SettingRow>
+                    <SettingRow title={`Delivery Hour (${String(pulseCfg.deliveryHourIst).padStart(2, "0")}:00 IST)`} desc="When daily digest prepares cards">
+                      <input className="nx-range" type="range" min={0} max={23} value={pulseCfg.deliveryHourIst} onChange={(e) => setPulseCfg((p) => ({ ...p, deliveryHourIst: Number(e.target.value) }))} />
+                    </SettingRow>
+                    <SettingRow title={`Max Cards (${pulseCfg.maxCards})`} desc="Number of cards per digest">
+                      <input className="nx-range" type="range" min={1} max={6} value={pulseCfg.maxCards} onChange={(e) => setPulseCfg((p) => ({ ...p, maxCards: Number(e.target.value) }))} />
+                    </SettingRow>
+                    <SettingRow title="Telegram Bot Webhook" desc={tgStatus?.webhookSecretConfigured ? "Webhook secret configured" : "Configure in Connect → Telegram"}>
+                      <span className={`nx-badge${tgStatus?.webhookSecretConfigured ? " ok" : ""}`}>{tgStatus?.webhookSecretConfigured ? "Ready" : "Unlinked"}</span>
+                    </SettingRow>
+                    <div className="nx-set-card-block" style={{ display: "grid", gap: 10 }}>
+                      <div className="nx-grid-2">
+                        <label className="nx-col" style={{ gap: 4 }}>
+                          <span className="nx-muted" style={{ fontSize: 12 }}>Boost Topics (comma-separated)</span>
+                          <input className="nx-input" placeholder="cloudflare, android, AI" value={pulseCfg.boostTopics} onChange={(e) => setPulseCfg((p) => ({ ...p, boostTopics: e.target.value }))} />
+                        </label>
+                        <label className="nx-col" style={{ gap: 4 }}>
+                          <span className="nx-muted" style={{ fontSize: 12 }}>Mute Topics (comma-separated)</span>
+                          <input className="nx-input" placeholder="crypto, celebrity news" value={pulseCfg.muteTopics} onChange={(e) => setPulseCfg((p) => ({ ...p, muteTopics: e.target.value }))} />
+                        </label>
+                      </div>
+                      <button className="nx-btn primary sm" style={{ alignSelf: "flex-start" }} onClick={() => void savePulseCfg()}>Save Pulse Preferences</button>
                     </div>
-                    <div className="nx-item-card" style={{ gap: 6 }}>
-                      <strong>Cloud Linux Container</strong>
-                      <div className="nx-muted" style={{ fontSize: 11.8, lineHeight: 1.5 }}>
-                        <div><b>CLI:</b> {(termStatus?.packageCatalog?.cloudLinux?.systemCli || ["bash", "git", "curl", "jq", "ripgrep", "fd", "sqlite3", "ffmpeg", "imagemagick", "gcc", "g++", "make"]).join(", ")}</div>
-                        <div><b>Node/TS:</b> {(termStatus?.packageCatalog?.cloudLinux?.nodeDev || ["node 22", "npm", "pnpm", "typescript", "tsx", "esbuild"]).join(", ")}</div>
-                        <div><b>Python:</b> {(termStatus?.packageCatalog?.cloudLinux?.pythonDataAndDocs || ["numpy", "pandas", "scipy", "matplotlib", "seaborn", "scikit-learn", "opencv", "pypdf", "python-docx", "openpyxl", "python-pptx", "reportlab", "requests", "pytest"]).join(", ")}</div>
+                  </div>
+                </div>
+
+                <div className="nx-set-section">
+                  <div className="nx-set-subhead">Create a Scheduled Search</div>
+                  <p className="nx-muted" style={{ margin: "-6px 0 8px", fontSize: 12.2 }}>Schedule recurring updates on topics you care about — saved directly to Automate.</p>
+                  <div className="nx-set-card">
+                    <div className="nx-set-card-block">
+                      <div className="nx-sched-box">
+                        <textarea
+                          className="nx-sched-input"
+                          rows={2}
+                          placeholder="Send me a daily summary of AI news every morning at 8 AM…"
+                          value={schedPrompt}
+                          onChange={(e) => setSchedPrompt(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && !e.shiftKey) {
+                              e.preventDefault();
+                              void createScheduledSearch();
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="nx-sched-submit"
+                          disabled={schedBusy || !schedPrompt.trim()}
+                          onClick={() => void createScheduledSearch()}
+                          title="Create scheduled search"
+                        >
+                          <ArrowUp size={15} />
+                        </button>
+                      </div>
+                      <div className="nx-sched-grid">
+                        {SCHEDULED_TEMPLATES.map((tpl) => (
+                          <button
+                            key={tpl.title}
+                            type="button"
+                            className="nx-sched-tpl"
+                            onClick={() => setSchedPrompt(tpl.prompt)}
+                          >
+                            <div className="nx-sched-tpl-title">{tpl.title}</div>
+                            <div className="nx-sched-tpl-desc">{tpl.desc}</div>
+                          </button>
+                        ))}
                       </div>
                     </div>
                   </div>
@@ -1215,8 +1273,300 @@ export function SettingsView({
               </div>
             )}
 
-            {tab === "developer" && (
-              <div className="nx-col" style={{ gap: 14 }}>
+            {tab === "configuration" && (
+              <div className="nx-col" style={{ gap: 18 }}>
+                <div className="nx-set-section">
+                  <div className="nx-set-section-head">
+                    <h2>Configuration</h2>
+                    <p className="nx-muted">Configure context window, AI defaults, search engine, and sandbox terminal execution.</p>
+                  </div>
+
+                  <div className="nx-set-card">
+                    <SettingRow title="Extended context window" desc="Keep 48 messages visible to NEXUS before compaction (instead of 24). Helps accuracy in long threads.">
+                      <Toggle checked={!!prefs.extendedContext} onChange={(v) => { updatePrefs({ extendedContext: v }); toast(v ? "Extended context (48 turns) enabled" : "Standard context (24 turns)", "ok"); }} label="Extended context window" />
+                    </SettingRow>
+                    <SettingRow title="Queue messages while working" desc="Hold follow-up drafts smoothly until NEXUS finishes streaming its current reply">
+                      <Toggle checked={!!prefs.queueMessages} onChange={(v) => updatePrefs({ queueMessages: v })} label="Queue messages" />
+                    </SettingRow>
+                    <SettingRow title="Enable RAG Docs by Default" desc="Search your indexed files automatically in new chats">
+                      <Toggle checked={prefs.defaultRag} onChange={(v) => updatePrefs({ defaultRag: v })} label="Default RAG" />
+                    </SettingRow>
+                    <SettingRow title="Smart Response Cache" desc="Speed up repeated non-personal queries">
+                      <Toggle checked={prefs.useResponseCache} onChange={(v) => updatePrefs({ useResponseCache: v })} label="Response cache" />
+                    </SettingRow>
+                    <SettingRow title="Default Thinking Effort" desc="Higher effort adds deeper multi-step reasoning">
+                      <div className="nx-seg">
+                        {(["low", "medium", "high", "xhigh"] as const).map((lv) => (
+                          <button key={lv} className={`nx-seg-btn${prefs.defaultEffort === lv ? " active" : ""}`} onClick={() => updatePrefs({ defaultEffort: lv })}>{lv}</button>
+                        ))}
+                      </div>
+                    </SettingRow>
+                    <SettingRow title="Default Chat Mode" desc="Starting mode when you open a fresh chat">
+                      <select className="nx-select" value={prefs.defaultMode} onChange={(e) => updatePrefs({ defaultMode: e.target.value as any })}>
+                        <option value="chat">Auto (Smart Router)</option>
+                        <option value="big_brain">Think (Deep Verify)</option>
+                        <option value="deeper_search">Deep Search (Web + Pulse)</option>
+                        <option value="deep_research">Research Report</option>
+                        <option value="council">4-Agent Council</option>
+                      </select>
+                    </SettingRow>
+                    <SettingRow title="Web Search Engine Mode" desc="Fusion runs multi-source parallel search; Deep also reads the top webpage in full">
+                      <div className="nx-seg">
+                        {(["fast", "fusion", "deep"] as SearchModeId[]).map((sm) => (
+                          <button key={sm} className={`nx-seg-btn${prefs.searchMode === sm ? " active" : ""}`} onClick={() => { updatePrefs({ searchMode: sm }); toast(`Web search: ${sm}`, "ok"); }}>{sm}</button>
+                        ))}
+                      </div>
+                    </SettingRow>
+                    <SettingRow title="Search Region &amp; News Locale" desc="Prioritize India-first portals or global English sources">
+                      <div className="nx-seg">
+                        {(["in", "global"] as SearchRegionId[]).map((reg) => (
+                          <button key={reg} className={`nx-seg-btn${prefs.searchRegion === reg ? " active" : ""}`} onClick={() => { updatePrefs({ searchRegion: reg }); toast(`Search region: ${reg === "in" ? "India" : "Global"}`, "ok"); }}>
+                            {reg === "in" ? "India" : "Global"}
+                          </button>
+                        ))}
+                      </div>
+                    </SettingRow>
+                  </div>
+                </div>
+
+                <div className="nx-set-section">
+                  <div className="nx-set-subhead">Terminal &amp; Sandbox Execution</div>
+                  <div className="nx-set-card">
+                    <SettingRow title="Enable Terminal in Chat" desc="Run shell, Python 3.12, JS, and data plots directly inside chat replies">
+                      <Toggle checked={prefs.terminalEnabled !== false} onChange={(v) => updatePrefs({ terminalEnabled: v })} label="Enable terminal in chat" />
+                    </SettingRow>
+                    <SettingRow title="Default Runtime" desc="Auto uses Cloud Linux when connected, otherwise Local Sandbox">
+                      <div className="nx-seg">
+                        {([
+                          { id: "auto", label: "Auto" },
+                          { id: "browser", label: "Local" },
+                          { id: "cloud", label: "Cloud" }
+                        ] as Array<{ id: TerminalRuntimeId; label: string }>).map((opt) => (
+                          <button key={opt.id} className={`nx-seg-btn${(prefs.terminalRuntime || "auto") === opt.id ? " active" : ""}`} onClick={() => updatePrefs({ terminalRuntime: opt.id })}>
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </SettingRow>
+                    <SettingRow title="Command Approval Policy" desc="Control when NEXUS asks confirmation before running terminal commands">
+                      <div className="nx-seg">
+                        {([
+                          { id: "auto_safe", label: "Auto-safe" },
+                          { id: "always_ask", label: "Ask" },
+                          { id: "autonomous", label: "Auto" }
+                        ] as Array<{ id: TerminalApprovalId; label: string }>).map((opt) => (
+                          <button key={opt.id} className={`nx-seg-btn${(prefs.terminalApprovalPolicy || "auto_safe") === opt.id ? " active" : ""}`} onClick={() => updatePrefs({ terminalApprovalPolicy: opt.id })}>
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </SettingRow>
+                    <SettingRow title={`Max Agent Steps (${prefs.terminalMaxSteps || 8})`} desc="Maximum iterative commands NEXUS can chain per turn">
+                      <input className="nx-range" type="range" min={3} max={15} value={prefs.terminalMaxSteps || 8} onChange={(e) => updatePrefs({ terminalMaxSteps: Number(e.target.value) })} />
+                    </SettingRow>
+                    <SettingRow title={`Command Timeout (${prefs.terminalTimeoutSec || 30}s)`} desc="Hard time cap per executed shell or Python command">
+                      <input className="nx-range" type="range" min={15} max={120} step={15} value={prefs.terminalTimeoutSec || 30} onChange={(e) => updatePrefs({ terminalTimeoutSec: Number(e.target.value) })} />
+                    </SettingRow>
+                    <SettingRow title="Auto-load Python Packages" desc="Auto-install numpy, pandas, matplotlib, scipy, sympy, scikit-learn &amp; pillow">
+                      <Toggle checked={prefs.terminalAutoPackages !== false} onChange={(v) => updatePrefs({ terminalAutoPackages: v })} label="Auto-load packages" />
+                    </SettingRow>
+                    <SettingRow title="Expand Terminal Output" desc="Show stdout/stderr expanded inside the execution trace by default">
+                      <Toggle checked={prefs.terminalShowOutput !== false} onChange={(v) => updatePrefs({ terminalShowOutput: v })} label="Expand terminal output" />
+                    </SettingRow>
+                    <SettingRow title="Local Sandbox" desc="Persistent IndexedDB /workspace · POSIX-lite shell · JS · Python 3.12 (Pyodide)">
+                      <span className="nx-badge ok">Active</span>
+                    </SettingRow>
+                    <SettingRow
+                      title="Cloud Linux Runner"
+                      desc={termStatus?.cloudRuntime?.configured ? `Connected to ${termStatus.cloudRuntime.host}` : "Unlinked — configure SANDBOX_RUNNER_URL for native git, npm &amp; ffmpeg"}
+                    >
+                      <div className="nx-row-nowrap" style={{ gap: 6 }}>
+                        <span className={`nx-badge${termStatus?.cloudRuntime?.configured ? " ok" : ""}`}>
+                          {termStatus?.cloudRuntime?.configured ? "Connected" : "Unlinked"}
+                        </span>
+                        <button className="nx-icon-btn" title="Refresh runtime" onClick={() => { void loadTerminalStatus(); toast("Refreshed runtime status", "info"); }}>
+                          <RefreshCw size={13} />
+                        </button>
+                      </div>
+                    </SettingRow>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {tab === "voice" && (
+              <div className="nx-set-section">
+                <div className="nx-set-section-head">
+                  <h2>Voice &amp; Speech</h2>
+                  <p className="nx-muted">Configure spoken responses, dictation language, and hands-free auto-read.</p>
+                </div>
+                <div className="nx-set-card">
+                  <SettingRow title="Voice Engine Mode" desc="Use NEXUS Voice with automatic device fallback or instant zero-latency local voice">
+                    <div className="nx-seg">
+                      <button className={`nx-seg-btn${prefs.voiceMode === "auto" ? " active" : ""}`} onClick={() => updatePrefs({ voiceMode: "auto" })}>Auto Cloud</button>
+                      <button className={`nx-seg-btn${prefs.voiceMode === "device" ? " active" : ""}`} onClick={() => updatePrefs({ voiceMode: "device" })}>Device Only</button>
+                    </div>
+                  </SettingRow>
+                  <SettingRow title="Preferred Voice" desc="Used for instant playback &amp; offline fallback">
+                    <select className="nx-select" style={{ maxWidth: 260 }} value={prefs.voiceUri} onChange={(e) => updatePrefs({ voiceUri: e.target.value })}>
+                      <option value="">System Default (Auto HI/EN)</option>
+                      {voices.slice(0, 40).map((v) => (
+                        <option key={v.voiceURI} value={v.voiceURI}>{v.name} ({v.lang})</option>
+                      ))}
+                    </select>
+                  </SettingRow>
+                  <SettingRow title={`Speaking Speed (${prefs.voiceRate.toFixed(2)}×)`} desc="Adjust reading pace">
+                    <input className="nx-range" type="range" min={0.75} max={1.5} step={0.05} value={prefs.voiceRate} onChange={(e) => updatePrefs({ voiceRate: Number(e.target.value) })} />
+                  </SettingRow>
+                  <SettingRow title={`Pitch (${prefs.voicePitch.toFixed(2)})`} desc="Adjust tonal warmth">
+                    <input className="nx-range" type="range" min={0.8} max={1.2} step={0.05} value={prefs.voicePitch} onChange={(e) => updatePrefs({ voicePitch: Number(e.target.value) })} />
+                  </SettingRow>
+                  <SettingRow title="Dictation Language" desc="Hint language for voice playback &amp; speech input">
+                    <select className="nx-select" value={prefs.dictationLang} onChange={(e) => updatePrefs({ dictationLang: e.target.value })}>
+                      <option value="en-IN">English (India)</option>
+                      <option value="hi-IN">Hindi (India)</option>
+                      <option value="en-US">English (US)</option>
+                      <option value="auto">Auto</option>
+                    </select>
+                  </SettingRow>
+                  <SettingRow title="Auto-Read AI Replies" desc="Hands-free mode — automatically speak each finished reply">
+                    <Toggle checked={prefs.voiceAutoRead} onChange={(v) => updatePrefs({ voiceAutoRead: v })} label="Auto-read replies" />
+                  </SettingRow>
+                  <div className="nx-set-card-block">
+                    <div className="nx-row" style={{ gap: 8 }}>
+                      <button className="nx-btn primary sm" onClick={() => {
+                        const ok = speakWithPrefs("Namaste! Main NEXUS hoon, aapka personal AI studio.", prefs);
+                        toast(ok ? "Playing sample voice" : "Device speech unavailable", ok ? "ok" : "err");
+                      }}><Play size={13} /> Test Voice</button>
+                      <button className="nx-btn sm" onClick={() => { try { window.speechSynthesis?.cancel(); } catch {} }}><Square size={12} /> Stop</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {tab === "vault" && (
+              <div className="nx-col" style={{ gap: 18 }}>
+                <div className="nx-set-section">
+                  <div className="nx-set-section-head">
+                    <h2>Credential vault</h2>
+                    <p className="nx-muted">Store provider API keys securely. Secret values are AES-GCM encrypted and write-only after save.</p>
+                  </div>
+
+                  <div className="nx-set-card">
+                    <SettingRow
+                      title="Scope"
+                      desc="Define BYOK API keys for external LLM providers. Only your account can use these credentials across sessions."
+                    >
+                      <span className={`nx-badge${sTier?.byok?.enabled ? " ok" : ""}`}>
+                        {sTier?.byok?.enabled ? "Personal · Active" : "Personal (Go / Pro / Ultra)"}
+                      </span>
+                    </SettingRow>
+                    <SettingRow title="Add credential" desc="Encrypt and store a new provider API key in your vault">
+                      <button
+                        type="button"
+                        className="nx-btn primary sm"
+                        onClick={() => setShowAddCred((v) => !v)}
+                      >
+                        <Plus size={13} /> Add credential
+                      </button>
+                    </SettingRow>
+
+                    {showAddCred && (
+                      <div className="nx-set-card-block" style={{ borderTop: "1px solid var(--border)" }}>
+                        <div className="nx-row" style={{ gap: 8, flexWrap: "wrap" }}>
+                          <select className="nx-select" style={{ maxWidth: 160 }} value={byokProvider} onChange={(e) => setByokProvider(e.target.value)}>
+                            {["gemini", "groq", "openrouter", "sambanova", "anthropic", "openai"].map((p) => (
+                              <option key={p} value={p}>{p.charAt(0).toUpperCase() + p.slice(1)}</option>
+                            ))}
+                          </select>
+                          <input
+                            className="nx-input"
+                            style={{ flex: 1, minWidth: 180 }}
+                            type="password"
+                            placeholder="Paste provider API key…"
+                            value={byokKeyDraft}
+                            onChange={(e) => setByokKeyDraft(e.target.value)}
+                          />
+                          <button
+                            className="nx-btn primary sm"
+                            disabled={byokBusy || !byokKeyDraft.trim()}
+                            onClick={async () => {
+                              setByokBusy(true);
+                              const d = await api({ action: "byok_save", provider: byokProvider, apiKey: byokKeyDraft.trim() });
+                              setByokBusy(false);
+                              if (d?.success) {
+                                setByokKeyDraft("");
+                                setShowAddCred(false);
+                                toast(`Saved encrypted ${byokProvider} key (${d.masked})`, "ok");
+                                void loadSTier();
+                              } else {
+                                toast(d?.error || "Upgrade to Go/Pro/Ultra for BYOK", "err");
+                              }
+                            }}
+                          >
+                            Save Key
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="nx-set-section">
+                  <div className="nx-set-subhead">Saved credentials</div>
+                  <div className="nx-set-card">
+                    {Array.isArray(sTier?.byok?.providers) && sTier.byok.providers.length > 0 ? (
+                      sTier.byok.providers.map((p: any) => (
+                        <SettingRow key={p.provider} title={p.provider.toUpperCase()} desc={`Write-only masked key: ${p.masked}`}>
+                          <button
+                            className="nx-btn sm danger"
+                            onClick={async () => {
+                              await api({ action: "byok_delete", provider: p.provider });
+                              toast(`Removed ${p.provider} key`, "info");
+                              void loadSTier();
+                            }}
+                          >
+                            Remove
+                          </button>
+                        </SettingRow>
+                      ))
+                    ) : (
+                      <div className="nx-set-card-block nx-muted" style={{ fontSize: 12.8 }}>
+                        No personal BYOK credentials saved yet.
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="nx-set-section">
+                  <div className="nx-set-subhead">Client API &amp; Developer Controls</div>
+                  <div className="nx-set-card">
+                    <SettingRow title="Copy Code with Markdown Fences" desc="Wrap copied code blocks in ```lang fences automatically">
+                      <Toggle checked={prefs.copyCodeFenced} onChange={(v) => updatePrefs({ copyCodeFenced: v })} label="Copy fenced" />
+                    </SettingRow>
+                    <SettingRow title="Auto-Run Artifact Preview" desc="Render HTML &amp; SVG previews immediately inside sandboxed iframe">
+                      <Toggle checked={prefs.artifactAutoRun} onChange={(v) => updatePrefs({ artifactAutoRun: v })} label="Auto-run artifacts" />
+                    </SettingRow>
+                    <div className="nx-set-card-block" style={{ display: "grid", gap: 8 }}>
+                      <div className="nx-set-title">Browser Client Credentials (localStorage)</div>
+                      <input className="nx-input" placeholder="X-User-ID" value={creds.userId} onChange={(e) => setCreds({ ...creds, userId: e.target.value })} />
+                      <div className="nx-row-nowrap" style={{ gap: 6 }}>
+                        <input className="nx-input" style={{ flex: 1 }} type={showKey ? "text" : "password"} placeholder="X-API-Key" value={creds.apiKey} onChange={(e) => setCreds({ ...creds, apiKey: e.target.value })} />
+                        <button className="nx-icon-btn" title="Show/hide API key" onClick={() => setShowKey((v) => !v)}>{showKey ? <EyeOff size={15} /> : <Eye size={15} />}</button>
+                      </div>
+                      <div className="nx-row-nowrap" style={{ gap: 6 }}>
+                        <input className="nx-input" style={{ flex: 1 }} type={showAdm ? "text" : "password"} placeholder="X-Admin-Token (optional)" value={creds.adminToken} onChange={(e) => setCreds({ ...creds, adminToken: e.target.value })} />
+                        <button className="nx-icon-btn" title="Show/hide admin token" onClick={() => setShowAdm((v) => !v)}>{showAdm ? <EyeOff size={15} /> : <Eye size={15} />}</button>
+                      </div>
+                      <div className="nx-row" style={{ gap: 8, justifyContent: "space-between", flexWrap: "wrap" }}>
+                        <button className="nx-btn primary sm" onClick={() => { saveCredentials(creds); onRefreshQuota(); toast("Credentials saved & synced", "ok"); }}>Save &amp; Sync</button>
+                        <button className="nx-btn sm" onClick={async () => { await copyText(curlSnippet); toast("Copied cURL snippet!", "ok"); }}><Code2 size={13} /> Copy cURL</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
                 <div className="nx-panel">
                   <h3><Keyboard size={15} color="var(--accent)" /> Keyboard Shortcuts</h3>
                   <div className="nx-shortcut-grid">
@@ -1230,111 +1580,84 @@ export function SettingsView({
                     ))}
                   </div>
                 </div>
+              </div>
+            )}
 
-                <div className="nx-panel">
-                  <h3><Code2 size={15} color="var(--accent)" /> Coder Controls</h3>
-                  <SettingRow title="Copy Code with Markdown Fences" desc="Wrap copied code blocks in ```lang fences automatically">
-                    <Toggle checked={prefs.copyCodeFenced} onChange={(v) => updatePrefs({ copyCodeFenced: v })} label="Copy fenced" />
-                  </SettingRow>
-                  <SettingRow title="Auto-Run Artifact Preview" desc="Render HTML & SVG previews immediately inside sandboxed iframe">
-                    <Toggle checked={prefs.artifactAutoRun} onChange={(v) => updatePrefs({ artifactAutoRun: v })} label="Auto-run artifacts" />
-                  </SettingRow>
-                  <div className="nx-row" style={{ justifyContent: "space-between", marginTop: 4 }}>
-                    <span className="nx-muted">Live API Endpoint: <code>https://nexus-a1.apikeyakhilka.workers.dev/api</code></span>
-                    <button className="nx-btn sm" onClick={async () => { await copyText(curlSnippet); toast("Copied cURL snippet!", "ok"); }}>Copy cURL</button>
+            {tab === "privacy" && (
+              <div className="nx-col" style={{ gap: 18 }}>
+                <div className="nx-set-section">
+                  <div className="nx-set-section-head">
+                    <h2>Privacy &amp; Data</h2>
+                    <p className="nx-muted">Control incognito defaults, training opt-out, backups, and local cleanup.</p>
                   </div>
-                  <pre className="nx-pre" style={{ fontSize: 11.8 }}>{curlSnippet}</pre>
+                  <div className="nx-set-card">
+                    <SettingRow title="Temporary Chat by Default" desc="Open every fresh chat in Incognito (skips history, memory &amp; vector recall)">
+                      <Toggle checked={prefs.defaultTempChat} onChange={(v) => updatePrefs({ defaultTempChat: v })} label="Default incognito" />
+                    </SettingRow>
+                    <SettingRow title="Opt Out of Training &amp; Telemetry" desc="Keep your chats excluded from model improvement datasets">
+                      <Toggle checked={prefs.trainingOptOut} onChange={(v) => updatePrefs({ trainingOptOut: v })} label="Training opt-out" />
+                    </SettingRow>
+                    <SettingRow title={`Export Local Chats (${chats.length})`} desc="Download all conversations as Markdown or JSON">
+                      <div className="nx-row-nowrap" style={{ gap: 6 }}>
+                        <button className="nx-btn sm primary" onClick={() => {
+                          downloadTextFile(`nexus-chats-${Date.now()}.md`, buildChatsMarkdown(chats), "text/markdown");
+                          toast("Exported chats as Markdown", "ok");
+                        }}><Download size={13} /> Markdown</button>
+                        <button className="nx-btn sm" onClick={() => {
+                          downloadTextFile(`nexus-chats-${Date.now()}.json`, JSON.stringify({ exportedAt: new Date().toISOString(), chats }, null, 2), "application/json");
+                          toast("Exported chats as JSON", "ok");
+                        }}><Download size={13} /> JSON</button>
+                      </div>
+                    </SettingRow>
+                  </div>
                 </div>
 
-                <div className="nx-panel">
-                  <h3>Client Credentials</h3>
-                  <p className="nx-muted" style={{ margin: 0 }}>Stored only in browser localStorage. Admin routes strictly require cryptographic X-Admin-Token.</p>
-                  <input className="nx-input" placeholder="X-User-ID" value={creds.userId} onChange={(e) => setCreds({ ...creds, userId: e.target.value })} />
-                  <div className="nx-row-nowrap">
-                    <input className="nx-input" style={{ flex: 1 }} type={showKey ? "text" : "password"} placeholder="X-API-Key" value={creds.apiKey} onChange={(e) => setCreds({ ...creds, apiKey: e.target.value })} />
-                    <button className="nx-icon-btn" title="Show/hide API key" onClick={() => setShowKey((v) => !v)}>{showKey ? <EyeOff size={15} /> : <Eye size={15} />}</button>
-                  </div>
-                  <div className="nx-row-nowrap">
-                    <input className="nx-input" style={{ flex: 1 }} type={showAdm ? "text" : "password"} placeholder="X-Admin-Token (optional)" value={creds.adminToken} onChange={(e) => setCreds({ ...creds, adminToken: e.target.value })} />
-                    <button className="nx-icon-btn" title="Show/hide admin token" onClick={() => setShowAdm((v) => !v)}>{showAdm ? <EyeOff size={15} /> : <Eye size={15} />}</button>
-                  </div>
-                  <button className="nx-btn primary sm" style={{ alignSelf: "flex-start" }} onClick={() => { saveCredentials(creds); onRefreshQuota(); toast("Credentials saved & synced", "ok"); }}>Save &amp; Sync</button>
-                </div>
-
-                <div className="nx-panel">
-                  <div className="nx-row" style={{ justifyContent: "space-between", alignItems: "center" }}>
-                    <h3><Lock size={14} color="var(--accent)" /> BYOK — Bring Your Own API Key</h3>
-                    <span className={`nx-badge${sTier?.byok?.enabled ? " ok" : ""}`}>
-                      {sTier?.byok?.enabled ? "Unlocked" : "Go / Pro / Ultra"}
-                    </span>
-                  </div>
-                  <p className="nx-muted" style={{ margin: 0, fontSize: 12.2 }}>
-                    Keys are AES-GCM encrypted server-side and never returned raw (masked only) inside your NEXUS BYOK Vault.
-                  </p>
-                  <div className="nx-row" style={{ gap: 8, flexWrap: "wrap" }}>
-                    <select className="nx-select" style={{ maxWidth: 160 }} value={byokProvider} onChange={(e) => setByokProvider(e.target.value)}>
-                      {["gemini", "groq", "openrouter", "sambanova", "anthropic", "openai"].map((p) => (
-                        <option key={p} value={p}>{p.charAt(0).toUpperCase() + p.slice(1)}</option>
-                      ))}
-                    </select>
-                    <input
-                      className="nx-input"
-                      style={{ flex: 1, minWidth: 180 }}
-                      type="password"
-                      placeholder="Paste provider API key…"
-                      value={byokKeyDraft}
-                      onChange={(e) => setByokKeyDraft(e.target.value)}
-                    />
-                    <button
-                      className="nx-btn primary sm"
-                      disabled={byokBusy || !byokKeyDraft.trim()}
-                      onClick={async () => {
-                        setByokBusy(true);
-                        const d = await api({ action: "byok_save", provider: byokProvider, apiKey: byokKeyDraft.trim() });
-                        setByokBusy(false);
-                        if (d?.success) {
-                          setByokKeyDraft("");
-                          toast(`Saved encrypted ${byokProvider} key (${d.masked})`, "ok");
-                          void loadSTier();
-                        } else {
-                          toast(d?.error || "Upgrade to Go/Pro/Ultra for BYOK", "err");
-                        }
-                      }}
-                    >
-                      Save Key
-                    </button>
-                  </div>
-                  {Array.isArray(sTier?.byok?.providers) && sTier.byok.providers.length > 0 && (
-                    <div className="nx-col" style={{ gap: 6 }}>
-                      {sTier.byok.providers.map((p: any) => (
-                        <div key={p.provider} className="nx-item-card nx-row-nowrap" style={{ justifyContent: "space-between", alignItems: "center" }}>
-                          <span style={{ fontSize: 12.5 }}><strong>{p.provider}</strong> · <code style={{ fontSize: 11.5 }}>{p.masked}</code></span>
-                          <button
-                            className="nx-btn sm danger"
-                            onClick={async () => {
-                              await api({ action: "byok_delete", provider: p.provider });
-                              toast(`Removed ${p.provider} key`, "info");
-                              void loadSTier();
-                            }}
-                          >
-                            Remove
-                          </button>
+                <div className="nx-set-section">
+                  <div className="nx-set-subhead">Cleanup &amp; Reset</div>
+                  <div className="nx-set-card">
+                    <SettingRow title="Clear Active Server Session" desc={`Wipe KV scratch memory for session ${sessionId.slice(0, 12)}`}>
+                      <button className="nx-btn sm" onClick={async () => {
+                        const d = await api({ action: "clear_session", sessionId });
+                        toast(d?.success !== false ? "Active session cleared" : d?.error || "Failed", d?.success !== false ? "ok" : "err");
+                      }}>Clear Session</button>
+                    </SettingRow>
+                    <SettingRow title="Delete All Local Chat History" desc="Removes saved chats from this browser's sidebar">
+                      {!confirmClearChats ? (
+                        <button className="nx-btn sm danger" onClick={() => setConfirmClearChats(true)}>Delete Chats</button>
+                      ) : (
+                        <div className="nx-row-nowrap" style={{ gap: 6 }}>
+                          <button className="nx-btn sm danger" onClick={() => { onClearLocalChats(); setConfirmClearChats(false); toast("Local chats deleted", "ok"); }}>Confirm</button>
+                          <button className="nx-btn sm" onClick={() => setConfirmClearChats(false)}>Cancel</button>
                         </div>
-                      ))}
-                    </div>
-                  )}
+                      )}
+                    </SettingRow>
+                    <SettingRow title="Reset Appearance &amp; Preferences" desc="Restore factory defaults for themes, fonts &amp; chat behavior">
+                      {!confirmResetPrefs ? (
+                        <button className="nx-btn sm" onClick={() => setConfirmResetPrefs(true)}><RotateCcw size={13} /> Reset</button>
+                      ) : (
+                        <div className="nx-row-nowrap" style={{ gap: 6 }}>
+                          <button className="nx-btn sm danger" onClick={() => { const def = resetPrefs(); updatePrefs(def); setConfirmResetPrefs(false); toast("Preferences reset", "ok"); }}>Confirm</button>
+                          <button className="nx-btn sm" onClick={() => setConfirmResetPrefs(false)}>Cancel</button>
+                        </div>
+                      )}
+                    </SettingRow>
+                  </div>
                 </div>
               </div>
             )}
 
             {tab === "plans" && (
-              <div className="nx-col" style={{ gap: 14 }}>
-                <div className="nx-panel">
-                  <div className="nx-row" style={{ justifyContent: "space-between" }}>
-                    <h3><CreditCard size={15} color="var(--accent)" /> Live Usage Windows &amp; Shared Pool</h3>
+              <div className="nx-col" style={{ gap: 18 }}>
+                <div className="nx-set-section">
+                  <div className="nx-row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+                    <div className="nx-set-section-head" style={{ marginBottom: 0 }}>
+                      <h2>Plans &amp; Usage</h2>
+                      <p className="nx-muted">Live rolling usage windows, instant resets, and plan comparison.</p>
+                    </div>
                     <button className="nx-btn sm" onClick={() => { onRefreshQuota(); void loadSTier(); }}><RefreshCw size={13} /> Refresh</button>
                   </div>
-                  <div className="nx-grid-3">
+
+                  <div className="nx-grid-3" style={{ marginTop: 12 }}>
                     <div className="nx-item-card">
                       <div className="nx-row" style={{ justifyContent: "space-between" }}>
                         <span className="nx-muted">Rolling 5h Window</span>
@@ -1363,6 +1686,48 @@ export function SettingsView({
                       </div>
                     </div>
                   </div>
+                </div>
+
+                <div className="nx-plan-grid">
+                  {(quota?.plans || sTier?.plans || []).map((p: any) => {
+                    const isCurrent = (quota?.plan || "free") === p.id;
+                    const isPopular = p.id === "pro";
+                    return (
+                      <div className={`nx-plan-card${isPopular ? " popular" : ""}${isCurrent ? " current" : ""}`} key={p.id}>
+                        <div className="nx-row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+                          <div className="nx-row-nowrap" style={{ gap: 6, alignItems: "center" }}>
+                            <strong style={{ fontSize: 16 }}>{p.name}</strong>
+                            {isPopular && <span className="nx-badge ok">Popular</span>}
+                            {isCurrent && <span className="nx-badge accent">Current</span>}
+                          </div>
+                          {p.savingsPercent ? <span className="nx-badge ok">Save {p.savingsPercent}%</span> : null}
+                        </div>
+                        <div className="nx-plan-price">
+                          <span className="amt">₹{p.priceMonthlyInr}</span>
+                          <span className="per">/ month</span>
+                        </div>
+                        <ul className="nx-plan-features">
+                          <li><Check size={13} /> {p.rolling5hMessages} messages / 5h window</li>
+                          <li><Check size={13} /> {p.weeklyMessages} weekly shared messages</li>
+                          <li><Check size={13} /> {p.monthlyCredits} monthly pro credits</li>
+                          {p.entitlements && (
+                            <>
+                              <li><Check size={13} /> Thinking: {(p.entitlements.thinkingLevels || ["low", "medium"]).join(" / ")}</li>
+                              <li><Check size={13} /> Parallel tasks: {p.entitlements.parallelTasks ?? 1} · Resets: {p.entitlements.bankedResets ?? 0}/mo</li>
+                            </>
+                          )}
+                        </ul>
+                        <button
+                          type="button"
+                          className={`nx-plan-cta${isCurrent ? " active" : ""}`}
+                          disabled={isCurrent}
+                          onClick={() => toast(`Selected ${p.name} plan — contact billing or activate via voucher`, "info")}
+                        >
+                          {isCurrent ? "Current Plan" : `Choose ${p.name}`}
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
 
                 <div className="nx-grid-2">
@@ -1422,30 +1787,6 @@ export function SettingsView({
                       </button>
                     </div>
                   </div>
-                </div>
-
-                <div className="nx-grid-2">
-                  {(quota?.plans || sTier?.plans || []).map((p: any) => {
-                    const isCurrent = (quota?.plan || "free") === p.id;
-                    return (
-                      <div className="nx-panel" key={p.id} style={isCurrent ? { borderColor: "var(--accent)" } : undefined}>
-                        <div className="nx-row" style={{ justifyContent: "space-between" }}>
-                          <h3>{p.name} {isCurrent ? <span className="nx-badge accent" style={{ marginLeft: 4 }}>Current</span> : null}</h3>
-                          {p.savingsPercent ? <span className="nx-badge ok">Save {p.savingsPercent}%</span> : null}
-                        </div>
-                        <div style={{ fontSize: 22, fontWeight: 650 }}>₹{p.priceMonthlyInr}<span className="nx-muted">/mo</span></div>
-                        <div className="nx-muted" style={{ fontSize: 12.2 }}>
-                          {p.rolling5hMessages} msgs / 5h · {p.weeklyMessages} weekly · {p.monthlyCredits} credits/mo
-                          {p.marketBenchmark ? ` · vs ${p.marketBenchmark}` : ""}
-                        </div>
-                        {p.entitlements && (
-                          <div className="nx-muted" style={{ fontSize: 11.4, lineHeight: 1.55 }}>
-                            Speed: {(p.entitlements.speedModes || ["standard"]).join(" / ")} · Thinking: {(p.entitlements.thinkingLevels || ["low", "medium"]).join("/")} · Parallel: {p.entitlements.parallelTasks ?? 1} · Resets: {p.entitlements.bankedResets ?? 0}/mo
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
                 </div>
 
                 <div className="nx-panel" style={{ overflowX: "auto" }}>
@@ -1519,7 +1860,7 @@ export function SettingsView({
             {tab === "admin" && (
               <div className="nx-panel">
                 <h3><Shield size={15} color="var(--accent)" /> Cryptographic Admin Console</h3>
-                <p className="nx-muted" style={{ margin: 0 }}>Spoofed X-User-ID headers are always rejected with 403. Provide a valid X-Admin-Token in Developer &amp; Shortcuts.</p>
+                <p className="nx-muted" style={{ margin: 0 }}>Spoofed X-User-ID headers are always rejected with 403. Provide a valid X-Admin-Token in Credential vault.</p>
                 <div className="nx-row">
                   <button className="nx-btn sm" onClick={() => api({ action: "admin_security_events" }).then((d) => setAdminOut(JSON.stringify(d, null, 2)))}>Security Events</button>
                   <button className="nx-btn sm" onClick={() => api({ action: "admin_audit_list" }).then((d) => setAdminOut(JSON.stringify(d, null, 2)))}>Audit Log</button>

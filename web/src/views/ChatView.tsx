@@ -1093,7 +1093,11 @@ export function ChatView({
           sessionId: editTargetId ? uid("ed") : sessionId,
           conversationId: editTargetId ? null : conversationId,
           mode: activeMode,
-          style,
+          style: style === "normal" && prefs.responseLength === "concise"
+            ? "concise"
+            : style === "normal" && prefs.responseLength === "detailed"
+              ? "explanatory"
+              : style,
           effort,
           temporary,
           rag,
@@ -1119,7 +1123,7 @@ export function ChatView({
             : null,
           conversationHistory: messages
             .filter((m) => !m.streaming && (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
-            .slice(-24)
+            .slice(prefs.extendedContext ? -48 : -24)
             .map((m) => ({ role: m.role, content: m.content }))
         },
         {
@@ -2827,7 +2831,7 @@ export function ChatView({
                       )}
                     </div>
 
-                    {prefs.showFollowUps && m.relatedQuestions && m.relatedQuestions.length > 0 && (
+                    {prefs.showFollowUps && prefs.autosuggest !== false && m.relatedQuestions && m.relatedQuestions.length > 0 && (
                       <div className="nx-next-list">
                         {m.relatedQuestions.slice(0, 3).map((rq, ri) => (
                           <button key={ri} className="nx-next-row" onClick={() => void sendMessage(rq)}>
