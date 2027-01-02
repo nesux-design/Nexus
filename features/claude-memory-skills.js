@@ -42,18 +42,21 @@ const DEFAULT_MEMORY_SETTINGS = {
 function memKey(userId) { return `explicit_memory:${userId}`; }
 function memSettingsKey(userId) { return `memory_settings:${userId}`; }
 
-export function normalizeConversationHistory(history) {
+export function normalizeConversationHistory(history, options = {}) {
   if (!Array.isArray(history)) return [];
-  return history.slice(-24).flatMap((entry) => {
+  const maxMessages = Number.isFinite(options.maxMessages) ? Math.max(1, Math.min(80, Math.floor(options.maxMessages))) : 24;
+  const maxChars = Number.isFinite(options.maxChars) ? Math.max(200, Math.min(8000, Math.floor(options.maxChars))) : 1200;
+  return history.slice(-maxMessages).flatMap((entry) => {
     if (!entry || typeof entry !== "object" || !["user", "assistant"].includes(entry.role)) return [];
-    const content = typeof entry.content === "string" ? entry.content.trim().slice(0, 1200) : "";
+    const content = typeof entry.content === "string" ? entry.content.trim().slice(0, maxChars) : "";
     return content ? [{ role: entry.role, content }] : [];
   });
 }
 
-export function mergeConversationHistory(savedHistory, clientHistory) {
+export function mergeConversationHistory(savedHistory, clientHistory, options = {}) {
   const saved = Array.isArray(savedHistory) ? savedHistory : [];
-  const client = normalizeConversationHistory(clientHistory);
+  const maxChars = Number.isFinite(options.maxChars) ? Math.max(200, Math.min(8000, Math.floor(options.maxChars))) : 1200;
+  const client = normalizeConversationHistory(clientHistory, { maxChars, maxMessages: options.maxMessages || 24 });
   if (!client.length) return saved;
   if (!saved.length) return client;
   const key = (entry) => `${entry?.role || ""}\n${String(entry?.content || "").trim().slice(0, 1200)}`;
@@ -67,7 +70,33 @@ export function mergeConversationHistory(savedHistory, clientHistory) {
   const lastSavedKey = key(saved[saved.length - 1]);
   const lastSavedInClient = client.findLastIndex((entry) => key(entry) === lastSavedKey);
   if (lastSavedInClient >= 0) return [...saved, ...client.slice(lastSavedInClient + 1)];
+  if (options.appendUnmatched && saved.length >= 24) {
+    const existingKeys = new Set(saved.map(key));
+    const additions = client.filter((entry) => !existingKeys.has(key(entry)));
+    return additions.length ? [...saved, ...additions] : saved;
+  }
   return saved.length < 24 ? client : saved;
+}
+
+/** Build a compact deterministic rolling summary of older conversation turns so long chats retain early questions. */
+export function buildRollingConversationSummary(messages, maxChars = 1400) {
+  if (!Array.isArray(messages) || messages.length <= 24) return "";
+  const older = messages.slice(0, -24);
+  if (!older.length) return "";
+  const lines = [];
+  for (let i = 0; i < older.length; i++) {
+    const m = older[i];
+    if (!m || !["user", "assistant"].includes(m.role)) continue;
+    const text = String(m.content || m.text || "").replace(/\s+/g, " ").trim();
+    if (!text) continue;
+    const label = m.role === "user" ? "User" : "Assistant";
+    const snippet = text.length > 140 ? `${text.slice(0, 137)}...` : text;
+    lines.push(`- ${label}: ${snippet}`);
+  }
+  if (!lines.length) return "";
+  // Keep earliest 4 lines + latest lines so opening context & recent older turns are both preserved
+  const kept = lines.length <= 16 ? lines : [...lines.slice(0, 4), "- ...", ...lines.slice(-11)];
+  return `Earlier conversation summary (${older.length} older messages):\n${kept.join("\n")}`.slice(0, maxChars);
 }
 
 // Cloudflare isolates may process concurrent requests for the same account.

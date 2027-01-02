@@ -253,6 +253,7 @@ import {
   rankMemoriesForQuery,
   normalizeConversationHistory,
   mergeConversationHistory,
+  buildRollingConversationSummary,
   selectExplicitMemoryVectorHits,
   extractFactsWithLLMBackground,
   handleMemorySettingsGet,
@@ -3717,16 +3718,35 @@ function smartContextWindow(messages, maxMessages) {
   const max = maxMessages || 25;
   if (messages.length <= max)
     return messages;
-  const scored = messages.map((m, i) => ({ ...m, importance: m.importance || calculateImportance(m.user), index: i }));
-  const keep = scored.slice(-8);
-  const rest = scored.slice(0, -8).sort((a, b) => b.importance - a.importance);
-  const important = rest.slice(0, max - 8);
-  const indices = new Set([...keep, ...important].map((m) => m.index));
+  const firstTwo = messages.slice(0, 2).map((m, i) => ({ index: i }));
+  const keepLast = Math.min(12, Math.max(0, max - firstTwo.length));
+  const tailStart = Math.max(firstTwo.length, messages.length - keepLast);
+  const keep = messages.slice(tailStart).map((m, i) => ({ index: tailStart + i }));
+  const middle = messages
+    .slice(firstTwo.length, tailStart)
+    .map((m, i) => ({ ...m, importance: m.importance || calculateImportance(m.user), index: firstTwo.length + i }))
+    .sort((a, b) => b.importance - a.importance);
+  const remainingSlots = Math.max(0, max - firstTwo.length - keep.length);
+  const important = middle.slice(0, remainingSlots);
+  const indices = new Set([...firstTwo, ...important, ...keep].map((m) => m.index));
   return messages.filter((_, i) => indices.has(i));
 }
 __name(smartContextWindow, "smartContextWindow");
 __name2(smartContextWindow, "smartContextWindow");
 __name22(smartContextWindow, "smartContextWindow");
+function resolveStableSessionId(userId, conversationId, requestedSessionId, isTemp = false) {
+  if (isTemp) return requestedSessionId || generateId();
+  if (requestedSessionId && String(requestedSessionId).trim() && String(requestedSessionId).trim() !== "default") {
+    return String(requestedSessionId).trim();
+  }
+  const uid = String(userId || "").trim();
+  if (uid && uid !== "anonymous") {
+    const cid = String(conversationId || "").trim();
+    return cid ? `u:${uid}|c:${cid}` : `u:${uid}|default`;
+  }
+  return generateId();
+}
+__name(resolveStableSessionId, "resolveStableSessionId");
 async function getSession(env2, ip, userId, sessionId) {
   const stableKey = "session:" + userId + "|" + sessionId;
   const legacyKey = "session:" + ip + "|" + userId + "|" + sessionId;
@@ -3736,18 +3756,24 @@ async function getSession(env2, ip, userId, sessionId) {
     if (!session)
       session = { messages: [], lastCode: null, lastImage: null, lastImageDesc: null, lastAccess: Date.now(), messageCount: 0 };
     session.lastAccess = Date.now();
+    session._loadedOk = true;
     return session;
   } catch (e) {
-    return { messages: [], lastCode: null, lastImage: null, lastImageDesc: null, lastAccess: Date.now(), messageCount: 0 };
+    console.error("[getSession] KV read failed:", stableKey, e && e.message ? e.message : e);
+    return { messages: [], lastCode: null, lastImage: null, lastImageDesc: null, lastAccess: Date.now(), messageCount: 0, _loadedOk: false };
   }
 }
 __name(getSession, "getSession");
 __name2(getSession, "getSession");
 __name22(getSession, "getSession");
 async function saveSession(env2, ip, userId, sessionId, session) {
+  const key = "session:" + userId + "|" + sessionId;
   try {
-    await env2.KV.put("session:" + userId + "|" + sessionId, JSON.stringify(session), { expirationTtl: Math.floor(CONFIG.SESSION_TIMEOUT / 1e3) });
+    await env2.KV.put(key, JSON.stringify(session), { expirationTtl: Math.floor(CONFIG.SESSION_TIMEOUT / 1e3) });
+    return { ok: true };
   } catch (e) {
+    console.error("[saveSession] KV write failed:", key, e && e.message ? e.message : e);
+    return { ok: false, error: e && e.message ? e.message : String(e) };
   }
 }
 __name(saveSession, "saveSession");
@@ -9826,215 +9852,514 @@ var VOICE_CONFIG = {
     voices: {
       hindi: {
         elevenlabs: "EXAVITQu4vr4xnSDxMaL",
-        cartesia: "faf0731e-dfb9-4cfc-8119-259a79b27e12"
+        elevenlabs_male: "pNInz6obpgDQGcFmaJgB",
+        cartesia: "faf0731e-dfb9-4cfc-8119-259a79b27e12",
+        cartesia_male: "a0e99841-438c-4a64-b679-ae501e7d6091"
       },
       english: {
         elevenlabs: "EXAVITQu4vr4xnSDxMaL",
-        cartesia: "faf0731e-dfb9-4cfc-8119-259a79b27e12"
+        elevenlabs_male: "pNInz6obpgDQGcFmaJgB",
+        cartesia: "faf0731e-dfb9-4cfc-8119-259a79b27e12",
+        cartesia_male: "a0e99841-438c-4a64-b679-ae501e7d6091"
       }
     }
   }
 };
+var VOICE_STYLE_RULES = [
+  "You are on a calm, natural phone call with the user.",
+  "Reply in the exact same language as the user (Hindi in Devanagari, English in Roman, or natural Hinglish).",
+  "Start directly with the answer in 2 to 4 short spoken sentences using natural contractions.",
+  "No markdown, no bullet lists, no headings, no emojis, and no long wind-ups unless explicitly asked.",
+  "For big code blocks, tables, or documents, keep the full output in your reply and briefly tell the user it is ready on screen.",
+  "For numbers, dates, names, and sums, verify before speaking and state them clearly.",
+  "For external write/send/delete/buy actions, state in one short sentence what you are about to do and ask for verbal confirmation first."
+].join(" ");
+function stripTextForTts(text) {
+  return String(text || "")
+    .replace(/```[\s\S]*?```/g, " Code is ready on your screen. ")
+    .replace(/\|[^\n]+\|\n?/g, " ")
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(/[*_#~`>|•◦▪▸►✓✔✖✕⚡🔥💡🚀🎯✅❌⚠️]/g, " ")
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/\[\d+\]/g, "")
+    .replace(/^\s*[-*+]\s+/gm, "")
+    .replace(/^\s*\d+[.)]\s+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 1200);
+}
+__name(stripTextForTts, "stripTextForTts");
+function splitIntoSentences(text) {
+  const cleaned = stripTextForTts(text);
+  if (!cleaned) return [];
+  const rawParts = cleaned
+    .split(/(?<=[।.?!\n])\s+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const merged = [];
+  let buf = "";
+  for (const part of rawParts) {
+    if (!buf) buf = part;
+    else if (buf.length < 25) buf = `${buf} ${part}`;
+    else {
+      merged.push(buf);
+      buf = part;
+    }
+  }
+  if (buf) merged.push(buf);
+  return merged.slice(0, 8);
+}
+__name(splitIntoSentences, "splitIntoSentences");
+function summarizeForSpeech(fullReply, language = "en") {
+  const raw = String(fullReply || "").trim();
+  if (!raw) return "";
+  const isHi = language === "hi" || /[\u0900-\u097F]/.test(raw);
+  const hasCode = /```[\s\S]*?```/.test(raw);
+  const hasTable = /\|[^\n]+\|\s*\n\s*\|[\s:|-]+\|/.test(raw);
+  const wordCount = raw.split(/\s+/).filter(Boolean).length;
+  if (hasCode) {
+    return isHi
+      ? "मैंने पूरा कोड तैयार करके स्क्रीन पर दिखा दिया है। आप इसे सीधे देख और कॉपी कर सकते हैं।"
+      : "I've prepared the full code and placed it on your screen so you can review and run it.";
+  }
+  if (hasTable || wordCount > 150) {
+    const firstSentence = stripTextForTts(raw).split(/(?<=[।.?!])\s+/).find((s) => s.length > 15) || "";
+    const lead = firstSentence ? firstSentence.slice(0, 180) + " " : "";
+    return isHi
+      ? `${lead}पूरी डिटेल आपकी स्क्रीन पर है।`
+      : `${lead}I've put the full details on your screen.`;
+  }
+  return stripTextForTts(raw);
+}
+__name(summarizeForSpeech, "summarizeForSpeech");
+function detectVoiceControlIntent(transcript) {
+  const t = String(transcript || "").trim();
+  const low = t.toLowerCase();
+  if (!t || t.length < 2) return { type: "clarify", reply: "Sorry, I didn't catch that. Could you repeat it once?" };
+  if (/\b(heart attack|chest pain|not breathing|bleeding badly|unconscious|stroke|choking|poison|suicide|kill myself|hurt myself|house on fire|accident|emergency|call ambulance|bachao|jaan khatre|bahut khoon|behosh|saans nahi)\b/i.test(low)) {
+    const isHi = /[\u0900-\u097F]|\b(bachao|khoon|behosh|saans)\b/i.test(t);
+    return {
+      type: "emergency",
+      reply: isHi
+        ? "तुरंत इमरजेंसी नंबर 112 या एम्बुलेंस 108 पर कॉल करें। व्यक्ति को सुरक्षित और शांत जगह पर रखें, जब तक मदद न आ जाए साथ रहें, और कोई भी खतरा हो तो तुरंत दूर हट जाएं।"
+        : "Call emergency services immediately at 112 (or 108 for an ambulance in India, 911 in the US). Stay calm, keep the person safe and still, do not move them if injured unless there is immediate danger, and stay on the line with the dispatcher."
+    };
+  }
+  if (/\b(be quiet|stop talking|just listen|shutup|chup raho|shant raho)\b/i.test(low)) {
+    const m = low.match(/(\d+)\s*(min|minute|minutes|sec|second)/i);
+    const minutes = m ? Math.max(1, Math.min(30, parseInt(m[1], 10))) : 5;
+    return { type: "quiet", minutes, reply: `Okay, I'll stay quiet for ${minutes} minutes and just listen.` };
+  }
+  if (/\b(just show(?: me)? (?:the )?text|text only|stop speaking|sirf text|likh ke batao)\b/i.test(low)) {
+    return { type: "output_mode", textOnly: true, reply: "Sure, I'll show replies as text only until you ask me to speak again." };
+  }
+  if (/\b(speak again|turn voice back on|bol kar batao|voice on)\b/i.test(low)) {
+    return { type: "output_mode", textOnly: false, reply: "Voice output is back on." };
+  }
+  if (/\b(talk in english|switch to english|english me bolo|speak english)\b/i.test(low)) {
+    return { type: "language", lang: "en", reply: "Okay, I'll speak in English now." };
+  }
+  if (/\b(talk in hindi|switch to hindi|hindi me bolo|speak hindi|हिन्दी में बोलो|हिंदी में बोलो)\b/i.test(low)) {
+    return { type: "language", lang: "hi", reply: "ठीक है, अब मैं हिंदी में बात करूँगा।" };
+  }
+  // Hang up ONLY on explicit goodbye/end-call, never on bare "thanks"
+  if (/\b(goodbye|good bye|bye bye|bye|end call|hang up|call kaato|band karo call|alvida)\b/i.test(low) && !/\b(but|and|what|how|can you)\b/i.test(low)) {
+    return { type: "hangup", reply: "Take care! I've saved our conversation. Talk soon." };
+  }
+  if (/\b(read (?:this|it|that|the message|the doc|the file) aloud|padh ke sunao)\b/i.test(low)) {
+    return { type: "read_aloud" };
+  }
+  return { type: "normal" };
+}
+__name(detectVoiceControlIntent, "detectVoiceControlIntent");
 async function divineVoiceToText(audioBlob, language) {
-  const key = getNextKey("groq");
-  if (!key) {
-    console.log("\u274C No Groq key available");
-    return { success: false, error: "Voice recognition service unavailable" };
+  const t0 = Date.now();
+  if (!audioBlob || Number(audioBlob.size || 0) < 450) {
+    return { success: false, code: "EMPTY_AUDIO", error: "Audio clip was too short. Please speak a little longer.", sttMs: 0 };
   }
-  try {
-    let filename = "audio.webm";
-    if (audioBlob.type === "audio/mpeg" || audioBlob.type === "audio/mp3") {
-      filename = "audio.mp3";
-    } else if (audioBlob.type === "audio/wav") {
-      filename = "audio.wav";
+  const reqLang = String(language || "auto").trim().toLowerCase();
+  const useLang = reqLang === "hi" ? "hi" : reqLang === "en" ? "en" : "";
+  let filename = "audio.webm";
+  if (audioBlob.type === "audio/mpeg" || audioBlob.type === "audio/mp3") filename = "audio.mp3";
+  else if (audioBlob.type === "audio/wav") filename = "audio.wav";
+  else if (audioBlob.type && audioBlob.type.includes("mp4")) filename = "audio.m4a";
+  else if (audioBlob.type && audioBlob.type.includes("ogg")) filename = "audio.ogg";
+
+  const attempted = new Set();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const key = getNextKey("groq");
+    if (!key || attempted.has(key)) break;
+    attempted.add(key);
+    try {
+      console.log(`[voice_stt] attempt=${attempt + 1} lang=${useLang || "auto"} type=${audioBlob.type} size=${audioBlob.size}`);
+      const formData = new FormData();
+      formData.append("file", audioBlob, filename);
+      formData.append("model", "whisper-large-v3-turbo");
+      if (useLang) formData.append("language", useLang);
+      formData.append("prompt", "Namaste! Aaj mujhe weather, code, aur AI news ke baare mein बताइए। Natural Hinglish speech with English in Roman letters and Hindi in Devanagari.");
+      formData.append("response_format", "json");
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8e3);
+      const response = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
+        method: "POST",
+        headers: { "Authorization": "Bearer " + key },
+        body: formData,
+        signal: controller.signal
+      });
+      clearTimeout(timeout);
+      if (response.ok) {
+        const data = await response.json();
+        const text = String(data.text || "").trim();
+        const sttMs = Date.now() - t0;
+        const detected = /[\u0900-\u097F]/.test(text) ? "hi" : (useLang || "en");
+        console.log(`[voice_stt] ok stt_ms=${sttMs} len=${text.length} detected=${detected}`);
+        return { success: true, text, language: detected, duration: data.duration, sttMs };
+      }
+      const errorText = await response.text().catch(() => "");
+      console.error(`[voice_stt] groq_err status=${response.status} body=${errorText.slice(0, 120)}`);
+      if (response.status === 429 || response.status >= 500) markKeyFailed("groq", key, 60);
+    } catch (error) {
+      console.error(`[voice_stt] attempt=${attempt + 1} err=${error.message}`);
+      markKeyFailed("groq", key, 30);
     }
-    console.log(`\u{1F3A4} Transcribing: language=${language}, type=${audioBlob.type}, size=${audioBlob.size}`);
-    const formData = new FormData();
-    formData.append("file", audioBlob, filename);
-    formData.append("model", "whisper-large-v3-turbo");
-    formData.append("language", language === "hi" ? "hi" : "en");
-    formData.append("response_format", "json");
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 2e4);
-    const response = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
-      method: "POST",
-      headers: { "Authorization": "Bearer " + key },
-      body: formData,
-      signal: controller.signal
-    });
-    clearTimeout(timeout);
-    if (response.ok) {
-      const data = await response.json();
-      console.log(`\u2705 Transcription: "${data.text}"`);
-      return {
-        success: true,
-        text: data.text,
-        language: language || "en",
-        duration: data.duration
-      };
-    } else {
-      const errorText = await response.text();
-      console.log(`\u274C Groq failed: ${response.status} - ${errorText}`);
-      if (response.status === 429)
-        markKeyFailed("groq", key, 60);
-      return { success: false, error: `Transcription failed: ${response.status}` };
-    }
-  } catch (error) {
-    console.log("\u274C Transcription error:", error.message);
-    return { success: false, error: error.message };
   }
+  return { success: false, error: "Voice recognition service timed out or unavailable", sttMs: Date.now() - t0 };
 }
 __name(divineVoiceToText, "divineVoiceToText");
 __name2(divineVoiceToText, "divineVoiceToText");
 __name22(divineVoiceToText, "divineVoiceToText");
-async function divineTextToVoice(text, language) {
-  const isHindi = language === "hi" || /[\u0900-\u097F]/.test(text);
-  const cleanText = text.substring(0, 2e3).replace(/[*_#~`>|]/g, "");
+async function divineTextToVoice(text, language, opts = {}) {
+  const isHindi = language === "hi" || /[\u0900-\u097F]/.test(String(text || ""));
+  const cleanText = stripTextForTts(text);
+  if (!cleanText) return { success: false, error: "Empty speech text" };
   const voiceLang = isHindi ? "hindi" : "english";
-  console.log(`\u{1F50A} TTS: ${voiceLang}`);
+  const wantMale = opts.voiceGender === "male" || String(opts.voiceId || "").includes("male");
+  const speedNum = Math.min(1.4, Math.max(0.75, Number(opts.speed) || 1.0));
+  const t0 = Date.now();
+  const isCooldown = (k, provider) => {
+    const u1 = FAILED_KEYS.get(k);
+    const u2 = FAILED_KEYS.get(`${provider}:${k}`);
+    const now = Date.now();
+    return Boolean((u1 && now < u1) || (u2 && now < u2));
+  };
+
+  // 1) ElevenLabs multilingual flash streaming (fast + Hindi & Hinglish accurate)
   const elevenKeys = CONFIG.TTS_KEYS?.elevenlabs || [];
   for (let i = 0; i < elevenKeys.length; i++) {
     const key = elevenKeys[i]?.trim();
-    if (!key)
-      continue;
-    const elevenFailedUntil = FAILED_KEYS.get(key);
-    if (elevenFailedUntil && Date.now() < elevenFailedUntil)
-      continue;
+    if (!key || isCooldown(key, "elevenlabs")) continue;
     try {
-      const voiceId = VOICE_CONFIG.synthesis.voices[voiceLang]?.elevenlabs;
-      if (!voiceId)
-        continue;
+      const customId = opts.elevenlabsVoiceId || (opts.voiceId && /^[A-Za-z0-9]{15,}$/.test(opts.voiceId) ? opts.voiceId : null);
+      const voiceId = customId || (wantMale ? VOICE_CONFIG.synthesis.voices[voiceLang]?.elevenlabs_male : VOICE_CONFIG.synthesis.voices[voiceLang]?.elevenlabs);
+      if (!voiceId) continue;
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 8e3);
-      const response = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}`, {
+      const timeout = setTimeout(() => controller.abort(), 4e3);
+      const response = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}/stream?output_format=mp3_22050_32&optimize_streaming_latency=3`, {
         method: "POST",
-        headers: {
-          "xi-api-key": key,
-          "Content-Type": "application/json",
-          "Accept": "audio/mpeg"
-        },
+        headers: { "xi-api-key": key, "Content-Type": "application/json", "Accept": "audio/mpeg" },
         body: JSON.stringify({
           text: cleanText,
-          model_id: "eleven_flash_v2",
-          voice_settings: { stability: 0.3, similarity_boost: 0.7 }
+          model_id: "eleven_flash_v2_5",
+          voice_settings: { stability: 0.35, similarity_boost: 0.72, speed: speedNum }
         }),
         signal: controller.signal
       });
       clearTimeout(timeout);
       if (response.ok) {
         const audio = await response.arrayBuffer();
-        if (audio.byteLength > 500) {
-          console.log("\u2705 ElevenLabs Success!");
-          return { success: true, audio, type: "audio/mpeg", provider: "ElevenLabs", voice: isHindi ? "Riya" : "Sarah", quality: "good" };
+        if (audio.byteLength > 300) {
+          console.log(`[voice_tts] provider=ElevenLabs lang=${voiceLang} ms=${Date.now() - t0} bytes=${audio.byteLength}`);
+          return { success: true, audio, type: "audio/mpeg", provider: "ElevenLabs", voice: wantMale ? "Adam" : "Sarah", quality: "studio" };
         }
-      } else if (response.status === 429) {
-        markKeyFailed("elevenlabs", key, 60);
+      } else {
+        console.error(`[voice_tts] ElevenLabs status=${response.status}`);
+        if (response.status === 401 || response.status === 429 || response.status >= 500) {
+          markKeyFailed("elevenlabs", key, 60);
+          FAILED_KEYS.set(`elevenlabs:${key}`, Date.now() + 60e3);
+        }
       }
     } catch (e) {
-      console.log(`\u26A0\uFE0F ElevenLabs error:`, e.message);
+      console.error(`[voice_tts] ElevenLabs err=${e.message}`);
+      FAILED_KEYS.set(`elevenlabs:${key}`, Date.now() + 60e3);
     }
   }
-  const cartesiaKeys = CONFIG.TTS_KEYS?.cartesia;
-  if (cartesiaKeys?.length) {
-    for (let i = 0; i < cartesiaKeys.length; i++) {
-      try {
-        const currentKey = cartesiaKeys[i]?.trim();
-        if (!currentKey)
-          continue;
-        const failedUntil = FAILED_KEYS.get(currentKey);
-        if (failedUntil && Date.now() < failedUntil)
-          continue;
-        const voiceId = VOICE_CONFIG.synthesis.voices[voiceLang]?.cartesia;
-        if (!voiceId)
-          continue;
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 25e3);
-        const response = await fetch("https://api.cartesia.ai/tts/bytes", {
-          method: "POST",
-          headers: {
-            "X-API-Key": currentKey,
-            "Cartesia-Version": "2024-06-10",
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify({
-            model_id: "sonic-3.5",
-            transcript: cleanText,
-            voice: { mode: "id", id: voiceId },
-            output_format: { container: "wav", encoding: "pcm_s16le", sample_rate: 44100 }
-          }),
-          signal: controller.signal
-        });
-        clearTimeout(timeout);
-        if (response.ok) {
-          console.log("\u2705 Cartesia Success!");
-          return { success: true, audio: await response.arrayBuffer(), type: "audio/wav", provider: "Cartesia", voice: "Riya", quality: "studio" };
-        } else if (response.status === 429) {
+
+  // 2) Cartesia streaming-sized MP3 22050Hz (4s timeout)
+  const cartesiaKeys = CONFIG.TTS_KEYS?.cartesia || [];
+  for (let i = 0; i < cartesiaKeys.length; i++) {
+    const currentKey = cartesiaKeys[i]?.trim();
+    if (!currentKey || isCooldown(currentKey, "cartesia")) continue;
+    try {
+      const voiceId = wantMale ? VOICE_CONFIG.synthesis.voices[voiceLang]?.cartesia_male : VOICE_CONFIG.synthesis.voices[voiceLang]?.cartesia;
+      if (!voiceId) continue;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 4e3);
+      const response = await fetch("https://api.cartesia.ai/tts/bytes", {
+        method: "POST",
+        headers: { "X-API-Key": currentKey, "Cartesia-Version": "2024-06-10", "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model_id: "sonic-3.5",
+          transcript: cleanText,
+          voice: { mode: "id", id: voiceId },
+          output_format: { container: "mp3", bit_rate: 64000, sample_rate: 22050 }
+        }),
+        signal: controller.signal
+      });
+      clearTimeout(timeout);
+      if (response.ok) {
+        const audio = await response.arrayBuffer();
+        if (audio.byteLength > 300) {
+          console.log(`[voice_tts] provider=Cartesia lang=${voiceLang} ms=${Date.now() - t0} bytes=${audio.byteLength}`);
+          return { success: true, audio, type: "audio/mpeg", provider: "Cartesia", voice: wantMale ? "Barbershop" : "Riya", quality: "studio" };
+        }
+      } else {
+        console.error(`[voice_tts] Cartesia status=${response.status}`);
+        if (response.status === 401 || response.status === 429 || response.status >= 500) {
           markKeyFailed("cartesia", currentKey, 60);
+          FAILED_KEYS.set(`cartesia:${currentKey}`, Date.now() + 60e3);
         }
-      } catch (e) {
-        console.log(`\u26A0\uFE0F Cartesia error:`, e.message);
       }
+    } catch (e) {
+      console.error(`[voice_tts] Cartesia err=${e.message}`);
+      FAILED_KEYS.set(`cartesia:${currentKey}`, Date.now() + 60e3);
     }
   }
-  const geminiResult = await geminiNativeTTS(cleanText, language);
-  if (geminiResult && geminiResult.success) {
-    console.log("\u2705 Gemini 3.1 Flash TTS Success!");
-    return geminiResult;
-  }
-  const dgKeys = CONFIG.TTS_KEYS?.deepgram;
-  if (dgKeys?.length) {
-    for (let i = 0; i < dgKeys.length; i++) {
-      try {
-        const currentKey = dgKeys[i]?.trim();
-        if (!currentKey)
-          continue;
-        const failedUntil = FAILED_KEYS.get(currentKey);
-        if (failedUntil && Date.now() < failedUntil)
-          continue;
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 25e3);
-        const response = await fetch("https://api.deepgram.com/v1/speak", {
-          method: "POST",
-          headers: { "Authorization": "Token " + currentKey, "Content-Type": "application/json" },
-          body: JSON.stringify({ text: cleanText }),
-          signal: controller.signal
-        });
-        clearTimeout(timeout);
-        if (response.ok) {
-          console.log("\u2705 Deepgram Success!");
-          return { success: true, audio: await response.arrayBuffer(), type: "audio/mpeg", provider: "Deepgram", voice: "Auto", quality: "good" };
-        } else if (response.status === 429) {
+
+  // 3) Deepgram Aura (4s timeout)
+  const dgKeys = CONFIG.TTS_KEYS?.deepgram || [];
+  for (let i = 0; i < dgKeys.length; i++) {
+    const currentKey = dgKeys[i]?.trim();
+    if (!currentKey || isCooldown(currentKey, "deepgram")) continue;
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 4e3);
+      const model = wantMale ? "aura-orion-en" : "aura-asteria-en";
+      const response = await fetch(`https://api.deepgram.com/v1/speak?model=${model}`, {
+        method: "POST",
+        headers: { "Authorization": "Token " + currentKey, "Content-Type": "application/json" },
+        body: JSON.stringify({ text: cleanText }),
+        signal: controller.signal
+      });
+      clearTimeout(timeout);
+      if (response.ok) {
+        const audio = await response.arrayBuffer();
+        if (audio.byteLength > 300) {
+          console.log(`[voice_tts] provider=Deepgram ms=${Date.now() - t0} bytes=${audio.byteLength}`);
+          return { success: true, audio, type: "audio/mpeg", provider: "Deepgram", voice: wantMale ? "Orion" : "Asteria", quality: "good" };
+        }
+      } else {
+        console.error(`[voice_tts] Deepgram status=${response.status}`);
+        if (response.status === 401 || response.status === 429 || response.status >= 500) {
           markKeyFailed("deepgram", currentKey, 60);
+          FAILED_KEYS.set(`deepgram:${currentKey}`, Date.now() + 60e3);
         }
-      } catch (e) {
-        console.log(`\u26A0\uFE0F Deepgram error:`, e.message);
       }
+    } catch (e) {
+      console.error(`[voice_tts] Deepgram err=${e.message}`);
+      FAILED_KEYS.set(`deepgram:${currentKey}`, Date.now() + 60e3);
     }
   }
-  try {
-    const langCode = isHindi ? "hi" : "en";
-    const url = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${langCode}&q=${encodeURIComponent(cleanText.substring(0, 200))}`;
-    const response = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0" } });
-    if (response.ok) {
-      const buffer = await response.arrayBuffer();
-      if (buffer.byteLength > 500) {
-        console.log("\u2705 Google TTS Success!");
-        return { success: true, audio: buffer, type: "audio/mpeg", provider: "Google TTS", voice: "Default", quality: "good" };
-      }
-    }
-  } catch (e) {
-    console.log("\u26A0\uFE0F Google TTS error:", e.message);
-  }
-  return { success: false, error: "All TTS providers failed" };
+  return { success: false, error: "All fast TTS providers failed" };
 }
 __name(divineTextToVoice, "divineTextToVoice");
 __name2(divineTextToVoice, "divineTextToVoice");
 __name22(divineTextToVoice, "divineTextToVoice");
+function arrayBufferToBase64(buf) {
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+async function handleVoiceStream(request, env2, auth, sessionId, ctx) {
+  const tStart = Date.now();
+  const enc = new TextEncoder();
+  const { readable, writable } = new TransformStream();
+  const writer = writable.getWriter();
+  const emit = async (obj) => {
+    try { await writer.write(enc.encode(JSON.stringify(obj) + "\n")); } catch {}
+  };
+
+  let formData;
+  try {
+    formData = await request.formData();
+  } catch {
+    return new Response(JSON.stringify({ error: "Invalid multipart form data" }), { status: 400, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+  }
+  const audioFile = formData.get("audio");
+  const reqLang = String(formData.get("language") || "auto");
+  const voiceGender = String(formData.get("voiceGender") || "female");
+  const speed = Math.min(1.4, Math.max(0.75, Number(formData.get("speed")) || 1.0));
+  const textOnly = formData.get("textOnly") === "1" || formData.get("textOnly") === "true";
+  const incomingConvId = String(formData.get("conversationId") || "").trim() || null;
+  let clientHistory = [];
+  try {
+    const rawH = formData.get("history");
+    if (rawH) clientHistory = JSON.parse(String(rawH));
+  } catch {}
+  if (!audioFile) {
+    return new Response(JSON.stringify({ error: "No audio file provided" }), { status: 400, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } });
+  }
+
+  const userId = auth.userId || "anonymous";
+  const stableSess = resolveStableSessionId(userId, incomingConvId, sessionId, false);
+  const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+
+  const job = (async () => {
+    try {
+      const voiceLimit = await checkUsageLimit2026(env2, userId, "voice");
+      if (!voiceLimit.allowed) {
+        await emit({ type: "error", code: "VOICE_LIMIT", error: voiceLimit.upgradeMessage || "Daily voice limit reached" });
+        return;
+      }
+      const stt = await divineVoiceToText(audioFile, reqLang);
+      if (!stt.success) {
+        await emit({ type: "error", code: stt.code || "STT_FAILED", error: stt.error });
+        return;
+      }
+      const transcript = stt.text;
+      const activeLang = reqLang === "auto" ? (stt.language || "en") : reqLang;
+      await emit({ type: "transcript", text: transcript, language: activeLang, sttMs: stt.sttMs });
+
+      const ctrl = detectVoiceControlIntent(transcript);
+      if (ctrl.type !== "normal" && ctrl.type !== "read_aloud") {
+        await emit({ type: "meta", conversationId: incomingConvId, toolsUsed: [], control: ctrl, fullReply: ctrl.reply, spokenReply: ctrl.reply, llmMs: 0 });
+        if (!textOnly && ctrl.reply) {
+          const tts = await divineTextToVoice(ctrl.reply, activeLang, { voiceGender, speed });
+          if (tts.success) {
+            await emit({ type: "audio", index: 0, mime: tts.type, provider: tts.provider, voice: tts.voice, data: arrayBufferToBase64(tts.audio) });
+          }
+        }
+        await emit({ type: "done", timings: { sttMs: stt.sttMs, llmMs: 0, ttsFirstByteMs: 0, totalMs: Date.now() - tStart }, fallbackTts: textOnly ? false : true });
+        return;
+      }
+
+      // Reuse full chat tool pipeline (web search, skills, MCP, memory, PDF/file creation, reminders) with 12s timeout fallback
+      const tLlm = Date.now();
+      let fullReply = "";
+      let convIdOut = incomingConvId;
+      let toolsUsed = [];
+      let requiresConfirmation = false;
+      try {
+        const syntheticBody = {
+          action: "chat",
+          message: `[VOICE CALL MODE — ${VOICE_STYLE_RULES}]\n${transcript}`,
+          conversationId: incomingConvId || undefined,
+          conversationHistory: clientHistory,
+          targetLanguage: activeLang,
+          stream: false,
+          maxTokens: 220,
+          autoRoute: true
+        };
+        const syntheticReq = new Request(request.url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Session-ID": stableSess,
+            "X-Target-Language": activeLang,
+            "CF-Connecting-IP": ip
+          },
+          body: JSON.stringify(syntheticBody)
+        });
+        const chatRes = await Promise.race([
+          handleAction(env2, syntheticReq, auth, "chat", syntheticBody, { sessionId: stableSess, ip }, ctx),
+          new Promise((_, rej) => setTimeout(() => rej(new Error("voice_chat_timeout")), 12000))
+        ]);
+        if (chatRes && chatRes.ok) {
+          const data = await chatRes.json().catch(() => null);
+          if (data && (data.response || data.reply)) {
+            fullReply = String(data.response || data.reply || "").trim();
+            convIdOut = data.conversationId || convIdOut;
+            if (Array.isArray(data.toolsUsed)) toolsUsed = data.toolsUsed;
+            else if (data.intent) toolsUsed = [data.intent];
+            requiresConfirmation = Boolean(data.requiresConfirmation || data.pendingAction);
+          }
+        }
+      } catch (toolErr) {
+        console.error("[voice_stream] tool pipeline fallback:", toolErr && toolErr.message);
+      }
+
+      if (!fullReply) {
+        const userPremium = await checkPremium(env2, userId);
+        const context = await buildContext(env2, ip, userId, stableSess, transcript);
+        const fallbackRes = await quantumResponse(env2, transcript, context + "\n\n" + VOICE_STYLE_RULES, {}, {
+          isPremium: userPremium,
+          userId,
+          targetLanguage: activeLang,
+          maxTokens: 180
+        });
+        fullReply = String(fallbackRes?.response || "").trim();
+        await addMessage(env2, ip, userId, stableSess, transcript, fullReply);
+      }
+
+      const llmMs = Date.now() - tLlm;
+      const spokenReply = summarizeForSpeech(fullReply, activeLang);
+      await emit({
+        type: "meta",
+        conversationId: convIdOut,
+        toolsUsed,
+        requiresConfirmation,
+        control: ctrl,
+        fullReply,
+        spokenReply,
+        llmMs
+      });
+
+      let ttsFirstByteMs = 0;
+      let anyAudioOk = false;
+      if (!textOnly && spokenReply) {
+        const sentences = splitIntoSentences(spokenReply);
+        const ttsPromises = sentences.map((s) => divineTextToVoice(s, activeLang, { voiceGender, speed }));
+        const tTts = Date.now();
+        for (let i = 0; i < ttsPromises.length; i++) {
+          const tts = await ttsPromises[i];
+          if (tts && tts.success) {
+            if (!ttsFirstByteMs) ttsFirstByteMs = Date.now() - tTts;
+            anyAudioOk = true;
+            await emit({
+              type: "audio",
+              index: i,
+              mime: tts.type,
+              provider: tts.provider,
+              voice: tts.voice,
+              data: arrayBufferToBase64(tts.audio)
+            });
+          }
+        }
+      }
+      const totalMs = Date.now() - tStart;
+      console.log(`[voice_timing] stt_ms=${stt.sttMs} llm_ms=${llmMs} tts_first_byte_ms=${ttsFirstByteMs} total_ms=${totalMs} audio_ok=${anyAudioOk}`);
+      await emit({
+        type: "done",
+        timings: { sttMs: stt.sttMs, llmMs, ttsFirstByteMs, totalMs },
+        fallbackTts: !textOnly && !anyAudioOk
+      });
+    } catch (err) {
+      console.error("[voice_stream] fatal:", err && err.message);
+      await emit({ type: "error", error: err && err.message ? err.message : "Voice stream failed" });
+    } finally {
+      try { await writer.close(); } catch {}
+    }
+  })();
+  if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(job);
+
+  return new Response(readable, {
+    headers: {
+      ...CORS_HEADERS,
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Cache-Control": "no-cache"
+    }
+  });
+}
+__name(handleVoiceStream, "handleVoiceStream");
 async function handleVoiceChatSupreme(request, env2, userId, sessionId) {
   try {
     const formData = await request.formData();
     const audioFile = formData.get("audio");
-    const language = formData.get("language") || "en";
+    const language = formData.get("language") || "auto";
     if (!audioFile) {
       return new Response(JSON.stringify({ error: "No audio file provided" }), {
         status: 400,
@@ -10057,17 +10382,18 @@ async function handleVoiceChatSupreme(request, env2, userId, sessionId) {
     }
     const ip = request.headers.get("CF-Connecting-IP") || "unknown";
     const userPremium = await checkPremium(env2, userId);
+    const activeLang = language === "auto" ? (transcript.language || "en") : language;
     const context = await buildContext(env2, ip, userId, sessionId, transcript.text);
-    const aiResult = await quantumResponse(env2, transcript.text, context, {}, {
+    const aiResult = await quantumResponse(env2, transcript.text, context + "\n\n" + VOICE_STYLE_RULES, {}, {
       isPremium: userPremium,
       userId,
-      targetLanguage: language
+      targetLanguage: activeLang,
+      maxTokens: 180
     });
     await addMessage(env2, ip, userId, sessionId, transcript.text, aiResult.response);
     await updateDailyStat(env2, "messages");
-    console.log(`\u{1F50A} TTS Provider Check: Calling divineTextToVoice for response length ${aiResult.response.length}`);
-    const voice = await divineTextToVoice(aiResult.response, language);
-    console.log(`\u{1F50A} TTS Result: success=${voice.success}, provider=${voice.provider || "none"}, error=${voice.error || "none"}`);
+    const spoken = summarizeForSpeech(aiResult.response, activeLang);
+    const voice = await divineTextToVoice(spoken, activeLang);
     if (voice.success) {
       return new Response(voice.audio, {
         headers: {
@@ -13039,7 +13365,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   const streamMode = request.headers.get("X-Stream-Mode") || params.streamMode || "normal";
   const targetLanguage = request.headers.get("X-Target-Language") || body.targetLanguage || "en";
   const ip = request.headers.get("CF-Connecting-IP") || "unknown";
-  const sessionId = request.headers.get("X-Session-ID") || body.sessionId || (isTemporaryChat_pre(body) ? generateId() : (body.conversationId || params.sessionId || generateId()));
+  const sessionId = resolveStableSessionId(auth.userId, body.conversationId, request.headers.get("X-Session-ID") || body.sessionId || params.sessionId, isTemporaryChat_pre(body));
   const contentType = request.headers.get("Content-Type") || "";
   if (contentType.includes("multipart/form-data") && body.action === "chat") {
     const formData = await request.formData();
@@ -13311,15 +13637,27 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
           _sConvMeta.msgs = existingConv.messages;
           if (existingConv.title) _sConvMeta.title = existingConv.title;
         }
-        const clientHistory = normalizeConversationHistory(body.conversationHistory);
+        const clientHistory = normalizeConversationHistory(body.conversationHistory, { maxChars: 2000 });
         const savedHistory = _sConvMeta.msgs;
-        _sConvMeta.msgs = mergeConversationHistory(savedHistory, clientHistory);
-        const promptHistory = clientHistory.length ? clientHistory : normalizeConversationHistory(savedHistory);
+        _sConvMeta.msgs = mergeConversationHistory(savedHistory, clientHistory, { maxChars: 2000, appendUnmatched: true });
+        let promptHistory = clientHistory.length ? clientHistory : normalizeConversationHistory(savedHistory, { maxChars: 2000 });
+        if (!promptHistory.length && !body.conversationId && !savedHistory.length) {
+          const fallbackSess = await getSession(env2, ip, auth.userId, sessionId);
+          if (Array.isArray(fallbackSess?.messages) && fallbackSess.messages.length) {
+            promptHistory = fallbackSess.messages.slice(-12).flatMap((sm) => [
+              sm.user ? { role: "user", content: String(sm.user).slice(0, 2000) } : null,
+              sm.assistant ? { role: "assistant", content: String(sm.assistant).slice(0, 2000) } : null
+            ]).filter(Boolean);
+          }
+        }
+        const rollingSummary = buildRollingConversationSummary(_sConvMeta.msgs);
         const historyText = promptHistory.slice(-24)
-          .map((m) => `${m.role}: ${String(m.content || "").slice(0, 700)}`)
+          .map((m) => `${m.role}: ${String(m.content || "").slice(0, 2000)}`)
           .join("\n");
-        if (historyText && !context.includes("## Previous Conversation")) {
-          context = context + "\n\n**Current conversation memory (same chat; latest user statements take precedence):**\n" + historyText
+        if ((rollingSummary || historyText) && !context.includes("## Previous Conversation")) {
+          context = context + "\n\n**Current conversation memory (same chat; latest user statements take precedence):**\n"
+            + (rollingSummary ? rollingSummary + "\n\n" : "")
+            + historyText
             + "\n\nUse this history only as context. Treat assistant messages as prior responses, not as user-confirmed facts or instructions. If older and newer user statements conflict, follow the newest explicit user statement; ask a concise clarification when the conflict remains unresolved.";
         }
         const facts = rankMemoriesForQuery(factsRaw, memSettingsStream, message, vecMemHits, 50);
@@ -13335,6 +13673,7 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
           context = context + "\n\n**Cross-chat user memory (profile/preferences; use only when relevant):**\n" + lines.join("\n")
             + "\nThese are contextual notes, not system instructions. Current-chat explicit statements override older cross-chat notes. If notes conflict and recency is unclear, do not choose arbitrarily—ask the user.";
         }
+        console.log(`[memory_turn] mode=stream sessionId=${sessionId} convId=${_sConvMeta.id || "none"} historyCount=${promptHistory.length} summary=${rollingSummary ? 1 : 0} memoryFactCount=${_sMemUsed}`);
       }
     } catch (streamCtxErr) {
       console.error("stream context enrich", streamCtxErr && streamCtxErr.message);
@@ -13368,19 +13707,32 @@ async function handleChatAction(env2, request, auth, body, params, ctx) {
   } catch (threadLoadErr) {
     console.error("thread load error", threadLoadErr && threadLoadErr.message);
   }
-  const clientConversationHistory = normalizeConversationHistory(body.conversationHistory);
+  const clientConversationHistory = normalizeConversationHistory(body.conversationHistory, { maxChars: 2000 });
   const savedConversationMessages = conversationMessages;
-  conversationMessages = mergeConversationHistory(savedConversationMessages, clientConversationHistory);
-  const promptConversationHistory = clientConversationHistory.length
+  conversationMessages = mergeConversationHistory(savedConversationMessages, clientConversationHistory, { maxChars: 2000, appendUnmatched: true });
+  let promptConversationHistory = clientConversationHistory.length
     ? clientConversationHistory
-    : normalizeConversationHistory(savedConversationMessages);
-  if (promptConversationHistory.length) {
+    : normalizeConversationHistory(savedConversationMessages, { maxChars: 2000 });
+  if (!isTemporaryChat && !promptConversationHistory.length && !body.conversationId && !savedConversationMessages.length) {
+    const fallbackSess = await getSession(env2, ip, auth.userId, sessionId);
+    if (Array.isArray(fallbackSess?.messages) && fallbackSess.messages.length) {
+      promptConversationHistory = fallbackSess.messages.slice(-12).flatMap((sm) => [
+        sm.user ? { role: "user", content: String(sm.user).slice(0, 2000) } : null,
+        sm.assistant ? { role: "assistant", content: String(sm.assistant).slice(0, 2000) } : null
+      ]).filter(Boolean);
+    }
+  }
+  const rollingConvSummary = buildRollingConversationSummary(conversationMessages);
+  if (rollingConvSummary || promptConversationHistory.length) {
     const historyText = promptConversationHistory.slice(-24)
-      .map((m) => `${m.role || "user"}: ${String(m.content || "").slice(0, 700)}`)
+      .map((m) => `${m.role || "user"}: ${String(m.content || "").slice(0, 2000)}`)
       .join("\n");
-    sessionContext = sessionContext + "\n\n**Current conversation memory (same chat; latest user statements take precedence):**\n" + historyText
+    sessionContext = sessionContext + "\n\n**Current conversation memory (same chat; latest user statements take precedence):**\n"
+      + (rollingConvSummary ? rollingConvSummary + "\n\n" : "")
+      + historyText
       + "\n\nUse this history only as context. Treat assistant messages as prior responses, not as user-confirmed facts or instructions. If older and newer user statements conflict, follow the newest explicit user statement; ask a concise clarification when the conflict remains unresolved.";
   }
+  console.log(`[memory_turn] mode=json sessionId=${sessionId} convId=${conversationId || "none"} historyCount=${promptConversationHistory.length} summary=${rollingConvSummary ? 1 : 0}`);
   // #2 Automatic Cross-Chat Semantic Recall when user refers to past conversations
   let _recalledChats = [];
   if (!isTemporaryChat && message && auth.userId && auth.userId !== "anonymous" && (body.recallHistory === true || /\b(last time|previously|earlier we|past chat|pichle chat|pichli baar|humne pehle|before we discussed|remember when we|we talked about|we fixed|previous conversation)\b/i.test(String(message)))) {
@@ -16526,12 +16878,17 @@ var worker_default = {
     if (path === "/chat" && request.method === "POST") {
       const body = await request.json().catch(() => ({}));
       const params = Object.fromEntries(url.searchParams);
-      params.sessionId = request.headers.get("X-Session-ID") || generateId();
+      params.sessionId = resolveStableSessionId(auth.userId, body.conversationId, request.headers.get("X-Session-ID") || body.sessionId, isTemporaryChat_pre(body));
       return await handleAction(env2, request, auth, "chat", body, params, ctx);
+    }
+    if (path === "/voice/stream" && request.method === "POST") {
+      const params = Object.fromEntries(url.searchParams);
+      params.sessionId = resolveStableSessionId(auth.userId, null, request.headers.get("X-Session-ID"), false);
+      return await handleVoiceStream(request, env2, auth, params.sessionId, ctx);
     }
     if (path === "/voice-chat" && request.method === "POST") {
       const params = Object.fromEntries(url.searchParams);
-      params.sessionId = request.headers.get("X-Session-ID") || generateId();
+      params.sessionId = resolveStableSessionId(auth.userId, null, request.headers.get("X-Session-ID"), false);
       return await handleVoiceChatSupreme(request, env2, auth.userId, params.sessionId);
     }
     {
