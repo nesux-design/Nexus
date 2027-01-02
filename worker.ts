@@ -11650,6 +11650,142 @@ async function handleAction(env2, request, auth, action, body, params, ctx) {
       return await handleHealthAction(env2);
     case "self_test":
       return await handleSelfTestAction(env2, auth);
+    case "llm_diag": {
+      const targetProvider = String(body.provider || "all").toLowerCase().trim();
+      const maskKey = (k: string) => (k && k.length > 10 ? `${k.slice(0, 6)}...${k.slice(-4)}` : "***");
+      const allProviders = ["groq", "gemini", "cerebras", "sambanova", "openrouter", "glm"];
+      const runList = targetProvider === "all" ? allProviders : allProviders.filter((p) => p === targetProvider);
+      if (!runList.length) {
+        return apiError("INVALID_PROVIDER", `Unknown provider "${targetProvider}". Use: all, ${allProviders.join(", ")}`, 400);
+      }
+
+      const fetchWithTimeout = async (urlStr: string, init: RequestInit, timeoutMs = 8000) => {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        try {
+          return await fetch(urlStr, { ...init, signal: ctrl.signal });
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+
+      const checkProvider = async (provider: string) => {
+        const keys: string[] = Array.isArray((DIRECT_API_KEYS as any)[provider]) ? (DIRECT_API_KEYS as any)[provider] : [];
+        if (!keys.length) {
+          return { provider, configuredKeys: 0, workingKeys: 0, results: [], status: "not_configured" };
+        }
+        const results = await Promise.all(keys.map(async (k: string, idx: number) => {
+          const masked = maskKey(k);
+          const jobs: Record<string, any> = {};
+          const runJob = async (jobName: string, fn: () => Promise<Response>) => {
+            const t0 = Date.now();
+            try {
+              const r = await fn();
+              const ms = Date.now() - t0;
+              if (r.ok) {
+                jobs[jobName] = { ok: true, httpStatus: r.status, ms };
+              } else {
+                const txt = await r.text().catch(() => "");
+                jobs[jobName] = { ok: false, httpStatus: r.status, ms, error: txt.slice(0, 180) };
+              }
+              return r;
+            } catch (e: any) {
+              jobs[jobName] = { ok: false, httpStatus: 0, ms: Date.now() - t0, error: String(e?.message || e || "timeout") };
+              return null;
+            }
+          };
+
+          if (provider === "groq") {
+            await runJob("chat_gpt_oss_120b", () => fetchWithTimeout("https://api.groq.com/openai/v1/chat/completions", {
+              method: "POST",
+              headers: { Authorization: `Bearer ${k}`, "Content-Type": "application/json", "User-Agent": "Nexus-AI/8.0" },
+              body: JSON.stringify({ model: "openai/gpt-oss-120b", messages: [{ role: "user", content: "Reply OK" }], max_tokens: 8 })
+            }));
+            const mr = await runJob("models_and_whisper_check", () => fetchWithTimeout("https://api.groq.com/openai/v1/models", {
+              headers: { Authorization: `Bearer ${k}`, "User-Agent": "Nexus-AI/8.0" }
+            }));
+            if (mr && mr.ok) {
+              const mj: any = await mr.json().catch(() => ({}));
+              const ids: string[] = (mj?.data || []).map((m: any) => String(m?.id || ""));
+              jobs.models_and_whisper_check.whisperReady = ids.includes("whisper-large-v3-turbo");
+              jobs.models_and_whisper_check.gptOss120bReady = ids.includes("openai/gpt-oss-120b");
+              jobs.models_and_whisper_check.totalModels = ids.length;
+            }
+          } else if (provider === "gemini") {
+            await runJob("chat_gemini_2_5_flash", () => fetchWithTimeout(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${k}`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ contents: [{ parts: [{ text: "Reply OK" }] }], generationConfig: { maxOutputTokens: 8 } })
+            }));
+            await runJob("embedding_001", () => fetchWithTimeout(`https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent?key=${k}`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ model: "models/gemini-embedding-001", content: { parts: [{ text: "health check" }] }, outputDimensionality: 1536 })
+            }));
+            await runJob("tts_3_1_flash", () => fetchWithTimeout(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-tts-preview:generateContent?key=${k}`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                contents: [{ parts: [{ text: "OK" }] }],
+                generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Kore" } } } }
+              })
+            }, 10000));
+          } else if (provider === "cerebras") {
+            await runJob("chat_gpt_oss_120b", () => fetchWithTimeout("https://api.cerebras.ai/v1/chat/completions", {
+              method: "POST",
+              headers: { Authorization: `Bearer ${k}`, "Content-Type": "application/json" },
+              body: JSON.stringify({ model: "gpt-oss-120b", messages: [{ role: "user", content: "Reply OK" }], max_tokens: 8 })
+            }));
+          } else if (provider === "sambanova") {
+            await runJob("chat_gemma_4_31b", () => fetchWithTimeout("https://api.sambanova.ai/v1/chat/completions", {
+              method: "POST",
+              headers: { Authorization: `Bearer ${k}`, "Content-Type": "application/json" },
+              body: JSON.stringify({ model: "gemma-4-31b-it", messages: [{ role: "user", content: "Reply OK" }], max_tokens: 8 })
+            }));
+          } else if (provider === "openrouter") {
+            await runJob("auth_and_models", () => fetchWithTimeout("https://openrouter.ai/api/v1/models", {
+              headers: { Authorization: `Bearer ${k}` }
+            }));
+            await runJob("chat_nemotron_free", () => fetchWithTimeout("https://openrouter.ai/api/v1/chat/completions", {
+              method: "POST",
+              headers: { Authorization: `Bearer ${k}`, "Content-Type": "application/json" },
+              body: JSON.stringify({ model: "nvidia/nemotron-3.5-super-vl:free", messages: [{ role: "user", content: "Reply OK" }], max_tokens: 8 })
+            }, 10000));
+          } else if (provider === "glm") {
+            await runJob("chat_glm_4v", () => fetchWithTimeout("https://open.bigmodel.cn/api/paas/v4/chat/completions", {
+              method: "POST",
+              headers: { Authorization: `Bearer ${k}`, "Content-Type": "application/json" },
+              body: JSON.stringify({ model: "glm-4v", messages: [{ role: "user", content: "Reply OK" }], max_tokens: 8 })
+            }));
+          }
+
+          const allOk = Object.values(jobs).every((j: any) => j?.ok === true);
+          const anyOk = Object.values(jobs).some((j: any) => j?.ok === true);
+          return { keyIndex: idx + 1, key: masked, status: allOk ? "working" : anyOk ? "partial" : "failed", jobs };
+        }));
+
+        const workingKeys = results.filter((r) => r.status === "working" || r.status === "partial").length;
+        return {
+          provider,
+          configuredKeys: keys.length,
+          workingKeys,
+          status: workingKeys === keys.length ? "all_ok" : workingKeys > 0 ? "degraded" : "down",
+          results
+        };
+      };
+
+      const reports = await Promise.all(runList.map((p) => checkProvider(p)));
+      const totalKeys = reports.reduce((s, r) => s + r.configuredKeys, 0);
+      const totalWorking = reports.reduce((s, r) => s + r.workingKeys, 0);
+      return jsonResponse({
+        success: true,
+        action: "llm_diag",
+        checkedAt: new Date().toISOString(),
+        summary: { providersChecked: reports.length, totalKeys, totalWorking, healthy: totalKeys > 0 && totalWorking === totalKeys },
+        providers: reports,
+        schemaVersion: 2
+      });
+    }
     case "search_diag": {
       const probes = await probeSearchEngines();
       const configuredKeys = {
